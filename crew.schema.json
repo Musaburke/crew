@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Musaburke/crew/main/crew.schema.json",
+  "title": "crew.json",
+  "description": "Team settings for crew: who is on the team, how the work splits into areas, and which files everyone shares.",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" },
+    "mainBranch": { "type": "string", "default": "main", "description": "The branch nobody edits directly." },
+    "people": {
+      "type": "array",
+      "description": "Everyone on the team.",
+      "items": {
+        "type": "object",
+        "required": ["name", "github"],
+        "properties": {
+          "name": { "type": "string", "description": "What they like to be called." },
+          "github": { "type": "string", "description": "Their GitHub login." },
+          "area": { "description": "The area (or areas) they own.", "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "areas": {
+      "type": "object",
+      "description": "Optional. Named parts of the codebase. Without areas, crew spots clashes from files alone.",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["paths"],
+        "properties": { "paths": { "type": "array", "items": { "type": "string" }, "description": "Globs: ** crosses folders, * stays in one. A bare folder covers everything in it." } }
+      }
+    },
+    "shared": { "type": "array", "items": { "type": "string" }, "description": "Files everyone depends on. Edits ask first; PRs that change them need the area:shared label." },
+    "commands": {
+      "type": "object",
+      "description": "Run by crew finish before a PR is marked ready. The PR check runs \"test\".",
+      "additionalProperties": { "type": "string" },
+      "properties": { "test": { "type": "string" }, "lint": { "type": "string" }, "build": { "type": "string" } }
+    },
+    "staleDays": { "type": "number", "default": 2, "description": "Days without a push before work shows as stale." },
+    "checks": {
+      "type": "object",
+      "description": "Switch the PR check's rules on or off.",
+      "properties": {
+        "issue": { "type": "boolean", "description": "PR links an issue (Closes #N)." },
+        "area": { "type": "boolean", "description": "PR has an area label." },
+        "shared": { "type": "boolean", "description": "Shared-file changes carry the area:shared label." },
+        "secrets": { "type": "boolean", "description": "No keys or .env files in the diff." },
+        "tests": { "type": "boolean", "description": "Run commands.test on ready PRs." }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

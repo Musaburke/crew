@@ -1,0 +1,257 @@
+// Collects what everyone is doing from GitHub and git, finds clashes, and renders it as text.
+// Used by the session-start hook, the status line (through the cache), /crew:status and the CLI.
+import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode } from './lib.mjs';
+
+const PR_FIELDS = 'number,title,author,headRefName,isDraft,files,reviewRequests,reviewDecision,reviews,statusCheckRollup,updatedAt,url,labels,body';
+
+/** APPROVED, CHANGES_REQUESTED or ''. GitHub only fills reviewDecision when the branch has a required-review rule
+ * (private repos on the free plan cannot), so otherwise go by each reviewer's latest review. */
+export function approvalOf(pr) {
+  if (pr.reviewDecision) return pr.reviewDecision;
+  const latest = new Map();
+  for (const r of pr.reviews || []) {
+    if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)) continue;
+    latest.set(r.author?.login, r.state);
+  }
+  const states = [...latest.values()];
+  if (states.includes('CHANGES_REQUESTED')) return 'CHANGES_REQUESTED';
+  return states.includes('APPROVED') ? 'APPROVED' : '';
+}
+
+/** Overall check state from a PR's statusCheckRollup: passing, running, failing or none. */
+export function checkState(rollup) {
+  if (!Array.isArray(rollup) || !rollup.length) return 'none';
+  let running = false;
+  for (const c of rollup) {
+    const v = String(c.conclusion || c.state || '').toUpperCase();
+    const status = String(c.status || '').toUpperCase();
+    if (['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(v)) return 'failing';
+    if ((status && status !== 'COMPLETED') || ['PENDING', 'EXPECTED', 'QUEUED', 'IN_PROGRESS'].includes(v) || !v) running = true;
+  }
+  return running ? 'running' : 'passing';
+}
+
+/** The issue a PR works on: its branch name, else "Closes #N" in its body. */
+export function issueOfPr(pr) {
+  return issueFromBranch(pr.headRefName) || Number((/(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/i.exec(pr.body || '') || [])[1]) || null;
+}
+
+/** File paths an issue says it will touch: backticked paths or list items that look like paths. */
+export function plannedFiles(body) {
+  const found = new Set();
+  for (const m of String(body || '').matchAll(/`([^`\s]+\/[^`\s]*|[^`\s]+\.[a-z0-9]{1,6})`/gi)) found.add(m[1].replace(/^\.\//, ''));
+  return [...found];
+}
+
+/** Paths from `git status --porcelain -z` output (untrimmed). Renames give the new path. */
+export function parsePorcelain(out) {
+  const recs = String(out || '').split('\0');
+  const files = [];
+  for (let i = 0; i < recs.length; i++) {
+    const r = recs[i];
+    if (r.length < 4) continue;
+    files.push(r.slice(3));
+    if (r[0] === 'R' || r[0] === 'C') i++; // the old path follows as its own record
+  }
+  return files;
+}
+
+/** Every pair of people whose files overlap. people: [{login, files}] */
+export function findClashes(people, cfg) {
+  const out = [];
+  for (let i = 0; i < people.length; i++) {
+    for (let j = i + 1; j < people.length; j++) {
+      const a = people[i], b = people[j];
+      if (a.login === b.login) continue;
+      const bs = new Set(b.files);
+      const files = a.files.filter((f) => bs.has(f));
+      if (files.length) out.push({ a: a.login, b: b.login, files, kind: 'files' });
+      else if (cfg) {
+        const aa = new Set(a.files.map((f) => areaOf(cfg, f)).filter((x) => x && x !== 'shared'));
+        const area = [...new Set(b.files.map((f) => areaOf(cfg, f)))].find((x) => x && aa.has(x));
+        if (area) out.push({ a: a.login, b: b.login, files: [], area, kind: 'area' });
+      }
+    }
+  }
+  return out;
+}
+
+function gh(args, root, timeout = 12000) {
+  return runAsync('gh', args, { cwd: root, timeout }).then(parseJson);
+}
+
+/** Gather everything. Never throws: problems end up in status.problems. */
+export async function collect(root, { fetch = true } = {}) {
+  const cfg = loadConfig(root);
+  const status = { at: Date.now(), repo: null, me: null, branch: null, behind: 0, people: [], clashes: [], reviewsForMe: [], ready: [], upNext: [], unreviewed: [], merged: [], problems: [] };
+  if (!cfg) { status.problems.push('This repo does not use crew yet. Run /crew:setup.'); return status; }
+  if (cfg.error) { status.problems.push(cfg.error); return status; }
+  const main = cfg.mainBranch;
+  if (!run('gh', ['--version'])) { status.problems.push('Install the GitHub CLI (gh) to see the team: https://cli.github.com'); }
+  if (!git(['remote', 'get-url', 'origin'], { cwd: root })) { status.problems.push('No GitHub remote yet: git remote add origin <url>'); return status; }
+  if (fetch) await runAsync('git', ['fetch', '--quiet', '--prune', 'origin'], { cwd: root, timeout: 6000 });
+
+  status.me = myLogin(root);
+  if (!status.me) status.problems.push("Not signed in to GitHub: run 'gh auth login'.");
+  status.branch = git(['branch', '--show-current'], { cwd: root }) || '';
+  status.behind = Number(git(['rev-list', '--count', `HEAD..origin/${main}`], { cwd: root }) || 0);
+  status.guard = guardMode(root);
+  status.main = main;
+  status.repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+  if (!status.me) return status;
+
+  const [prs, doing, upNext, unreviewed, merged] = await Promise.all([
+    gh(['pr', 'list', '--state', 'open', '--limit', '50', '--json', PR_FIELDS], root),
+    gh(['issue', 'list', '--label', 'doing', '--state', 'open', '--limit', '50', '--json', 'number,title,assignees,updatedAt,labels,url'], root),
+    // Filtered here, not with --search: GitHub's search index lags by minutes.
+    gh(['issue', 'list', '--state', 'open', '--limit', '50', '--json', 'number,title,labels,url,assignees'], root).then((l) => l && l.filter((i) => !i.assignees.length && !i.labels.some((x) => ['blocked', 'doing'].includes(x.name))).slice(0, 6)),
+    gh(['pr', 'list', '--state', 'merged', '--label', 'crew:unreviewed', '--limit', '10', '--json', 'number,title,author,url,mergedAt'], root),
+    gh(['pr', 'list', '--state', 'merged', '--limit', '5', '--json', 'number,title,author,mergedAt,url'], root),
+  ]);
+  if (!prs) status.problems.push('Could not read pull requests from GitHub (offline, or no access).');
+
+  const staleMs = cfg.staleDays * 86400000;
+  const people = [];
+  const issueOwners = new Map();
+  for (const is of doing || []) for (const a of is.assignees || []) issueOwners.set(is.number, { issue: is, login: a.login });
+
+  for (const pr of prs || []) {
+    const login = pr.author?.login;
+    const n = issueOfPr(pr);
+    const issue = (doing || []).find((i) => i.number === n);
+    const pushed = git(['log', '-1', '--format=%cI', `origin/${pr.headRefName}`], { cwd: root }) || pr.updatedAt;
+    const paused = (issue?.labels || []).some((l) => l.name === 'paused');
+    const stale = Date.now() - new Date(pushed).getTime() > staleMs;
+    people.push({
+      login, name: nameOf(cfg, login), branch: pr.headRefName,
+      issue: n ? { number: n, title: issue?.title || pr.title } : null,
+      pr: { number: pr.number, title: pr.title, url: pr.url, draft: pr.isDraft, checks: checkState(pr.statusCheckRollup), review: approvalOf(pr) },
+      files: (pr.files || []).map((f) => f.path),
+      lastPush: pushed, state: paused ? 'paused' : stale ? 'stale' : 'working',
+    });
+    if (n) issueOwners.delete(n);
+    if ((pr.reviewRequests || []).some((r) => (r.login || '').toLowerCase() === status.me.toLowerCase()))
+      status.reviewsForMe.push({ number: pr.number, title: pr.title, by: nameOf(cfg, login), url: pr.url });
+    if (login === status.me && approvalOf(pr) === 'APPROVED' && checkState(pr.statusCheckRollup) !== 'failing' && checkState(pr.statusCheckRollup) !== 'running')
+      status.ready.push({ number: pr.number, title: pr.title, url: pr.url });
+  }
+  // Claimed issues with no PR yet (someone working without crew's draft PR, or a non-Claude teammate).
+  for (const { issue, login } of issueOwners.values()) {
+    const stale = Date.now() - new Date(issue.updatedAt).getTime() > staleMs;
+    const paused = (issue.labels || []).some((l) => l.name === 'paused');
+    people.push({ login, name: nameOf(cfg, login), branch: null, issue: { number: issue.number, title: issue.title }, pr: null, files: [], lastPush: issue.updatedAt, state: paused ? 'paused' : stale ? 'stale' : 'working' });
+  }
+
+  // My own unpushed and uncommitted files count too: a clash is best caught before the push.
+  const mine = new Set(people.filter((p) => p.login === status.me).flatMap((p) => p.files));
+  if (status.branch && status.branch !== main) {
+    for (const f of (git(['diff', '--name-only', `origin/${main}...HEAD`], { cwd: root }) || '').split('\n')) if (f) mine.add(f);
+  }
+  // -z: exact paths, and no trimming (a leading space is part of the status code).
+  for (const f of parsePorcelain(run('git', ['status', '--porcelain', '-z'], { cwd: root, trim: false }))) mine.add(f);
+  const others = people.filter((p) => p.login !== status.me && p.state !== 'paused');
+  const meEntry = { login: status.me, files: [...mine] };
+  status.clashes = findClashes([meEntry, ...others], cfg).filter((c) => c.kind === 'files' || c.a === status.me);
+  // Clashes between two other people show too, so everyone sees them.
+  status.people = people.sort((a, b) => (a.login === status.me ? -1 : b.login === status.me ? 1 : 0));
+  status.myFiles = [...mine];
+  status.upNext = (upNext || []).map((i) => ({ number: i.number, title: i.title, labels: i.labels.map((l) => l.name), url: i.url }));
+  status.unreviewed = (unreviewed || []).map((p) => ({ number: p.number, title: p.title, by: nameOf(cfg, p.author?.login), url: p.url }));
+  status.merged = (merged || []).map((p) => ({ number: p.number, title: p.title, by: nameOf(cfg, p.author?.login), when: p.mergedAt }));
+  status.myArea = [].concat(personByLogin(cfg, status.me)?.area || []);
+  return status;
+}
+
+/** Collect and save to the cache the status line reads. */
+export async function refresh(root, opts) {
+  const s = await collect(root, opts);
+  writeCache(root, 'status.json', s);
+  return s;
+}
+
+const who = (s, login) => (login === s.me ? 'You' : s.people.find((p) => p.login === login)?.name || login);
+
+/** Markdown for Claude and the person: short, most urgent first. */
+export function render(s) {
+  const L = [];
+  L.push(`## crew · ${s.repo || 'team'}`);
+  for (const p of s.problems) L.push(`- ${p}`);
+  if (!s.me) return L.join('\n');
+  const main = s.main || 'main';
+  L.push(`You are ${s.me}, on ${s.branch ? `\`${s.branch}\`` : 'no branch'}. Guard: ${s.guard}.`);
+  if (s.branch === main) L.push(`You are on ${main}: run /crew:start before changing any file.`);
+  if (s.behind > 0) L.push(`${main} has ${s.behind} new commit${s.behind === 1 ? '' : 's'}: merge origin/${main} into your branch soon.`);
+
+  const urgent = [];
+  for (const c of s.clashes) {
+    const pair = `${who(s, c.a)} and ${who(s, c.b)}`;
+    urgent.push(c.kind === 'files' ? `**Clash:** ${pair} both change ${c.files.map((f) => `\`${f}\``).join(', ')}. Talk first.` : `${pair} are both working in the ${c.area} area.`);
+  }
+  for (const r of s.reviewsForMe) urgent.push(`**Review for you:** PR #${r.number} ${r.title}, by ${r.by}. Run /crew:review ${r.number}.`);
+  for (const r of s.ready) urgent.push(`**Ready to merge:** your PR #${r.number}. Run /crew:merge.`);
+  for (const u of s.unreviewed) urgent.push(`**Merged without review:** PR #${u.number} ${u.title}, by ${u.by}. Someone should review it.`);
+  if (urgent.length) { L.push('', '### Needs you'); for (const u of urgent) L.push(`- ${u}`); }
+
+  L.push('', '### Who is on what');
+  if (!s.people.length) L.push('- Nobody has work in progress.');
+  for (const p of s.people) {
+    const what = p.issue ? `#${p.issue.number} ${p.issue.title}` : p.pr?.title || 'work in progress';
+    const state = p.state === 'stale' ? `**stale**, no push for ${relativeTime(p.lastPush).replace(' ago', '')}` : p.state === 'paused' ? 'paused' : `pushed ${relativeTime(p.lastPush)}`;
+    const pr = p.pr ? ` · ${p.pr.draft ? 'draft ' : ''}PR #${p.pr.number}, checks ${p.pr.checks}` : ' · no PR yet';
+    L.push(`- ${who(s, p.login)}: ${what} (${state}${pr})`);
+  }
+  if (s.upNext.length) {
+    L.push('', '### Up next (nobody on these)');
+    for (const i of s.upNext.slice(0, 5)) L.push(`- #${i.number} ${i.title}${i.labels.length ? ` [${i.labels.join(', ')}]` : ''}`);
+  }
+  return L.join('\n').slice(0, 9000);
+}
+
+/** One line for the status line, from the cache. */
+export function line(s) {
+  if (!s) return 'crew · loading…';
+  if (s.problems?.length && !s.me) return `crew · ${s.problems[0]}`;
+  const bits = [];
+  const mine = s.people?.find((p) => p.login === s.me);
+  bits.push(mine?.issue ? `you #${mine.issue.number}` : s.branch === (s.main || 'main') ? `you: on ${s.main || 'main'}` : `you ${s.branch || '?'}`);
+  for (const p of (s.people || []).filter((x) => x.login !== s.me).slice(0, 3)) {
+    bits.push(`${p.name} ${p.issue ? `#${p.issue.number}` : 'busy'}${p.state === 'stale' ? ' (stale)' : p.state === 'paused' ? ' (paused)' : ''}`);
+  }
+  const c = (s.clashes || []).find((x) => x.kind === 'files');
+  if (c) bits.push(`⚠ clash ${c.files[0].split('/').pop()}${c.files.length > 1 ? ` +${c.files.length - 1}` : ''}`);
+  if (s.reviewsForMe?.length) bits.push(`${s.reviewsForMe.length} review${s.reviewsForMe.length > 1 ? 's' : ''} for you`);
+  if (s.ready?.length) bits.push('ready to merge');
+  if (s.unreviewed?.length) bits.push(`${s.unreviewed.length} merged unreviewed`);
+  if (s.behind > 0) bits.push(`${s.main || 'main'} +${s.behind}`);
+  bits.push(`guard ${s.guard || 'ask'}`);
+  return `crew · ${bits.join(' · ')}`;
+}
+
+/** "Since you were last here": what changed since an ISO time. */
+export async function digest(root, sinceIso) {
+  const cfg = loadConfig(root);
+  if (!cfg || cfg.error) return '';
+  const day = sinceIso.slice(0, 10);
+  const [merged, opened, mentions] = await Promise.all([
+    gh(['pr', 'list', '--state', 'merged', '--search', `merged:>=${day}`, '--limit', '20', '--json', 'number,title,author,mergedAt'], root),
+    gh(['issue', 'list', '--state', 'open', '--search', `created:>=${day}`, '--limit', '20', '--json', 'number,title,author,createdAt'], root),
+    gh(['issue', 'list', '--state', 'all', '--search', `mentions:@me updated:>=${day}`, '--limit', '10', '--json', 'number,title,updatedAt'], root),
+  ]);
+  const since = new Date(sinceIso).getTime();
+  const after = (t) => new Date(t).getTime() > since;
+  const notes = git(['log', `--since=${sinceIso}`, '--format=- %an: %s', `origin/${cfg.mainBranch}`, '--', 'docs/decisions.md', 'docs/notes.md', 'docs/contract.md'], { cwd: root }) || '';
+  const L = [`### Since you were last here (${relativeTime(sinceIso)})`];
+  const m = (merged || []).filter((p) => after(p.mergedAt));
+  const o = (opened || []).filter((i) => after(i.createdAt));
+  const at = (mentions || []).filter((i) => after(i.updatedAt));
+  for (const p of m) L.push(`- Merged: PR #${p.number} ${p.title}, by ${nameOf(cfg, p.author?.login)}`);
+  for (const i of o) L.push(`- New issue: #${i.number} ${i.title}, by ${nameOf(cfg, i.author?.login)}`);
+  for (const i of at) L.push(`- You were mentioned on #${i.number} ${i.title}`);
+  if (notes) L.push('- Shared notes changed (read docs/ before starting):', ...notes.split('\n').slice(0, 8).map((x) => `  ${x}`));
+  if (L.length === 1) L.push('- Nothing new.');
+  return L.join('\n');
+}
+
+export function cached(root) {
+  return readCache(root, 'status.json');
+}

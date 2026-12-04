@@ -1,0 +1,154 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { globToRegex, matchesAny, areaOf, issueFromBranch, branchFor } from '../scripts/lib.mjs';
+import { decide } from '../scripts/guard.mjs';
+import { checkState, issueOfPr, plannedFiles, findClashes, line } from '../scripts/status.mjs';
+import { findSecrets } from '../scripts/crew.mjs';
+
+const cfg = {
+  mainBranch: 'main',
+  people: [{ name: 'Musa', github: 'musa', area: 'site' }, { name: 'Sami', github: 'sami', area: 'search' }],
+  areas: { site: { paths: ['src/pages/**', 'src/components'] }, search: { paths: ['src/server/**'] } },
+  shared: ['src/lib/types.ts', 'package.json', 'docs/contract.md'],
+  commands: {}, staleDays: 2,
+};
+const ctx = (o = {}) => ({ branch: 'musa/12-results', cfg, rel: null, mode: 'ask', mine: ['site'], ...o });
+const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
+const edit = { tool_name: 'Edit', tool_input: { file_path: 'x' } };
+const decision = (out) => out?.hookSpecificOutput?.permissionDecision || (out?.warn ? 'warn' : 'allow');
+
+test('globs', () => {
+  assert.ok(globToRegex('src/**/*.ts').test('src/a/b/c.ts'));
+  assert.ok(globToRegex('src/**/*.ts').test('src/c.ts'));
+  assert.ok(!globToRegex('src/*.ts').test('src/a/c.ts'));
+  assert.ok(globToRegex('src/components').test('src/components/Row.tsx'));
+  assert.ok(globToRegex('src/components/').test('src/components/a/b.tsx'));
+  assert.ok(!globToRegex('src/components').test('src/componentsX/a.tsx'));
+  assert.ok(globToRegex('*.md').test('README.md'));
+  assert.ok(globToRegex('file?.js').test('file1.js'));
+  assert.ok(globToRegex('a.b').test('a.b') && !globToRegex('a.b').test('axb'));
+  assert.ok(matchesAny('.\\src\\lib\\types.ts', ['src/lib/types.ts']));
+});
+
+test('areas: shared wins, unknown is null', () => {
+  assert.equal(areaOf(cfg, 'src/lib/types.ts'), 'shared');
+  assert.equal(areaOf(cfg, 'src/pages/index.tsx'), 'site');
+  assert.equal(areaOf(cfg, 'src/server/api.ts'), 'search');
+  assert.equal(areaOf(cfg, 'README.md'), null);
+});
+
+test('branches and issues', () => {
+  assert.equal(issueFromBranch('musa/12-flight-api'), 12);
+  assert.equal(issueFromBranch('12-flight-api'), 12);
+  assert.equal(issueFromBranch('feature/x'), null);
+  assert.equal(branchFor('musa', 14, 'Results page: show stops & times!'), 'musa/14-results-page-show-stops-times');
+  assert.equal(branchFor('musa', 3, '???'), 'musa/3-work');
+  assert.equal(branchFor('m', 6, 'Ünïcode — émoji 🚀'), 'm/6-unicode-emoji');
+  assert.equal(issueOfPr({ headRefName: 'x', body: 'Fixes #7 and more' }), 7);
+  assert.equal(issueOfPr({ headRefName: 'sami/9-a', body: 'Closes #7' }), 9);
+});
+
+test('guard: main and force-push', () => {
+  const cases = [
+    [bash('git push --force'), ctx(), 'deny'],
+    [bash('git push -f origin musa/12-x'), ctx(), 'deny'],
+    [bash('git push -uf origin x'), ctx(), 'deny'],
+    [bash('git push origin +musa/12-x'), ctx(), 'deny'],
+    [bash('git push --force-with-lease'), ctx(), 'allow'],
+    [bash('git push origin main'), ctx(), 'deny'],
+    [bash('git push origin HEAD:main'), ctx(), 'deny'],
+    [bash('git push -u origin musa/12-results'), ctx(), 'allow'],
+    [bash('git push'), ctx({ branch: 'main' }), 'deny'],
+    [bash('git commit -m "x"'), ctx({ branch: 'main' }), 'deny'],
+    [bash('git add . && git commit -m wip'), ctx({ branch: 'main' }), 'deny'],
+    [bash('git commit -m "x"'), ctx(), 'allow'],
+    [bash('git pull --ff-only'), ctx({ branch: 'main' }), 'allow'],
+    [bash('git merge --ff-only origin/main'), ctx({ branch: 'main' }), 'allow'],
+    [bash('git status && echo -f'), ctx(), 'allow'],
+    [bash('npm test -- -f'), ctx(), 'allow'],
+    [bash('git log --oneline main'), ctx({ branch: 'main' }), 'allow'],
+    [bash('git -C sub push --force'), ctx(), 'deny'],
+    [bash('git rebase main'), ctx({ branch: 'main' }), 'deny'],
+    [bash('echo "git push --force" > notes.txt'), ctx(), 'deny'], // conservative: quoted text still trips it
+  ];
+  for (const [inp, c, want] of cases) assert.equal(decision(decide(inp, c)), want, inp.tool_input.command);
+});
+
+test('guard: edits', () => {
+  assert.equal(decision(decide(edit, ctx({ branch: 'main', rel: 'src/pages/a.tsx' }))), 'deny');
+  assert.equal(decision(decide(edit, ctx({ branch: 'main', rel: null }))), 'allow'); // outside the repo
+  assert.equal(decision(decide(edit, ctx({ rel: 'src/pages/a.tsx' }))), 'allow');
+  assert.equal(decision(decide(edit, ctx({ rel: 'src/server/api.ts' }))), 'ask');
+  assert.match(decide(edit, ctx({ rel: 'src/server/api.ts' })).hookSpecificOutput.permissionDecisionReason, /Sami's/);
+  assert.equal(decision(decide(edit, ctx({ rel: 'src/lib/types.ts' }))), 'ask');
+  assert.equal(decision(decide(edit, ctx({ rel: 'src/server/api.ts', mode: 'warn' }))), 'warn');
+  assert.equal(decision(decide(edit, ctx({ rel: 'src/server/api.ts', mode: 'off' }))), 'allow');
+  assert.equal(decision(decide(edit, ctx({ rel: 'src/server/api.ts', mine: [] }))), 'allow'); // unknown person: no area to protect
+  assert.equal(decision(decide(edit, ctx({ rel: 'README.md' }))), 'allow');
+  assert.equal(decision(decide(edit, ctx({ branch: 'main', rel: 'README.md', mode: 'off' }))), 'deny'); // main never turns off
+});
+
+test('check state', () => {
+  assert.equal(checkState([]), 'none');
+  assert.equal(checkState([{ status: 'COMPLETED', conclusion: 'SUCCESS' }, { status: 'COMPLETED', conclusion: 'SKIPPED' }]), 'passing');
+  assert.equal(checkState([{ status: 'IN_PROGRESS', conclusion: '' }]), 'running');
+  assert.equal(checkState([{ status: 'COMPLETED', conclusion: 'SUCCESS' }, { status: 'COMPLETED', conclusion: 'FAILURE' }]), 'failing');
+  assert.equal(checkState([{ state: 'PENDING' }]), 'running');
+  assert.equal(checkState([{ state: 'SUCCESS' }]), 'passing');
+});
+
+test('planned files and clashes', () => {
+  assert.deepEqual(plannedFiles('Touch `src/lib/types.ts` and `src/pages/results.tsx`, maybe `npm`'), ['src/lib/types.ts', 'src/pages/results.tsx']);
+  const c = findClashes([{ login: 'musa', files: ['src/lib/types.ts', 'src/pages/a.tsx'] }, { login: 'sami', files: ['src/lib/types.ts'] }, { login: 'lee', files: ['src/pages/b.tsx'] }], cfg);
+  assert.deepEqual(c.find((x) => x.b === 'sami'), { a: 'musa', b: 'sami', files: ['src/lib/types.ts'], kind: 'files' });
+  assert.equal(c.find((x) => x.b === 'lee').kind, 'area');
+});
+
+test('status line', () => {
+  assert.equal(line(null), 'crew · loading…');
+  const s = { me: 'musa', branch: 'musa/12-x', guard: 'ask', behind: 2, people: [{ login: 'musa', name: 'Musa', issue: { number: 12 } }, { login: 'sami', name: 'Sami', issue: { number: 14 }, state: 'stale' }], clashes: [{ kind: 'files', files: ['src/lib/types.ts'] }], reviewsForMe: [{}], ready: [], unreviewed: [] };
+  assert.equal(line(s), 'crew · you #12 · Sami #14 (stale) · ⚠ clash types.ts · 1 review for you · main +2 · guard ask');
+});
+
+test('secrets', () => {
+  const diff = ['+++ b/src/a.ts', '+const k = "AKIAABCDEFGHIJKLMNOP"', '+const ok = process.env.API_KEY', '+++ b/b.ts', '+password: "hunter2hunter2hunter2"', '-old line AKIAABCDEFGHIJKLMNOP'].join('\n');
+  assert.deepEqual(findSecrets(diff).map((h) => h.file), ['src/a.ts', 'b.ts']);
+  assert.equal(findSecrets('+++ b/x\n+const api_key = "your_key_here_xxxxxxxx"').length, 0);
+});
+
+test('guard: shell commands that write repo files on main', async () => {
+  const { shellWrite } = await import('../scripts/guard.mjs');
+  const R = '/r';
+  const w = (c, cwd = '/r') => shellWrite(c, R, cwd);
+  for (const c of ['echo hi > notes.txt', 'cat > src/a.ts <<EOF\nx\nEOF', 'printf x >> log.md', 'sed -i "" "s/a/b/" a.txt', 'sed -i.bak s/a/b/ a.txt', "perl -pi -e 's/a/b/' x.js", 'echo x | tee out.txt', 'rm -rf src', 'mv a b', 'cp /tmp/x ./y', 'touch new.ts', 'mkdir docs', 'git apply fix.patch', 'npm test > results.txt', 'echo x > /r/abs.txt', 'cd /r && echo x>y'])
+    assert.ok(w(c), c);
+  for (const c of ['echo "a > b"', "echo 'x > y'", 'npm test 2>&1', 'ls > /dev/null', 'echo x > /tmp/out', 'rm -rf /tmp/x', 'cat a.txt', 'grep -r foo src', 'sed s/a/b/ a.txt', 'node -e "x>1"', 'git status', 'echo x >&2', 'cmd 2>/dev/null', 'npm install', 'echo x > ~/.cache/y', 'test 1 -gt 0'])
+    assert.equal(w(c), null, c);
+  assert.equal(w('echo x > ../outside.txt'), null);
+  assert.ok(w('echo x > a.txt', '/r/sub'));
+});
+
+test('review fixes: regressions', async () => {
+  const { shellWrite, decide: d } = await import('../scripts/guard.mjs');
+  const { approvalOf } = await import('../scripts/status.mjs');
+  // heredoc with the redirect after the marker, and quoted markers
+  assert.ok(shellWrite("cat <<'EOF' > src/a.js\nhi\nEOF", '/r', '/r'));
+  assert.ok(shellWrite('cat <<EOF >> b.md\nx > y\nEOF', '/r', '/r'));
+  assert.equal(shellWrite("cat <<'EOF'\necho x > a.txt\nEOF", '/r', '/r'), null); // only text inside the body
+  assert.ok(shellWrite("cat <<'EOF'\nbody\nEOF\necho x > after.txt", '/r', '/r'));
+  // refspec forms that update main
+  const c = { branch: 'me/1-x', cfg, rel: null, mode: 'ask', mine: [] };
+  for (const cmd of ['git push origin feat:refs/heads/main', 'git push origin refs/heads/main', 'git push origin --all', 'git push --mirror', 'git push origin +HEAD:main'])
+    assert.equal(decision(d(bash(cmd), c)), 'deny', cmd);
+  for (const cmd of ['git push origin me/1-x', 'git push origin HEAD:me/1-x', 'git push --force-with-lease --force-if-includes', 'git push origin maintenance'])
+    assert.equal(decision(d(bash(cmd), c)), 'allow', cmd);
+  // approvals without branch protection
+  assert.equal(approvalOf({ reviewDecision: '', reviews: [] }), '');
+  assert.equal(approvalOf({ reviewDecision: '', reviews: [{ author: { login: 'a' }, state: 'APPROVED' }] }), 'APPROVED');
+  assert.equal(approvalOf({ reviewDecision: '', reviews: [{ author: { login: 'a' }, state: 'CHANGES_REQUESTED' }, { author: { login: 'a' }, state: 'APPROVED' }] }), 'APPROVED');
+  assert.equal(approvalOf({ reviewDecision: '', reviews: [{ author: { login: 'a' }, state: 'APPROVED' }, { author: { login: 'b' }, state: 'CHANGES_REQUESTED' }] }), 'CHANGES_REQUESTED');
+  assert.equal(approvalOf({ reviewDecision: '', reviews: [{ author: { login: 'a' }, state: 'APPROVED' }, { author: { login: 'a' }, state: 'COMMENTED' }] }), 'APPROVED');
+  assert.equal(approvalOf({ reviewDecision: 'REVIEW_REQUIRED', reviews: [] }), 'REVIEW_REQUIRED');
+  // custom main name in the status line
+  assert.match(line({ me: 'm', branch: 'develop', main: 'develop', guard: 'ask', people: [], clashes: [] }), /you: on develop/);
+});

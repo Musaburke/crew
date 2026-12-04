@@ -1,0 +1,135 @@
+#!/usr/bin/env node
+// PreToolUse hook. Keeps every Claude off main, stops force-pushes, and asks before an edit
+// lands in someone else's area or a shared file. No network calls: it must answer in milliseconds.
+// Repos without crew.json are left alone, so the plugin can be installed everywhere.
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import { git, repoRoot, loadConfig, areaOf, toPosix, guardMode, myPerson } from './lib.mjs';
+
+export function decide(input, ctx) {
+  const { branch, cfg, rel, mode, mine } = ctx;
+  const main = cfg.mainBranch;
+  const onMain = branch === main;
+  const tool = input.tool_name;
+
+  if (tool === 'Bash') {
+    const cmd = String(input.tool_input?.command || '');
+    if (onMain && ctx.root) {
+      const hit = shellWrite(cmd, ctx.root, input.cwd || ctx.root);
+      if (hit) return deny(`You are on ${main}, and this command changes ${hit}. Start a task first (/crew:start), then change files on your own branch.`);
+    }
+    // Look at each simple command on its own, so "git status && echo -f" never trips the force check.
+    for (const part of cmd.split(/&&|\|\||;|\||\n/)) {
+      const c = part.trim();
+      if (!/\bgit\b/.test(c)) continue;
+      if (/\bgit\b.*\spush\b/.test(c)) {
+        if (/--force(?!-with-lease|-if-includes)\b|--force$|\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)|\s\+\S/.test(c))
+          return deny('No force-push. To rewrite your own branch use --force-with-lease, and never on a branch someone else uses.');
+        const words = c.split(/\s+/);
+        if (words.some((w) => w === '--all' || w === '--mirror'))
+          return deny(`No --all or --mirror pushes: they can update ${main}. Push your own branch.`);
+        // Every refspec, normalised: drop a leading +, take the destination after ":", strip refs/heads/.
+        const dest = (w) => w.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '');
+        if (words.slice(words.indexOf('push') + 1).some((w) => !w.startsWith('-') && dest(w) === main))
+          return deny(`Never push to ${main}. Open a pull request instead (/crew:finish).`);
+        if (onMain) return deny(`You are on ${main}. Start a task first (/crew:start) so the work goes on its own branch.`);
+      }
+      if (onMain && /\bgit\b.*\s(commit|merge|rebase|cherry-pick|revert|am)\b/.test(c) && !/--ff-only/.test(c))
+        return deny(`You are on ${main}. Start a task first (/crew:start) so the work goes on its own branch.`);
+    }
+    return null;
+  }
+
+  // File edits.
+  if (rel == null) return null; // outside this repo
+  if (onMain) return deny(`You are on ${main}. Start a task first (/crew:start), then edit on your own branch.`);
+  if (mode === 'off') return null;
+  const area = areaOf(cfg, rel);
+  if (!area) return null;
+  let why = null;
+  if (area === 'shared') why = `${rel} is a shared file (crew.json "shared"). Changing it affects everyone.`;
+  else if (mine.length && !mine.includes(area)) {
+    const owner = cfg.people.find((p) => [].concat(p.area || []).includes(area));
+    why = `${rel} is in the ${area} area${owner ? `, which is ${owner.name}'s` : ''}.`;
+  }
+  if (!why) return null;
+  const tip = 'Guard mode is "ask". Switch with /crew:guard warn or /crew:guard off.';
+  if (mode === 'warn') return { warn: `${why} (guard: warn)` };
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Allow this edit? ${tip}` } };
+}
+
+const WRITERS = /^(?:sudo\s+)?(rm|mv|cp|touch|truncate|tee|mkdir|rmdir|ln|install|patch)\b/;
+/** The first repo file a shell command would write, or null. Looks at redirections, in-place edits and file
+ * commands. Quoted text is skipped, so echo "a > b" is not a write. Paths outside the repo (and /dev/*) are fine. */
+export function shellWrite(cmd, root, cwd) {
+  const inRepo = (t) => {
+    if (!t || t.startsWith('/dev/') || t.startsWith('&') || t === '-') return false;
+    const abs = realish(path.resolve(cwd, t.replace(/^~(?=[\\/])/, os.homedir())));
+    const rel = path.relative(root, abs);
+    return !rel.startsWith('..') && !path.isAbsolute(rel);
+  };
+  // Heredoc bodies first (keep the rest of the marker line: `cat <<EOF > file` still writes), then quoted text.
+  const bare = cmd
+    .replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)(?:\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)|[\s\S]*$)/g, ' $3')
+    .replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""');
+  for (const m of bare.matchAll(/(?:^|[^0-9&>=<-])\d?>>?\|?\s*([^\s;&|<>()]+)/g)) if (inRepo(m[1])) return m[1];
+  for (const part of bare.split(/&&|\|\||;|\||\n/)) {
+    const words = part.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) continue;
+    const c = words.join(' ');
+    const args = words.slice(1).filter((w) => !w.startsWith('-') && w !== '""');
+    if (/^(?:sed|perl)\b.*\s-[a-z]*i/.test(c) || WRITERS.test(c) || /^git\s+(apply|am)\b/.test(c)) {
+      const target = args.find((a) => !/^s[/|#]/.test(a) && inRepo(a));
+      if (target) return target;
+    }
+  }
+  return null;
+}
+
+/** realpath for a path that may not exist yet: resolve the nearest existing folder, keep the rest. */
+function realish(p) {
+  let head = p;
+  const tail = [];
+  while (!fs.existsSync(head)) {
+    const up = path.dirname(head);
+    if (up === head) return p;
+    tail.unshift(path.basename(head));
+    head = up;
+  }
+  return path.join(fs.realpathSync.native(head), ...tail);
+}
+
+function deny(reason) {
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `crew: ${reason}` } };
+}
+
+async function main() {
+  let raw = '';
+  for await (const chunk of process.stdin) raw += chunk;
+  let input;
+  try { input = JSON.parse(raw); } catch { return; }
+  const root = repoRoot(input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd());
+  if (!root) return;
+  const cfg = loadConfig(root);
+  if (!cfg || cfg.error) return;
+  const branch = git(['branch', '--show-current'], { cwd: root }) || '';
+  const file = input.tool_input?.file_path || input.tool_input?.notebook_path;
+  let rel = null;
+  if (file) {
+    const abs = path.resolve(input.cwd || root, file);
+    const real = realish(abs);
+    const r = path.relative(fs.realpathSync.native(root), real);
+    rel = r && !r.startsWith('..') && !path.isAbsolute(r) ? toPosix(r) : null;
+  }
+  const me = myPerson(root, cfg, { cachedOnly: true });
+  const out = decide(input, { branch, cfg, rel, root: fs.realpathSync.native(root), mode: guardMode(root), mine: [].concat(me?.area || []) });
+  if (!out) return;
+  if (out.warn) {
+    process.stdout.write(JSON.stringify({ systemMessage: `crew: ${out.warn}`, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `crew: ${out.warn} Tell the user you edited outside your area.` } }));
+    return;
+  }
+  process.stdout.write(JSON.stringify(out));
+}
+
+if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('guard.mjs')) main();

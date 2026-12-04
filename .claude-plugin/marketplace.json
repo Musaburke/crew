@@ -1,0 +1,14 @@
+{
+  "name": "crew",
+  "description": "crew: team status, clash checks and a main-branch guard for teams who each build with Claude Code.",
+  "owner": {
+    "name": "Musa Burke"
+  },
+  "plugins": [
+    {
+      "name": "crew",
+      "source": "./plugin",
+      "description": "Team status, clash checks and a main-branch guard for teams who each build with Claude Code."
+    }
+  ]
+}

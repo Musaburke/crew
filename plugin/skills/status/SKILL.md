@@ -1,0 +1,10 @@
+---
+name: status
+description: Show who on the team is working on what, any clashes, reviews waiting and what is up next. Use when the user asks what the team is doing, who is on what, what is going on, or before choosing work.
+allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs":*)
+---
+
+# Team status
+
+1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" status`.
+2. Show the output as it is. If it has a **Needs you** section, lead with that in one line, then offer the matching command (/crew:review N, /crew:merge, or talking to the person about a clash).
