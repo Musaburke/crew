@@ -1,10 +1,17 @@
 {
   "name": "crew",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "For teams who each build with Claude Code in one GitHub repo: see who is working on what, catch clashes before they happen, and keep everyone's Claude off main.",
-  "author": { "name": "Musa Burke" },
+  "author": {
+    "name": "Musa Burke"
+  },
   "homepage": "https://github.com/Musaburke/crew",
   "repository": "https://github.com/Musaburke/crew",
   "license": "MIT",
-  "keywords": ["team", "collaboration", "github", "workflow"]
+  "keywords": [
+    "team",
+    "collaboration",
+    "github",
+    "workflow"
+  ]
 }

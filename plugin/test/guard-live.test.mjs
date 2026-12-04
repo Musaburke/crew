@@ -125,3 +125,26 @@ test('uncommitted files keep their full names in status (porcelain parsing)', as
   const files = parsePorcelain(runCmd('git', ['status', '--porcelain', '-z'], { cwd: r, trim: false }));
   assert.deepEqual(files.sort(), ['b.txt', 'new file.ts', 'renamed.txt']);
 });
+
+test('status sees main changing my files and shared files, and unpushed commits', async () => {
+  const bare = path.join(tmp, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare]);
+  const a = repo('teammate A');
+  g(a, 'remote', 'add', 'origin', bare); g(a, 'push', '-q', '-u', 'origin', 'main');
+  const b = path.join(tmp, 'teammate B');
+  execFileSync('git', ['clone', '-q', bare, b]);
+  g(b, 'config', 'user.email', 'j@t'); g(b, 'config', 'user.name', 'Jon');
+  g(a, 'switch', '-qc', 'me/1-x');
+  fs.mkdirSync(path.join(a, 'site'), { recursive: true });
+  fs.writeFileSync(path.join(a, 'site', 'page.ts'), 'mine'); g(a, 'add', '-A'); g(a, 'commit', '-qm', 'page'); g(a, 'push', '-q', '-u', 'origin', 'me/1-x');
+  fs.writeFileSync(path.join(a, 'a.txt'), 'local'); g(a, 'commit', '-qam', 'not pushed');
+  fs.mkdirSync(path.join(b, 'site'), { recursive: true });
+  fs.writeFileSync(path.join(b, 'site', 'page.ts'), 'theirs'); fs.writeFileSync(path.join(b, 'types.ts'), 'shape');
+  g(b, 'add', '-A'); g(b, 'commit', '-qm', 'Change page and types (#5)'); g(b, 'push', '-q', 'origin', 'main');
+  process.env.CREW_AS = 'me';
+  const { collect } = await import('../scripts/status.mjs');
+  const s = await collect(a, { fetch: true });
+  assert.deepEqual(s.mainChanged.map((m) => [m.file, m.by, m.what]), [['site/page.ts', 'Jon', 'Change page and types (#5)']]);
+  assert.deepEqual(s.sharedChanged.map((m) => m.file), ['types.ts']);
+  assert.equal(s.unpushed.count, 1);
+});

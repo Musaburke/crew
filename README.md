@@ -13,10 +13,13 @@ When two or three people each have Claude writing code in the same repo, things 
 - **Team status at the start of every session.** Clashes, reviews waiting for you and stale work come first, then who is on what and what is free to pick up. After time away it leads with "since you were last here".
 - **Clash check before you start.** `/crew:start` looks at everyone's open work and stops if the issue would touch files someone else is changing, with three ways forward.
 - **Visible from minute one.** Starting a task pushes a branch and opens a draft pull request, so the team sees the claim at once.
+- **Alerts while you work, only when something is new.** A new clash, a review request, `main` changing a file you are editing, a shared file or the contract changing, or commits left unpushed for half an hour: Claude hears about it once, on your next message. Nothing is added when nothing is new.
+- **A live clash catch.** Before Claude edits a file a teammate's open pull request is also changing, it asks once.
+- **Claude knows crew so you don't have to.** Each session gives Claude a short guide to every crew command, so it suggests the right one at the right moment (resume your paused work, finish, ask for review, catch up) without you reading this page.
 - **A guard on every edit.** No edits, commits or pushes on `main`, no force-pushes. Before Claude changes a file in someone else's area or a shared file, it asks you (or warns, or stays quiet: `/crew:guard ask|warn|off`).
 - **Shared notes Claude reads.** Decisions, gotchas and agreed data shapes live in `docs/`, and Claude writes to them when it finishes a task.
 - **A pull request check.** Linked issue, area label, shared files and secrets, using the rules on your main branch.
-- **A status line** under your own: `crew · you #14 · Jon #12 · ⚠ clash types.ts · 1 review for you`.
+- **A status line** under your own: `crew · you #14 · Jon #12 · ⚠ clash types.ts · 1 review for you · guard ask`.
 
 ## Install
 
@@ -70,6 +73,8 @@ Teammates without Claude Code can use the same flow from a terminal: `npx --allo
 Areas are optional: without them crew still spots clashes from files alone. [Full schema](crew.schema.json).
 
 ## Good to know
+
+- Light on tokens: the session-start summary is a few hundred tokens, and mid-session alerts add nothing unless something new needs you.
 
 - crew only reads and writes through your own `git` and `gh`. Nothing is sent anywhere else.
 - The guard covers Claude's edits and git commands. It cannot stop someone pushing to `main` from outside Claude: turn on branch protection in GitHub for that (public repos, or private repos on a paid plan).

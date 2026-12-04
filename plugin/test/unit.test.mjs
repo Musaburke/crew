@@ -152,3 +152,35 @@ test('review fixes: regressions', async () => {
   // custom main name in the status line
   assert.match(line({ me: 'm', branch: 'develop', main: 'develop', guard: 'ask', people: [], clashes: [] }), /you: on develop/);
 });
+
+test('alerts: keys, next step, never repeated', async () => {
+  const { urgentItems, nextStep } = await import('../scripts/status.mjs');
+  const { fresh } = await import('../scripts/nudge.mjs');
+  const old = new Date(Date.now() - 45 * 60000).toISOString();
+  const s = { me: 'm', main: 'main', branch: 'm/1-x', people: [], clashes: [], reviewsForMe: [{ number: 4, title: 'T', by: 'Jon' }], ready: [], unreviewed: [],
+    mainChanged: [{ file: 'src/a.ts', by: 'Jon', what: 'Fix a (#3)' }], sharedChanged: [{ file: 'docs/contract.md', by: 'Jon', what: 'New field (#3)' }], unpushed: { count: 2, since: old } };
+  const items = urgentItems(s);
+  assert.deepEqual(items.map((i) => i.key.split(':')[0]), ['main', 'shared', 'review', 'unpushed']);
+  assert.match(items[0].text, /main changed files you are editing/);
+  assert.equal(urgentItems({ ...s, unpushed: { count: 1, since: new Date().toISOString() } }).some((i) => i.key.startsWith('unpushed')), false); // under 30 min: quiet
+  const first = fresh(items, {});
+  assert.equal(first.out.length, 4);
+  assert.equal(fresh(items, first.notified).out.length, 0); // second message: silent
+  assert.equal(fresh(items, first.notified, Date.now() + 13 * 3600000).out.length, 4); // still open after 12 h: once more
+  assert.match(nextStep({ ...s, branch: 'main', upNext: [{ number: 7 }, { number: 8 }] }), /\/crew:start \(free now: #7, #8\)/);
+  assert.match(nextStep({ ...s, branch: 'main', people: [{ login: 'm', state: 'paused', issue: { number: 2 } }] }), /resume your paused #2/);
+  assert.equal(nextStep(s), null);
+});
+
+test('guard: editing a file in a teammate\'s open PR asks once', async () => {
+  const others = new Map([['src/a.ts', { name: 'Jon', pr: 12 }]]);
+  const c = (o) => ({ branch: 'm/1-x', cfg, rel: 'src/a.ts', mode: 'ask', mine: [], others, asked: new Set(), ...o });
+  const out = decide(edit, c());
+  assert.equal(decision(out), 'ask');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /Jon is also changing src\/a.ts in their open PR #12/);
+  assert.equal(out.overlap, 'src/a.ts');
+  assert.equal(decision(decide(edit, c({ asked: new Set(['m/1-x:src/a.ts']) }))), 'allow');
+  assert.equal(decision(decide(edit, c({ mode: 'warn' }))), 'warn');
+  assert.equal(decision(decide(edit, c({ mode: 'off' }))), 'allow');
+  assert.equal(decision(decide(edit, c({ branch: 'main' }))), 'deny');
+});

@@ -1,11 +1,19 @@
 {
   "name": "crew",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "See who is working on what in a shared GitHub repo, catch clashes early, keep everyone off main. Claude Code plugin + CLI.",
   "type": "module",
-  "bin": { "crew": "plugin/scripts/crew.mjs" },
-  "files": ["plugin/"],
-  "scripts": { "test": "node --test plugin/test/unit.test.mjs plugin/test/guard-live.test.mjs" },
-  "engines": { "node": ">=18" },
+  "bin": {
+    "crew": "plugin/scripts/crew.mjs"
+  },
+  "files": [
+    "plugin/"
+  ],
+  "scripts": {
+    "test": "node --test plugin/test/unit.test.mjs plugin/test/guard-live.test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
   "license": "MIT"
 }

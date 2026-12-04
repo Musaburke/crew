@@ -159,6 +159,23 @@ export async function collect(root, { fetch = true } = {}) {
   status.unreviewed = (unreviewed || []).map((p) => ({ number: p.number, title: p.title, by: nameOf(cfg, p.author?.login), url: p.url }));
   status.merged = (merged || []).map((p) => ({ number: p.number, title: p.title, by: nameOf(cfg, p.author?.login), when: p.mergedAt }));
   status.myArea = [].concat(personByLogin(cfg, status.me)?.area || []);
+
+  // What landed on main that this branch does not have yet: files I am editing, and shared files.
+  const incoming = (git(['diff', '--name-only', `HEAD...origin/${main}`], { cwd: root }) || '').split('\n').filter(Boolean);
+  const lastChange = (f) => {
+    const [by = '?', ...what] = (git(['log', '-1', '--format=%an|%s', `HEAD..origin/${main}`, '--', f], { cwd: root }) || '').split('|');
+    return { file: f, by, what: what.join('|') };
+  };
+  status.mainChanged = incoming.filter((f) => mine.has(f)).slice(0, 8).map(lastChange);
+  status.sharedChanged = incoming.filter((f) => !mine.has(f) && (areaOf(cfg, f) === 'shared' || f === 'docs/contract.md')).slice(0, 8).map(lastChange);
+
+  // Commits on my branch that nobody else can see yet.
+  if (status.branch && status.branch !== main) {
+    const base = git(['rev-parse', '--abbrev-ref', '@{u}'], { cwd: root }) || `origin/${main}`;
+    const count = Number(git(['rev-list', '--count', `${base}..HEAD`], { cwd: root }) || 0);
+    const since = count ? (git(['log', '--reverse', '--format=%cI', `${base}..HEAD`], { cwd: root }) || '').split('\n')[0] : null;
+    status.unpushed = { count, since };
+  }
   return status;
 }
 
@@ -182,15 +199,10 @@ export function render(s) {
   if (s.branch === main) L.push(`You are on ${main}: run /crew:start before changing any file.`);
   if (s.behind > 0) L.push(`${main} has ${s.behind} new commit${s.behind === 1 ? '' : 's'}: merge origin/${main} into your branch soon.`);
 
-  const urgent = [];
-  for (const c of s.clashes) {
-    const pair = `${who(s, c.a)} and ${who(s, c.b)}`;
-    urgent.push(c.kind === 'files' ? `**Clash:** ${pair} both change ${c.files.map((f) => `\`${f}\``).join(', ')}. Talk first.` : `${pair} are both working in the ${c.area} area.`);
-  }
-  for (const r of s.reviewsForMe) urgent.push(`**Review for you:** PR #${r.number} ${r.title}, by ${r.by}. Run /crew:review ${r.number}.`);
-  for (const r of s.ready) urgent.push(`**Ready to merge:** your PR #${r.number}. Run /crew:merge.`);
-  for (const u of s.unreviewed) urgent.push(`**Merged without review:** PR #${u.number} ${u.title}, by ${u.by}. Someone should review it.`);
-  if (urgent.length) { L.push('', '### Needs you'); for (const u of urgent) L.push(`- ${u}`); }
+  const urgent = urgentItems(s);
+  if (urgent.length) { L.push('', '### Needs you'); for (const u of urgent) L.push(`- ${u.text}`); }
+  const next = nextStep(s);
+  if (next) L.push('', `Suggested next step: ${next}`);
 
   L.push('', '### Who is on what');
   if (!s.people.length) L.push('- Nobody has work in progress.');
@@ -205,6 +217,45 @@ export function render(s) {
     for (const i of s.upNext.slice(0, 5)) L.push(`- #${i.number} ${i.title}${i.labels.length ? ` [${i.labels.join(', ')}]` : ''}`);
   }
   return L.join('\n').slice(0, 9000);
+}
+
+const UNPUSHED_MIN = 30;
+
+/** Everything that needs the user, most urgent first. Each item has a stable key, so alerts are never repeated. */
+export function urgentItems(s) {
+  if (!s?.me) return [];
+  const main = s.main || 'main';
+  const out = [];
+  const code = (fs) => fs.map((f) => `\`${f}\``).join(', ');
+  for (const c of s.clashes || []) {
+    const pair = `${who(s, c.a)} and ${who(s, c.b)}`;
+    if (c.kind === 'files') out.push({ key: `clash:${c.a}:${c.b}:${c.files.join(',')}`, text: `**Clash:** ${pair} both change ${code(c.files)}. Talk first.` });
+    else out.push({ key: `area:${c.a}:${c.b}:${c.area}`, text: `${pair} are both working in the ${c.area} area.` });
+  }
+  if (s.mainChanged?.length) out.push({ key: `main:${s.mainChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**${main} changed files you are editing:** ${s.mainChanged.map((m) => `\`${m.file}\` (${m.by}: "${m.what}")`).join(', ')}. Merge origin/${main} into your branch now, before building on the old version.` });
+  if (s.sharedChanged?.length) out.push({ key: `shared:${s.sharedChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**Shared file changed on ${main}:** ${s.sharedChanged.map((m) => `\`${m.file}\` (${m.by}: "${m.what}")`).join(', ')}. Read the change before building against it, and merge origin/${main} to get it.` });
+  for (const r of s.reviewsForMe || []) out.push({ key: `review:${r.number}`, text: `**Review for you:** PR #${r.number} ${r.title}, by ${r.by}. Run /crew:review ${r.number}.` });
+  for (const r of s.ready || []) out.push({ key: `ready:${r.number}`, text: `**Ready to merge:** your PR #${r.number}. Run /crew:merge.` });
+  for (const u of s.unreviewed || []) out.push({ key: `unreviewed:${u.number}`, text: `**Merged without review:** PR #${u.number} ${u.title}, by ${u.by}. Someone should review it.` });
+  const up = s.unpushed;
+  if (up?.count && up.since && Date.now() - new Date(up.since).getTime() > UNPUSHED_MIN * 60000)
+    out.push({ key: `unpushed:${s.branch}:${up.since}`, text: `**Unpushed work:** ${up.count} commit${up.count > 1 ? 's' : ''} on your branch since ${relativeTime(up.since)}. Push (git push) so the team can see it.` });
+  return out;
+}
+
+/** One suggestion for what to do next, for Claude to offer the user. */
+export function nextStep(s) {
+  const main = s.main || 'main';
+  const mine = (s.people || []).filter((p) => p.login === s.me);
+  const here = mine.find((p) => p.branch === s.branch);
+  if (s.branch === main) {
+    const paused = mine.find((p) => p.state === 'paused' && p.issue);
+    if (paused) return `resume your paused #${paused.issue.number} with /crew:start ${paused.issue.number}.`;
+    if (s.upNext?.length) return `pick up work with /crew:start (free now: ${s.upNext.slice(0, 3).map((i) => `#${i.number}`).join(', ')}).`;
+    return 'write an issue for the next piece of work, then /crew:start it.';
+  }
+  if (here?.state === 'stale') return `this work has gone stale: /crew:finish it, or /crew:pause with a note so the team knows.`;
+  return null;
 }
 
 /** One line for the status line, from the cache. */
@@ -222,6 +273,9 @@ export function line(s) {
   if (s.reviewsForMe?.length) bits.push(`${s.reviewsForMe.length} review${s.reviewsForMe.length > 1 ? 's' : ''} for you`);
   if (s.ready?.length) bits.push('ready to merge');
   if (s.unreviewed?.length) bits.push(`${s.unreviewed.length} merged unreviewed`);
+  if (s.mainChanged?.length) bits.push(`⚠ ${s.main || 'main'} changed ${s.mainChanged[0].file.split('/').pop()}`);
+  else if (s.sharedChanged?.length) bits.push(`shared ${s.sharedChanged[0].file.split('/').pop()} changed`);
+  if (s.unpushed?.count) bits.push(`${s.unpushed.count} unpushed`);
   if (s.behind > 0) bits.push(`${s.main || 'main'} +${s.behind}`);
   bits.push(`guard ${s.guard || 'ask'}`);
   return `crew · ${bits.join(' · ')}`;

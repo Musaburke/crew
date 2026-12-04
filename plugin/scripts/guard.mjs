@@ -5,7 +5,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { git, repoRoot, loadConfig, areaOf, toPosix, guardMode, myPerson } from './lib.mjs';
+import { git, repoRoot, loadConfig, areaOf, toPosix, guardMode, myPerson, readCache, writeCache } from './lib.mjs';
 
 export function decide(input, ctx) {
   const { branch, cfg, rel, mode, mine } = ctx;
@@ -45,6 +45,13 @@ export function decide(input, ctx) {
   if (rel == null) return null; // outside this repo
   if (onMain) return deny(`You are on ${main}. Start a task first (/crew:start), then edit on your own branch.`);
   if (mode === 'off') return null;
+  // A teammate's open PR changes this file too: ask once per file on this branch, before the clash grows.
+  const other = ctx.others?.get(rel);
+  if (other && !ctx.asked?.has(`${branch}:${rel}`)) {
+    const why = `${other.name} is also changing ${rel} in their open PR #${other.pr}. Editing it too means a merge conflict later; it may be worth a quick word with them first.`;
+    if (mode === 'warn') return { warn: why, overlap: rel };
+    return { overlap: rel, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Edit anyway? (crew asks once per file.)` } };
+  }
   const area = areaOf(cfg, rel);
   if (!area) return null;
   let why = null;
@@ -123,12 +130,19 @@ async function main() {
     rel = r && !r.startsWith('..') && !path.isAbsolute(r) ? toPosix(r) : null;
   }
   const me = myPerson(root, cfg, { cachedOnly: true });
-  const out = decide(input, { branch, cfg, rel, root: fs.realpathSync.native(root), mode: guardMode(root), mine: [].concat(me?.area || []) });
+  // Files in teammates' open PRs, from the status cache (no network here).
+  const cache = rel ? readCache(root, 'status.json') : null;
+  const others = new Map();
+  for (const p of cache?.people || []) if (p.login !== cache.me && p.state !== 'paused' && p.pr) for (const f of p.files || []) others.set(f, { name: p.name, pr: p.pr.number });
+  const asked = new Set(readCache(root, 'overlap-asked.json')?.keys || []);
+  const out = decide(input, { branch, cfg, rel, root: fs.realpathSync.native(root), mode: guardMode(root), mine: [].concat(me?.area || []), others, asked });
   if (!out) return;
+  if (out.overlap) writeCache(root, 'overlap-asked.json', { keys: [...asked, `${branch}:${out.overlap}`].slice(-200) });
   if (out.warn) {
-    process.stdout.write(JSON.stringify({ systemMessage: `crew: ${out.warn}`, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `crew: ${out.warn} Tell the user you edited outside your area.` } }));
+    process.stdout.write(JSON.stringify({ systemMessage: `crew: ${out.warn}`, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `crew: ${out.warn} Tell the user in one line.` } }));
     return;
   }
+  delete out.overlap;
   process.stdout.write(JSON.stringify(out));
 }
 
