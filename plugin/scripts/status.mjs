@@ -43,6 +43,13 @@ export function plannedFiles(body) {
   return [...found];
 }
 
+/** Whose work a PR is: the crew branch prefix ("jon/12-x") when it names someone in crew.json, else the author.
+ * They match in normal use; the prefix lets one GitHub account play two teammates when trying crew out. */
+export function ownerOf(cfg, pr) {
+  const prefix = /^([^/]+)\//.exec(pr.headRefName || '')?.[1];
+  return (prefix && personByLogin(cfg, prefix)?.github) || pr.author?.login;
+}
+
 /** Paths from `git status --porcelain -z` output (untrimmed). Renames give the new path. */
 export function parsePorcelain(out) {
   const recs = String(out || '').split('\0');
@@ -116,7 +123,7 @@ export async function collect(root, { fetch = true } = {}) {
   for (const is of doing || []) for (const a of is.assignees || []) issueOwners.set(is.number, { issue: is, login: a.login });
 
   for (const pr of prs || []) {
-    const login = pr.author?.login;
+    const login = ownerOf(cfg, pr);
     const n = issueOfPr(pr);
     const issue = (doing || []).find((i) => i.number === n);
     const pushed = git(['log', '-1', '--format=%cI', `origin/${pr.headRefName}`], { cwd: root }) || pr.updatedAt;

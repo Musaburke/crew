@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { run, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime } from './lib.mjs';
-import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf } from './status.mjs';
+import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf } from './status.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN = path.resolve(HERE, '..');
@@ -98,13 +98,18 @@ const commands = {
     if (dirty) fail(`You have uncommitted changes. Commit, stash or pause them first:\n${dirty}`);
     const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root) || fail(`Could not read issue #${n}.`);
     if (issue.state !== 'OPEN') fail(`#${n} is ${issue.state.toLowerCase()}.`);
-    const others = issue.assignees.map((a) => a.login).filter((l) => l.toLowerCase() !== me.toLowerCase());
+    // Who holds it: the owner of its open PR (crew opens one at the start), else the assignees.
+    const openPrs = ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author', '--limit', '100'], root) || [];
+    const pr0 = openPrs.find((p) => issueOfPr(p) === n);
+    const holders = pr0 ? [ownerOf(cfg, pr0)] : issue.assignees.map((a) => a.login);
+    const same = (l) => String(l).toLowerCase() === me.toLowerCase();
+    const others = holders.filter((l) => !same(l));
     const main = cfg.mainBranch;
 
     // Already mine: resume its branch.
-    const mineAlready = issue.assignees.some((a) => a.login.toLowerCase() === me.toLowerCase());
+    const mineAlready = holders.some(same);
     if (mineAlready) {
-      const pr = (ghJson(['pr', 'list', '--author', '@me', '--state', 'open', '--json', 'number,headRefName,body', '--limit', '30'], root) || []).find((p) => issueOfPr(p) === n);
+      const pr = pr0;
       const branch = pr?.headRefName || (git(['branch', '--list', `*/${n}-*`, '--format=%(refname:short)'], { cwd: root }) || '').split('\n')[0];
       if (branch) {
         sh('git', ['fetch', 'origin'], root);
@@ -115,8 +120,9 @@ const commands = {
         sh('gh', ['issue', 'edit', String(n), '--remove-label', 'paused', '--add-label', 'doing'], root);
         say(`Resumed #${n} ${issue.title} on ${branch}${pr ? ` (PR #${pr.number})` : ''}.`);
         if (!m.ok) say(`Merging the latest ${main} hit conflicts. Resolve them before going on:\n${m.out}`);
-        const last = ghJson(['issue', 'view', String(n), '--json', 'comments'], root)?.comments?.filter((c) => c.author?.login === me).pop();
-        if (last) say(`\nYour last note on it:\n${last.body}`);
+        const notes = ghJson(['issue', 'view', String(n), '--json', 'comments'], root)?.comments || [];
+        const last = notes.filter((c) => /^Paused\./.test(c.body || '')).pop();
+        if (last) say(`\nThe last handover note on it:\n${last.body}`);
         return;
       }
     }
@@ -201,7 +207,8 @@ const commands = {
     const pr = ghJson(['pr', 'view', ...(n ? [n] : []), '--json', 'number,title,url,author,reviewDecision,reviews,statusCheckRollup,isDraft,headRefName,state,body,mergeable'], root) || fail('No PR found for this branch.');
     if (pr.state !== 'OPEN') fail(`PR #${pr.number} is ${pr.state.toLowerCase()}.`);
     const me = myLogin(root);
-    if (pr.author?.login !== me && !flag('not-mine')) fail(`PR #${pr.number} is ${nameOf(cfg, pr.author?.login)}'s. In crew the author merges their own PR.`);
+    const owner = ownerOf(cfg, pr);
+    if (String(owner).toLowerCase() !== String(me).toLowerCase() && !flag('not-mine')) fail(`PR #${pr.number} is ${nameOf(cfg, owner)}'s. In crew the author merges their own PR.`);
     const checks = checkState(pr.statusCheckRollup);
     if (checks === 'failing') fail(`Checks are failing on PR #${pr.number}. Fix them first: gh pr checks ${pr.number}`);
     if (checks === 'running') fail(`Checks are still running on PR #${pr.number}. Try again in a minute.`);
