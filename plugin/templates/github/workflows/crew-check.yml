@@ -16,7 +16,7 @@ jobs:
         with:
           node-version: 22
       - name: Team rules
-        run: npx --yes github:Musaburke/crew check-pr
+        run: npx --yes --allow-git=root github:Musaburke/crew check-pr
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Tests
@@ -25,7 +25,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The test command comes from crew.json on the base branch, so a PR cannot switch its own tests off.
-          test_cmd=$(npx --yes github:Musaburke/crew check-pr --test-command)
+          test_cmd=$(npx --yes --allow-git=root github:Musaburke/crew check-pr --test-command)
           if [ -z "$test_cmd" ]; then echo "No test command in crew.json yet."; exit 0; fi
           if [ -f package-lock.json ]; then npm ci; elif [ -f package.json ]; then npm install; fi
           eval "$test_cmd"

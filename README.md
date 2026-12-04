@@ -46,7 +46,7 @@ Needs Node 18+, git and the [GitHub CLI](https://cli.github.com) signed in (`gh 
 | `/crew:guard [ask\|warn\|off]` | How edits outside your area are handled |
 | `/crew:doctor` | Check the setup and fix what it can |
 
-Teammates without Claude Code can use the same flow from a terminal: `npx github:Musaburke/crew start 12`, `finish`, `status` and so on. Setup also writes the rules to `AGENTS.md` for other AI tools.
+Teammates without Claude Code can use the same flow from a terminal: `npx --allow-git=root github:Musaburke/crew start 12`, `finish`, `status` and so on. Setup also writes the rules to `AGENTS.md` for other AI tools.
 
 ## crew.json
 

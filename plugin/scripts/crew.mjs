@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // crew's command line. The skills call it for every step that must be exact; people without
-// Claude Code use it directly: npx github:Musaburke/crew <command>
+// Claude Code use it directly: npx --allow-git=root github:Musaburke/crew <command>
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,7 +27,7 @@ function sh(cmdName, args, root, timeout = 60000) {
 function need(root) {
   if (!root) fail('Not inside a git repo.');
   const cfg = loadConfig(root);
-  if (!cfg) fail('This repo does not use crew yet. Run /crew:setup (or: npx github:Musaburke/crew setup).');
+  if (!cfg) fail('This repo does not use crew yet. Run /crew:setup (or: npx --allow-git=root github:Musaburke/crew setup).');
   if (cfg.error) fail(cfg.error);
   return cfg;
 }

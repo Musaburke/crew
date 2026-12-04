@@ -4,7 +4,7 @@
 Several people build in this repo at the same time, each with their own AI assistant. These rules keep the work from colliding.
 
 1. **Never work on main.** Every change goes on its own branch and through a pull request.
-2. **Claim before you code.** Pick an open issue, assign yourself, add the `doing` label, then branch as `<github-login>/<issue>-<short-name>`. With Claude Code: `/crew:start <issue>`. Without: `npx github:Musaburke/crew start <issue>`.
+2. **Claim before you code.** Pick an open issue, assign yourself, add the `doing` label, then branch as `<github-login>/<issue>-<short-name>`. With Claude Code: `/crew:start <issue>`. Without: `npx --allow-git=root github:Musaburke/crew start <issue>`.
 3. **Check for clashes first.** Look at open pull requests and `doing` issues. If someone is changing the same files, talk to them before you start (`crew clash <issue>`).
 4. **Stay in your area.** Areas and their folders are in `crew.json`. Files listed under `shared` affect everyone: change them only in a PR labelled `area:shared` that everyone has seen.
 5. **Push often.** A draft PR opens when you start; push after each working step so the team sees progress.
