@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useModal } from './useModal';
 import { Fence } from './Fence';
 import { Select } from './fields';
 import { Icon } from './Icons';
 import { Members } from './Members';
 import { History, Mine, needsYou, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
 import { Tour } from './Tour';
-import type { Change, Ctx as LCtx } from './logic';
-import { DEMO_TODAY, demoActivity, demoNotes, demoPhases, demoPRs, demoRepo, demoTasks, demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
+import { undoChange, voidOffers, type Change, type Ctx as LCtx } from './logic';
+import { DEMO_TODAY, demoActivity, demoClashes, demoNotes, demoPhases, demoPlanDoc, demoPRs, demoRepo, demoTasks, demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { ColourPicker, colourOf, firstName, Logo, ME, notesForMe, setMe, smooth } from './shared';
 
 export { Logo };
@@ -16,10 +17,21 @@ type Page = (typeof PAGES)[number];
 const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', members: 'Members', notes: 'Notes', history: 'History' };
 const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan']], ['Team', ['members', 'notes', 'history']]];
 const TABS: Page[] = ['overview', 'mine', 'tasks', 'prs'];
-const LCTX: LCtx = { today: DEMO_TODAY, team: demoTeam.map((p) => ({ login: p.login, name: p.name, role: p.role })), phases: demoPhases };
+// Everything the pages show comes from here, so the real version swaps in GitHub's data in one place.
+const DATA: Ctx['data'] = { team: demoTeam, prs: demoPRs, clashes: demoClashes, phases: demoPhases, planDoc: demoPlanDoc };
+const LCTX: LCtx = { today: DEMO_TODAY, team: DATA.team.map((p) => ({ login: p.login, name: p.name, role: p.role })), phases: DATA.phases };
+const HEX = /^#[0-9a-f]{6}$/i;
+/** Saved colours, only if they are real #rrggbb values; anything else falls back to the default pair. */
+function savedColours() {
+  try {
+    const c = JSON.parse(localStorage.getItem('crew:colours') || '');
+    if (HEX.test(c?.main) && HEX.test(c?.accent)) return { main: c.main as string, accent: c.accent as string };
+  } catch { /* fall through */ }
+  return { main: PAIRS[0].main, accent: PAIRS[0].accent };
+}
 
 function readRoute(): { page: Page; sub?: string } {
-  const [p, sub] = location.hash.slice(1).split('/');
+  const [p, sub] = location.hash.slice(1).split('?')[0].split('/');
   return { page: (PAGES as readonly string[]).includes(p) ? (p as Page) : 'overview', sub };
 }
 
@@ -33,7 +45,11 @@ export function App() {
   const me = demoTeam.find((p) => p.login === viewAs) || demoTeam[0];
   const actor = { login: me.login, role: me.role };
 
-  const [tasks, setTasks] = useState<Task[]>(demoTasks);
+  const [tasks, setTasksState] = useState<Task[]>(() => voidOffers(demoTasks, LCTX));
+  // The latest tasks, for changes that run later (a confirm, an undo): never a copy from an older screen.
+  const tasksRef = useRef(tasks);
+  const setTasks = (next: Task[]) => { tasksRef.current = next; setTasksState(next); };
+  const [opened, setOpened] = useState<Set<number>>(() => new Set(new URLSearchParams(location.hash.split('?')[1] || '').getAll('open').map(Number).filter(Boolean)));
   const [notes, setNotes] = useState<Note[]>(demoNotes);
   const [activity, setActivity] = useState<Activity[]>(demoActivity);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -48,9 +64,7 @@ export function App() {
     if (forced) history.replaceState(null, '', location.pathname + location.hash); // a shared ?tour link plays once, not on every reload
     return forced || (!localStorage.getItem('crew:tour') && !navigator.webdriver);
   });
-  const [colours, setColours] = useState<{ main: string; accent: string }>(() => {
-    try { return JSON.parse(localStorage.getItem('crew:colours') || '') as { main: string; accent: string }; } catch { return { main: PAIRS[0].main, accent: PAIRS[0].accent }; }
-  });
+  const [colours, setColours] = useState<{ main: string; accent: string }>(savedColours);
   const [intro] = useState(() => !sessionStorage.getItem('crew:intro'));
   const [settled, setSettled] = useState(!intro);
   const toastTimer = useRef(0);
@@ -75,45 +89,73 @@ export function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), t.undo ? 7000 : 4500);
   }, []);
 
-  const go = useCallback((to: string) => {
+  // Arrived from "Sign in with GitHub" before sign-in is live: say so once, then tidy the address.
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    if (!q.has('soon')) return;
+    q.delete('soon');
+    history.replaceState(history.state, '', `${location.pathname}${q.toString() ? `?${q}` : ''}${location.hash}`);
+    say({ text: 'Sign-in comes soon. This is a sample team to try in the meantime.' });
+  }, [say]);
+  const go = useCallback((to: string, opts: { replace?: boolean } = {}) => {
     const next = { page: (to.split('/')[0] || 'overview') as Page, sub: to.split('/')[1] };
     smooth(() => {
       const samePage = next.page === readRoute().page;
-      history.pushState(null, '', `#${to}`);
+      history[opts.replace ? 'replaceState' : 'pushState'](null, '', `#${to}`);
       setRoute(next);
       setMore(false);
       if (!samePage) scrollTo({ top: 0 });
     });
   }, []);
 
-  // Every task change goes through here: confirm when asked, apply, log it, offer undo.
-  const runTasks = (op: (confirmed: boolean) => Change<Task[]>, n?: number): string | null => {
-    const apply = (r: Change<Task[]>) => {
-      if (!r.ok) { if (r.error) say({ text: r.error, tone: 'error' }); return r.error || null; }
+  const lctx = (): LCtx => ({ ...LCTX, now: new Date().toISOString() });
+  const log = (kind: Activity['kind'], text: string) => setActivity((a) => [{ who: actor.login, kind, text, ago: 0 }, ...a]);
+  const flashTask = (num: number | null) => {
+    setFlash(num);
+    setTimeout(() => setFlash(null), 1600);
+    // A task that moved to another group stays open and comes into view where it landed.
+    if (num !== null) requestAnimationFrame(() => document.getElementById(`task-${num}`)?.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
+  };
+
+  // Every task change goes through here: confirm when asked, apply, log it, offer undo. Each op runs on the
+  // tasks as they are at that moment, so a confirm or undo never works from an older copy.
+  const runTasks = (op: (current: Task[], confirmed: boolean) => Change<Task[]>, n?: number, opts: { quiet?: boolean } = {}): string | null => {
+    const apply = (confirmed: boolean) => {
+      const before = tasksRef.current;
+      const r = op(before, confirmed);
+      if (!r.ok) { if (r.error && !opts.quiet) say({ text: r.error, tone: 'error' }); return r.error || null; }
       if (r.unchanged) return null;
-      const before = tasks, beforeAct = activity;
-      setTasks(r.value);
-      setActivity([{ who: actor.login, kind: 'task', text: r.activity, ago: 0 }, ...activity]);
-      const num = n ?? r.value[r.value.length - 1]?.number;
-      setFlash(num ?? null);
-      setTimeout(() => setFlash(null), 1600);
-      say({ text: `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`, tone: r.warning ? 'warn' : undefined, undo: () => { setTasks(before); setActivity(beforeAct); say({ text: 'Undone.' }); } });
+      const after = r.value;
+      setTasks(after);
+      log('task', r.activity);
+      flashTask(n ?? after[after.length - 1]?.number ?? null);
+      say({
+        text: `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`, tone: r.warning ? 'warn' : undefined,
+        undo: () => {
+          const u = undoChange(tasksRef.current, before, after, actor, lctx(), r.activity);
+          if (!u.ok) { say({ text: u.error || 'This can’t be undone.', tone: 'error' }); return; }
+          setTasks(u.value);
+          log('task', u.activity);
+          say({ text: 'Undone.' });
+        },
+      });
       return null;
     };
-    const first = op(false);
+    const first = op(tasksRef.current, false);
     if (!first.ok && first.confirm) {
-      setConfirm({ title: 'Change who has this task?', message: first.confirm, yes: 'Yes, change it', onYes: () => apply(op(true)) });
+      setConfirm({ title: first.confirmTitle || 'Are you sure?', message: first.confirm, yes: first.confirmYes || 'Yes', onYes: () => apply(true) });
       return null;
     }
-    return apply(first);
+    return apply(false);
   };
   const runNotes = (op: () => Change<Note[]>): string | null => {
     const r = op();
     if (!r.ok) return r.error || 'Something is missing.';
-    const before = notes;
+    const posted = r.value[0];
     setNotes(r.value);
-    setActivity([{ who: actor.login, kind: 'note', text: r.activity, ago: 0 }, ...activity]);
-    say({ text: 'Note posted.', undo: () => { setNotes(before); say({ text: 'Undone.' }); } });
+    log('note', r.activity);
+    // Undo takes back only this note, never anything posted since.
+    say({ text: 'Note posted.', undo: () => { setNotes((list) => list.filter((x) => x.id !== posted.id)); log('note', 'took back a note'); say({ text: 'Undone.' }); } });
     return null;
   };
   const writeNote = (to: string, about: string) => { setSheet(null); setCompose({ to, about, key: Date.now() }); go('notes'); };
@@ -147,11 +189,11 @@ export function App() {
   }, [go]);
 
   const counts: Partial<Record<Page, { n: number; tone?: 'accent' }>> = {
-    overview: { n: needsYou(tasks, notes).length, tone: 'accent' },
+    overview: { n: needsYou(tasks, notes, DATA).length, tone: 'accent' },
     mine: { n: tasks.filter((t) => t.assignee === ME && t.state !== 'done').length },
     tasks: { n: tasks.filter((t) => t.state !== 'done').length },
-    prs: { n: demoPRs.length },
-    members: { n: demoTeam.length },
+    prs: { n: DATA.prs.length },
+    members: { n: DATA.team.length },
     notes: { n: notesForMe(notes, tasks).length, tone: 'accent' },
   };
   const navItem = (p: Page) => (
@@ -162,7 +204,16 @@ export function App() {
     </a>
   );
   const ctx: Ctx = {
-    main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, runTasks, runNotes, compose,
+    main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, runTasks, runNotes, compose, data: DATA,
+    opened, toggleOpen: (n) => setOpened((s) => {
+      const next = new Set(s);
+      if (next.has(n)) next.delete(n); else next.add(n);
+      // Kept in the address, so a reload or a shared link opens the same tasks.
+      const [path] = location.hash.split('?');
+      const q = [...next].map((x) => `open=${x}`).join('&');
+      history.replaceState(null, '', `${path || '#overview'}${q ? `?${q}` : ''}`);
+      return next;
+    }),
     askChange: (t) => writeNote(t.assignee || 'all', `#${t.number}`),
     noteAbout: (t) => writeNote(t.assignee && t.assignee !== ME ? t.assignee : 'all', `#${t.number}`),
     openTask: setSheet,
@@ -178,6 +229,9 @@ export function App() {
     plan: <Plan {...ctx} />, history: <History {...ctx} />, members: <Members main={colours.main} tasks={tasks} go={go} sub={route.sub} />, notes: <Notes {...ctx} />,
   }[route.page];
   const sheetTask = sheet !== null ? tasks.find((t) => t.number === sheet) : undefined;
+  const sheetRef = useModal<HTMLDivElement>(Boolean(sheetTask));
+  const confirmRef = useModal<HTMLDivElement>(Boolean(confirm));
+  const moreRef = useModal<HTMLDivElement>(more);
 
   return (
     <>
@@ -239,7 +293,7 @@ export function App() {
       {more && (
         <>
           <div className="sheet-scrim" onClick={() => setMore(false)} />
-          <div className="sheet glass" role="dialog" aria-label="More sections">
+          <div ref={moreRef} className="sheet glass" role="dialog" aria-modal="true" aria-label="More sections">
             <div role="list">{(['plan', 'members', 'notes', 'history'] as Page[]).map(navItem)}</div>
             <div className="sheet-foot"><span className="me-label">Viewing as</span>{viewAsSelect}<button type="button" className="tour-again" onClick={() => { setMore(false); setTour(true); }}>Take the tour</button></div>
           </div>
@@ -249,7 +303,7 @@ export function App() {
       {sheetTask && (
         <>
           <div className="modal-scrim" onClick={() => setSheet(null)} />
-          <div className="task-sheet glass" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+          <div ref={sheetRef} className="task-sheet glass" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
             <div className="sheet-head">
               <h2 id="sheet-title">#{sheetTask.number} {sheetTask.title}</h2>
               <button type="button" className="close" onClick={() => setSheet(null)} autoFocus>Close</button>
@@ -263,7 +317,7 @@ export function App() {
       {confirm && (
         <>
           <div className="modal-scrim" onClick={() => setConfirm(null)} />
-          <div className="confirm glass" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+          <div ref={confirmRef} className="confirm glass" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
             <h2 id="confirm-title">{confirm.title}</h2>
             <p id="confirm-text">{confirm.message}</p>
             <div className="form-actions">

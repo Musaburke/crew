@@ -1,0 +1,36 @@
+import { useEffect, useRef } from 'react';
+
+/**
+ * A real modal: Tab stays inside it, the page behind is inert and doesn't scroll, and focus goes back to the
+ * control that opened it when it closes.
+ */
+export function useModal<T extends HTMLElement>(open: boolean) {
+  const ref = useRef<T>(null);
+  useEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement as HTMLElement | null;
+    const behind = [...document.querySelectorAll<HTMLElement>('.shell, .tabbar, .skip')];
+    behind.forEach((el) => el.setAttribute('inert', ''));
+    const html = document.documentElement;
+    const overflow = html.style.overflow;
+    html.style.overflow = 'hidden';
+    const box = ref.current;
+    if (box && !box.contains(document.activeElement)) (box.querySelector<HTMLElement>('[autofocus], button, a[href], input, textarea, [tabindex="0"]') || box).focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !box) return;
+      const f = [...box.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input, textarea, select, [tabindex="0"]')].filter((el) => el.offsetParent !== null);
+      if (!f.length) return;
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      behind.forEach((el) => el.removeAttribute('inert'));
+      html.style.overflow = overflow;
+      if (opener && document.contains(opener)) opener.focus({ preventScroll: true });
+    };
+  }, [open]);
+  return ref;
+}

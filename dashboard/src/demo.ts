@@ -1,5 +1,5 @@
 // Sample team for /demo, screenshots and the judge. Made-up people and work: always labelled "sample data".
-import type { Note, Phase, Role, Task } from './logic';
+import type { HistoryItem, Note, Phase, Role, Task } from './logic';
 export type { Note, Phase, Task, TaskState } from './logic';
 
 export type State = 'working' | 'paused' | 'stale';
@@ -162,7 +162,22 @@ const TASK_DETAIL: Record<number, Partial<Task>> = {
     history: [{ when: '2026-12-03', text: 'Jon created it' }, { when: '2026-12-03', text: 'Jon assigned #22 to Priya' }, { when: '2026-12-05', text: 'Priya asked Amira to take #22' }] },
   21: { createdBy: 'jon', body: 'Deploy the site to Cloudflare Pages with the API key as a secret.', checklist: [{ text: 'Pages project', done: false }, { text: 'Secrets set', done: false }], history: [{ when: '2026-12-04', text: 'Jon created it' }, { when: '2026-12-05', text: 'Amira took #21' }] },
 };
-for (const t of demoTasks) Object.assign(t, { body: 'No description yet.', checklist: [], history: [], ...TASK_DETAIL[t.number] });
+// Sample history is written as plain lines ("Jon assigned #14 to Amira") and stored as data: who, then the
+// words, with a named teammate as {to}, the same shape the rules write.
+const loginOf = (name: string) => demoTeam.find((p) => p.name === name)?.login;
+function asData(h: HistoryItem): HistoryItem {
+  const [first, ...rest] = h.text.split(' ');
+  const by = loginOf(first);
+  if (!by) return h;
+  let text = rest.join(' ');
+  let to: string | undefined;
+  for (const p of demoTeam) if (p.login !== by && new RegExp(`\\b${p.name}\\b`).test(text)) { text = text.replace(p.name, '{to}'); to = p.login; break; }
+  return { when: h.when, by, text, ...(to ? { to } : {}) };
+}
+for (const t of demoTasks) {
+  Object.assign(t, { body: '', checklist: [], history: [], ...TASK_DETAIL[t.number] });
+  t.history = (t.history || []).map(asData);
+}
 
 export const demoPhases: Phase[] = [
   { number: 1, title: 'Search works', due: '2026-12-09', goal: 'Type two airports and a date, get real prices back.' },

@@ -1,0 +1,362 @@
+// End-to-end checks of the dashboard in a real browser: tasks, permissions, fields, notes, history, tour, phone.
+// Run after a build: npm run build && npm run test:ui. It serves dist/ itself (vite preview on port 5180).
+// Locally it uses your installed Chrome; in CI (CI=true) the Chromium that `npx playwright install` fetched.
+import { chromium } from 'playwright';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+
+const PORT = 5180;
+const URL = `http://127.0.0.1:${PORT}/demo`;
+const root = path.join(import.meta.dirname, '..');
+const server = spawn(process.execPath, [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'preview', '--port', String(PORT), '--strictPort', '--host', '127.0.0.1'], { cwd: root, stdio: 'ignore' });
+process.on('exit', () => server.kill());
+for (let i = 0; i < 50; i++) {
+  try { if ((await fetch(URL)).ok) break; } catch { /* not up yet */ }
+  await new Promise((r) => setTimeout(r, 200));
+}
+const browser = await chromium.launch(process.env.CI ? {} : { channel: process.env.PW_CHANNEL || 'chrome' });
+let pass = 0, fail = 0;
+const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('ok  ', name); } else { fail++; console.log('FAIL', name, extra); } };
+const fresh = async (hash = '', query = '', w = 1440) => {
+  const ctx = await browser.newContext({ viewport: { width: w, height: 900 } });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('404')) errors.push(m.text()); });
+  page.on('response', (r) => { if (r.status() >= 400) errors.push(`${r.status()} ${r.url()}`); });
+  await page.goto(`${URL}${query}${hash}`);
+  await page.waitForTimeout(500);
+  return { page, ctx, errors };
+};
+const toast = (page) => page.locator('.toast span').first().textContent({ timeout: 3000 }).catch(() => '');
+const section = (page, name) => page.locator('section.panel', { has: page.locator(`h2:text-is("${name}")`) });
+
+// --- member (Amira) ---
+{
+  const { page, ctx, errors } = await fresh('#tasks');
+  const t9 = page.locator('#task-9');
+  check('member: Priya’s task is locked', (await t9.locator('.locked').textContent())?.includes('Priya’s task'));
+  await t9.locator('.locked').click();
+  check('member: tapping the lock says why', (await t9.locator('.locked-why').textContent())?.includes('Only Priya or a lead'));
+  check('member: no assign dropdown on Priya’s task', (await t9.locator('.field-btn').count()) === 0);
+  check('member: no date picker on Priya’s task', (await t9.locator('.field-btn.date').count()) === 0);
+  check('member: can ask Priya', await t9.locator('button:has-text("Ask Priya")').isVisible());
+
+  await page.click('a[href="#tasks/unassigned"]');
+  await page.waitForTimeout(300);
+  check('member: free task has Take it', await page.locator('#task-19 button:has-text("Take it")').isVisible());
+  check('member: no assign dropdown on free task', (await page.locator('#task-19 .editors .field-btn:not(.date)').count()) === 0);
+  await page.click('#task-19 button:has-text("Take it")');
+  check('take: toast says took #19', (await toast(page)).includes('took #19'));
+  check('take: #19 left the free list', (await page.locator('#task-19').count()) === 0);
+  await page.click('.toast button:has-text("Undo")');
+  await page.waitForTimeout(200);
+  check('undo: #19 back in free list', (await page.locator('#task-19').count()) === 1);
+
+  await page.click('a[href="#tasks"]');
+  await page.waitForTimeout(300);
+  // Handing your own task only sends a request; it stays yours.
+  await page.click('#task-14 .editors .field-btn:not(.date) >> nth=0');
+  check('handoff: option says it asks first', (await page.locator('.listbox li:has-text("Priya")').textContent()).includes('Sends a request'));
+  await page.click('.listbox li:has-text("Priya")');
+  check('handoff: no confirm, just a request', (await page.locator('.confirm').count()) === 0);
+  check('handoff: toast says asked Priya', (await toast(page)).includes('asked Priya to take #14'), await toast(page));
+  check('handoff: still under Amira', (await section(page, 'Amira (you)').locator('#task-14').count()) === 1);
+  check('handoff: shows the request in place of the Who menu', (await page.locator('#task-14 .offer-wait').textContent()).includes('Asked Priya') && (await page.locator('#task-14 .editors .field-btn:not(.date)').count()) === 0);
+  check('handoff: owner can cancel the request', await page.locator('#task-14 .offer-wait button:has-text("Cancel request")').isVisible());
+  // Open #14 so we can check it stays open when it moves to Priya's group.
+  await page.click('#task-14 .task-toggle');
+  // Priya accepts.
+  await page.click('.sidebar .view-as .field-btn');
+  await page.click('.listbox li:has-text("Priya")');
+  await page.waitForTimeout(300);
+  await page.click('a[href="#mine"]');
+  await page.waitForTimeout(300);
+  check('request: shows in Priya’s My tasks', (await page.locator('section.panel:has(h2:text-is("Asked to take")) #task-14').count()) === 1);
+  await page.click('#task-14 .offer-ask button:has-text("Accept")');
+  check('accept: toast', (await toast(page)).includes('took over #14 from Amira'), await toast(page));
+  await page.click('a[href="#tasks"]');
+  await page.waitForTimeout(300);
+  check('accept: #14 now Priya’s and paused', (await section(page, 'Priya (you)').locator('#task-14').count()) === 1 && (await page.locator('#task-14 .row-main').textContent()).includes('Paused'));
+  check('accept: the opened task is still open in its new group', await page.locator('#task-14 .task-detail').isVisible());
+  // Back to Amira: she has a request from Priya for #22.
+  await page.click('.sidebar .view-as .field-btn');
+  await page.click('.listbox li:has-text("Amira")');
+  await page.waitForTimeout(300);
+  await page.click('a[href="#mine"]');
+  await page.waitForTimeout(300);
+  check('request: Amira asked to take #22', (await page.locator('#task-22 .offer-ask').count()) === 1);
+  check('request: the row shows only the request, not owner, date or Ask', (await page.locator('#task-22 .editors .locked, #task-22 .editors .due-chip, #task-22 .editors button:has-text("Ask")').count()) === 0);
+  await page.click('#task-22 .offer-ask button:has-text("Decline")');
+  check('decline: toast', (await toast(page)).includes('said no'), await toast(page));
+  await page.click('a[href="#tasks"]');
+  await page.waitForTimeout(300);
+  check('decline: #22 stays Priya’s', (await section(page, 'Priya').locator('#task-22').count()) === 1);
+
+  // Cancel a confirm: nothing changes.
+  await page.click('#task-21 .editors .field-btn:not(.date) >> nth=0');
+  await page.click('.listbox li:has-text("Nobody")');
+  check('give up a not-started task: no confirm needed', (await toast(page)).includes('unassigned #21'), await toast(page));
+  await page.click('.toast button:has-text("Undo")');
+  await page.waitForTimeout(200);
+
+  // Date picker by keyboard: focus starts on the current date (19 Dec), ArrowRight + Enter = 20 Dec.
+  await page.click('#task-21 .field-btn.date');
+  check('date: calendar opens', await page.locator('.datepop').isVisible());
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  check('date: keyboard picks 20 Dec, no warning (before the 23 Dec deadline)', (await toast(page)).includes('2026-12-20') && !(await toast(page)).includes('after'), await toast(page));
+  await page.click('#task-21 .field-btn.date');
+  for (let k = 0; k < 4; k++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  check('date: 24 Dec warns it is after the phase deadline', (await toast(page)).includes('2026-12-24') && (await toast(page)).includes('after'), await toast(page));
+  await page.click('#task-21 .field-btn.date');
+  await page.keyboard.press('PageUp');
+  await page.keyboard.press('Enter');
+  check('date: PageUp goes back a month (24 Nov), warns past', (await toast(page)).includes('2026-11-24') && (await toast(page)).includes('past'), await toast(page));
+  // Date by mouse + quick pick + clear.
+  await page.click('#task-21 .field-btn.date');
+  await page.click('.cal-quick button:has-text("Tomorrow")');
+  check('date: quick pick tomorrow', (await toast(page)).includes('2026-12-06'));
+  await page.click('#task-21 .field-btn.date');
+  await page.click('.cal-quick .clear');
+  check('date: clear', (await toast(page)).includes('cleared the date'));
+  // Escape closes without changing.
+  await page.click('#task-21 .field-btn.date');
+  await page.keyboard.press('Escape');
+  check('date: Esc closes', (await page.locator('.datepop').count()) === 0);
+
+  // Select by keyboard: open, move, Esc leaves value alone.
+  await page.focus('#task-21 .editors .field-btn:not(.date) >> nth=0');
+  await page.keyboard.press('Enter');
+  check('select: opens by keyboard', await page.locator('.listbox').isVisible());
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Escape');
+  check('select: Esc closes', (await page.locator('.listbox').count()) === 0);
+  check('select: focus returns to button', await page.evaluate(() => document.activeElement?.classList.contains('field-btn')));
+
+  // New task: empty title errors; member can only pick Nobody / themselves.
+  await page.click('button:has-text("New task")');
+  await page.click('form.new-task button:has-text("Add task")');
+  check('new task: empty title error', (await page.locator('.form-error').textContent()).includes('title'));
+  check('new task: the error shows once (no error toast too)', (await page.locator('.toast.error').count()) === 0);
+  check('new task: title stops at 120 characters', (await page.getAttribute('form.new-task input', 'maxlength')) === '120');
+  await page.click('form.new-task .labelled:has-text("Who") .field-btn');
+  const opts = await page.locator('.listbox li').allTextContents();
+  check('new task: member sees only Nobody + self', opts.length === 2 && opts.join().includes('Amira'), opts.join('|'));
+  await page.keyboard.press('Escape');
+  await page.fill('form.new-task input', '   Fix the footer   ');
+  await page.click('form.new-task button:has-text("Add task")');
+  check('new task: added with clean title', (await toast(page)).includes('added #23 Fix the footer'), await toast(page));
+
+  // Expand a task.
+  await page.click('#task-21 .task-toggle');
+  check('expand: detail shows', await page.locator('#task-21 .task-detail').isVisible());
+  check('expand: history shows', (await page.locator('#task-21 .history li').count()) > 0);
+  check('expand: headed blocks', (await page.locator('#task-21 .detail-block h4').count()) >= 4);
+
+  // Ask Priya opens the note box, addressed to her, about #9.
+  await page.click('#task-9 button:has-text("Ask Priya")');
+  await page.waitForTimeout(400);
+  check('ask: went to notes', page.url().includes('#notes'));
+  check('ask: addressed to Priya', (await page.locator('.note-controls .labelled:has-text("To") .field-value').textContent()) === 'Priya');
+  check('ask: about #9', (await page.locator('.note-controls .labelled:has-text("About") .field-value').textContent()).startsWith('#9'));
+  check('notes: empty post disabled', await page.locator('button:has-text("Post note")').isDisabled());
+  await page.fill('.note-box textarea', 'Can you move the date?\nI need the picker for the results page.');
+  await page.click('button:has-text("Post note")');
+  check('notes: posted', (await toast(page)).includes('Note posted'));
+  await page.fill('.note-box textarea', 'Three lines\nsecond line\nthird line');
+  await page.click('button:has-text("Post note")');
+  await page.click('a[href="#notes/all"]');
+  await page.waitForTimeout(250);
+  check('notes: line breaks are kept', (await page.locator('.note-card:has(h3:text-is("Three lines")) p').evaluate((el) => el.getClientRects().length && el.offsetHeight > parseFloat(getComputedStyle(el).lineHeight) * 1.5)));
+  check('notes: shows in Everything', await (async () => { await page.click('a[href="#notes/all"]'); await page.waitForTimeout(250); return (await page.locator('.note-card h3:text-is("Can you move the date?")').count()) === 1; })());
+  check('no page errors (member run)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- lead (Jon) ---
+{
+  const { page, ctx, errors } = await fresh('#tasks');
+  await page.click('.sidebar .view-as .field-btn');
+  await page.click('.listbox li:has-text("Jon")');
+  await page.waitForTimeout(300);
+  check('lead: Priya’s task has assign dropdown', (await page.locator('#task-9 .editors .field-btn:not(.date)').count()) >= 1);
+  check('lead: phase dropdown shown', (await page.locator('#task-9 .phase-field').count()) === 1);
+  await page.click('#task-9 .editors .field-btn:not(.date) >> nth=0');
+  await page.click('.listbox li:has-text("Amira")');
+  check('lead: paused work asks first', await page.locator('.confirm').isVisible());
+  await page.click('.confirm button:has-text("Yes, change it")');
+  check('lead: assigned #9 to Amira', (await toast(page)).includes('#9'), await toast(page));
+  await page.click('#task-9 .phase-field .field-btn');
+  await page.click('.listbox li:has-text("Launch beta")');
+  check('lead: moved phase', (await toast(page)).includes('moved #9 to Launch beta'), await toast(page));
+  check('no page errors (lead run)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- popovers always on screen ---
+for (const w of [1440, 390, 700]) {
+  const { page, ctx } = await fresh('#tasks', '', w);
+  const inView = async (sel) => page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; }, sel);
+  for (const n of [14, 21]) {
+    await page.locator(`#task-${n} .field-btn.date`).scrollIntoViewIfNeeded();
+    await page.click(`#task-${n} .field-btn.date`);
+    await page.waitForTimeout(150);
+    check(`calendar #${n} fully on screen at ${w}px`, await inView('.datepop'));
+    await page.keyboard.press('Escape');
+  }
+  await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+  await page.waitForTimeout(150);
+  const last = page.locator('.task .field-btn.date').last();
+  await last.click();
+  await page.waitForTimeout(150);
+  check(`calendar at page bottom on screen at ${w}px`, await inView('.datepop'));
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => { location.hash = '#plan'; });
+  await page.waitForTimeout(400);
+  await page.click('.mini-card:has-text("#21")');
+  await page.waitForTimeout(300);
+  await page.click('.task-sheet .field-btn.date');
+  await page.waitForTimeout(150);
+  check(`calendar inside the task sheet on screen at ${w}px`, await inView('.datepop'));
+  await ctx.close();
+}
+
+// --- history ---
+{
+  const { page, ctx, errors } = await fresh('#history');
+  check('history: has entries', (await page.locator('.log li').count()) > 5);
+  await page.click('.history-bar .field-btn');
+  await page.click('.listbox li:has-text("Jon")');
+  const names = await page.locator('.log-words b').allTextContents();
+  check('history: filter by Jon', names.length > 0 && names.every((n) => n === 'Jon'), names.join(','));
+  await page.click('a[href="#history/notes"]');
+  await page.waitForTimeout(200);
+  check('history: notes filter', (await page.locator('.log-task').count()) === 0);
+  check('history: says nothing is lost, and undo keeps its line', (await page.locator('.page-head p').textContent()).includes('Undo adds a line'));
+  check('no page errors (history)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- tour ---
+{
+  const { page, ctx } = await fresh('', '?tour=1');
+  await page.waitForTimeout(600);
+  check('tour: shows on first visit', await page.locator('.tour-tip').isVisible());
+  await page.click('.tour-skip');
+  check('tour: skip closes it', (await page.locator('.tour').count()) === 0);
+  check('tour: remembered', (await page.evaluate(() => localStorage.getItem('crew:tour'))) === 'done');
+  check('tour: ?tour removed from address', !page.url().includes('tour'));
+  await page.reload();
+  await page.waitForTimeout(900);
+  check('tour: does not replay on reload', (await page.locator('.tour').count()) === 0);
+  await page.click('.tour-again');
+  await page.waitForTimeout(300);
+  let steps = 0;
+  while (steps < 15 && (await page.locator('.tour-tip').count())) {
+    const label = await page.locator('.tour-tip .btn').textContent();
+    await page.click('.tour-tip .btn');
+    await page.waitForTimeout(650);
+    steps++;
+    if (label === 'Start using crew') break;
+  }
+  check('tour: restart + all steps finish', steps === 10 && (await page.locator('.tour').count()) === 0, `steps=${steps}`);
+  check('tour: leaves the Back button history alone', (await page.evaluate(() => history.length)) <= 3, String(await page.evaluate(() => history.length)));
+  await page.click('.tour-again');
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Escape');
+  check('tour: Esc skips', (await page.locator('.tour').count()) === 0);
+  await ctx.close();
+}
+
+
+// --- modals hold focus, then give it back ---
+{
+  const { page, ctx, errors } = await fresh('#plan');
+  const opener = page.locator('.mini-card:has-text("#21")');
+  await opener.click();
+  await page.waitForTimeout(250);
+  for (let k = 0; k < 25; k++) await page.keyboard.press('Tab');
+  check('modal: Tab stays inside the task panel', await page.evaluate(() => Boolean(document.activeElement?.closest('.task-sheet'))));
+  check('modal: the page behind is inert', await page.evaluate(() => document.querySelector('.shell')?.hasAttribute('inert')));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  check('modal: focus returns to the card that opened it', await page.evaluate(() => document.activeElement?.textContent?.includes('#21')));
+  check('plan: the document shows no raw Markdown', !(await page.locator('.doc').textContent()).includes('##'));
+  check('no page errors (modal)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- pull requests: every PR in exactly one group ---
+{
+  const { page, ctx } = await fresh('#prs');
+  const rows = await page.locator('main .rows > li').count();
+  check('prs: each PR shows once', rows === 4, String(rows));
+  await ctx.close();
+}
+
+// --- task search, saved in the address ---
+{
+  const { page, ctx } = await fresh('#tasks');
+  await page.fill('.filter-row input[type=search]', 'airport');
+  await page.waitForTimeout(150);
+  check('filter: search narrows the list', (await page.locator('main .task').count()) === 1);
+  check('filter: kept in the address', page.url().includes('q=airport'));
+  await page.reload();
+  await page.waitForTimeout(500);
+  check('filter: survives a reload', (await page.inputValue('.filter-row input[type=search]')) === 'airport');
+  await ctx.close();
+}
+
+// --- copy that fails says so ---
+{
+  const { page, ctx } = await fresh('#tasks/unassigned');
+  await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => Promise.reject(new Error('blocked')) } }); });
+  await page.click('#task-19 .cmd-chip');
+  await page.waitForTimeout(150);
+  check('copy: a blocked clipboard says how to copy by hand', (await page.locator('#task-19 .cmd-chip').textContent()).includes('C to copy'));
+  await ctx.close();
+}
+
+// --- sign-in before the back end is live ---
+{
+  const { page, ctx } = await fresh('', '');
+  await page.goto(URL.replace('/demo', '/'));
+  await page.waitForTimeout(300);
+  const href = await page.getAttribute('.hero .btn', 'href');
+  check('sign-in: goes to the sample team, not a missing page', href === '/demo?soon=1', href);
+  await page.click('.hero .btn');
+  await page.waitForTimeout(700);
+  check('sign-in: says sign-in comes soon', (await toast(page)).includes('Sign-in comes soon'));
+  check('sign-in: tidies the address', !page.url().includes('soon'));
+  await ctx.close();
+}
+
+// --- phone: a long link and a long title never widen the page ---
+{
+  const { page, ctx } = await fresh('#notes', '', 390);
+  await page.fill('.note-box textarea', `A very long title that keeps going and going so it would push a narrow phone screen wider\nhttps://example.com/${'a'.repeat(140)}`);
+  await page.click('button:has-text("Post note")');
+  await page.click('a[href="#notes/all"]');
+  await page.waitForTimeout(250);
+  check('phone: long note keeps the page 390 wide', !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)), String(await page.evaluate(() => document.documentElement.scrollWidth)));
+  await ctx.close();
+}
+
+// --- phone ---
+{
+  const { page, ctx, errors } = await fresh('#tasks', '', 390);
+  check('phone: tab bar visible', await page.locator('.tabbar').isVisible());
+  await page.click('#task-12 .task-toggle');
+  check('phone: expand works', await page.locator('#task-12 .task-detail').isVisible());
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
+  check('phone: no sideways scroll', !overflow);
+  check('no page errors (phone)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+await browser.close();
+server.kill();
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

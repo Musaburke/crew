@@ -78,8 +78,14 @@ function TeamMap({ main, go }: { main: string; go: Go }) {
   );
 }
 
+const MAP_MAX = 6; // past this many people the oval gets crowded, so the map waits behind a button
+
 export function Members({ main, tasks, go, sub }: { main: string; tasks: Task[]; go: Go; sub?: string }) {
   const [lit, setLit] = useState<string | null>(null);
+  const big = demoTeam.length > MAP_MAX;
+  const [showMap, setShowMap] = useState(!big);
+  const links = edges();
+  const countFor = (login: string) => links.filter((e) => e.a === login || e.b === login).length;
   // An opened card moves to the top of People: bring it into view.
   useEffect(() => {
     if (!sub) return;
@@ -90,8 +96,20 @@ export function Members({ main, tasks, go, sub }: { main: string; tasks: Task[];
     <>
       <PageHead icon="members" title="Members" desc="Who is on the team, what each person is on, and where their work meets." />
       <section className="panel" aria-labelledby="map-title">
-        <PanelHead id="map-title" title="How the team connects" />
-        <TeamMap main={main} go={go} />
+        <PanelHead id="map-title" title="How the team connects">
+          {big && <button type="button" className="link-btn" aria-expanded={showMap} onClick={() => setShowMap((v) => !v)}>{showMap ? 'Hide map' : 'Show map'}</button>}
+        </PanelHead>
+        {!links.length ? <p className="empty">Nobody shares files or reviews yet.</p>
+          : showMap ? <TeamMap main={main} go={go} />
+          : (
+            <ul className="link-counts">
+              {demoTeam.map((p) => (
+                <li key={p.login}><button type="button" className="link-count" onClick={() => go(`members/${p.login}`)} style={{ ['--c' as string]: colourOf(p.login, main) }}>
+                  <b>{p.login === ME ? `${p.name} (you)` : p.name}</b><span>{countFor(p.login) === 1 ? '1 connection' : `${countFor(p.login)} connections`}</span>
+                </button></li>
+              ))}
+            </ul>
+          )}
       </section>
       <section aria-labelledby="people-title" className="people">
         <PanelHead id="people-title" title="People" count={demoTeam.length} />

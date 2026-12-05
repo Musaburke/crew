@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, assign, can, cancelOffer, respondOffer, cleanTitle, createTask, isDate, phaseStatus, postNote, setDue, setPhase, type Ctx, type Note, type Task } from '../src/logic.ts';
+import { addDays, assign, can, cancelOffer, respondOffer, cleanTitle, createTask, historyText, isDate, phaseless, phaseStatus, planPhases, postNote, prGroup, setDue, setPhase, undoChange, voidOffers, type Ctx, type Note, type PrLite, type Task } from '../src/logic.ts';
 
 const ctx: Ctx = {
   today: '2026-12-05',
@@ -99,7 +99,9 @@ test('handoff: accept moves it and pauses work in progress', () => {
   assert.equal(task.assignee, 'priya');
   assert.equal(task.state, 'paused');
   assert.equal(task.offer, undefined);
-  assert.equal(task.history?.at(-1)?.text, 'Priya took over #1 from Amira');
+  const h = task.history!.at(-1)!;
+  assert.equal(h.by, 'priya');
+  assert.equal(historyText(h, (l) => ctx.team.find((m) => m.login === l)!.name), 'took over #1 from Amira');
 });
 test('handoff: decline leaves it with the owner', () => {
   const asked = assign(base(), 1, 'priya', amira, ctx);
@@ -309,4 +311,117 @@ test('no change ever mutates its input (undo = keep the old array)', () => {
   setPhase(t, 1, 2, jon, ctx);
   createTask(t, { title: 'x', assignee: null, due: null, phase: 1 }, jon, ctx);
   assert.equal(JSON.stringify(t), snapshot);
+});
+
+// ---- 5 Dec audit ----
+const name = (l: string) => ctx.team.find((m) => m.login === l)?.name || l;
+test('audit 1: a lead handing on their own task is direct, not a request', () => {
+  const t = [T(7, 'jon', 'todo')];
+  const r = assign(t, 7, 'amira', jon, ctx);
+  assert.ok(ok<Task[]>(r));
+  assert.equal(r.value[0].assignee, 'amira');
+  assert.equal(r.value[0].offer, undefined);
+});
+test('audit 2: accepting an out-of-date request is refused', () => {
+  const asked = assign(base(), 1, 'priya', amira, ctx);
+  assert.ok(ok<Task[]>(asked));
+  // A lead moved the task to Jon in the meantime (keeping the stale offer, as old data might).
+  const moved = asked.value.map((x) => (x.number === 1 ? { ...x, assignee: 'jon' } : x));
+  assert.match((respondOffer(moved, 1, true, priya, ctx) as { error: string }).error, /out of date/);
+  // The sender left the team.
+  const gone: Ctx = { ...ctx, team: ctx.team.filter((m) => m.login !== 'amira') };
+  assert.match((respondOffer(asked.value, 1, true, priya, gone) as { error: string }).error, /out of date/);
+  assert.equal(voidOffers(asked.value, gone)[0].offer, undefined, 'void requests are dropped');
+});
+test('audit 3: handing on a task in review with a PR keeps it in review', () => {
+  const t = [{ ...T(8, 'amira', 'review'), pr: 30 }];
+  const asked = assign(t, 8, 'priya', amira, ctx);
+  assert.ok(ok<Task[]>(asked));
+  const r = respondOffer(asked.value, 8, true, priya, ctx);
+  assert.ok(ok<Task[]>(r));
+  assert.equal(r.value[0].state, 'review');
+  const lead = assign([{ ...T(9, 'amira', 'doing') }], 9, 'priya', jon, ctx, true);
+  assert.ok(ok<Task[]>(lead));
+  assert.equal(lead.value[0].state, 'paused', 'doing still pauses');
+});
+test('audit 4: a new task warns about the phase deadline', () => {
+  const r = createTask(base(), { title: 'Late one', assignee: null, due: '2026-12-12', phase: 1 }, jon, ctx);
+  assert.ok(ok<Task[]>(r));
+  assert.match(r.warning!, /after the “Search works” deadline/);
+});
+test('audit 5: notes can be about a branch that exists', () => {
+  const tasks = [{ ...T(1, 'amira', 'doing'), branch: 'amira/1-x' }];
+  const r = postNote([], { text: 'Rebased', to: 'all', about: 'branch:amira/1-x' }, jon, tasks, ctx);
+  assert.ok(ok<Note[]>(r));
+  assert.match((postNote([], { text: 'x', to: 'all', about: 'branch:nope' }, jon, tasks, ctx) as { error: string }).error, /branch/);
+});
+test('audit 6: tasks in a deleted phase are found, and phase status ignores them', () => {
+  const t = [T(1, 'amira', 'doing', null, 1), T(2, 'amira', 'todo', null, 9)];
+  assert.deepEqual(phaseless(t, ctx.phases).map((x) => x.number), [2]);
+  assert.notEqual(phaseStatus(ctx.phases[0], t, ctx.today), 'No tasks');
+});
+test('audit 7: a former member shows as one; only a lead can reassign their task', () => {
+  const t = [T(1, 'olu', 'doing')];
+  assert.match(can(amira, 'assign', t[0], ctx, 'amira').reason, /olu \(former member\)/);
+  const r = assign(t, 1, 'amira', jon, ctx, true);
+  assert.ok(ok<Task[]>(r));
+  assert.equal(r.value[0].assignee, 'amira');
+});
+test('audit 30/52: undo is a second change, refused if the task moved on, and adds a history line', () => {
+  const before = base();
+  const r = setDue(before, 1, '2026-12-07', amira, ctx);
+  assert.ok(ok<Task[]>(r));
+  const u = undoChange(r.value, before, r.value, amira, ctx, r.activity);
+  assert.ok(ok<Task[]>(u));
+  const t1 = u.value.find((x) => x.number === 1)!;
+  assert.equal(t1.due, '2026-12-08');
+  assert.match(t1.history!.at(-1)!.text, /^undid: set #1 due/);
+  assert.equal(t1.history!.length, r.value.find((x) => x.number === 1)!.history!.length + 1, 'nothing erased');
+  // Someone changed it after: undo refuses and overwrites nothing.
+  const later = setDue(r.value, 1, '2026-12-09', jon, ctx);
+  assert.ok(ok<Task[]>(later));
+  assert.match((undoChange(later.value, before, r.value, amira, ctx, r.activity) as { error: string }).error, /changed since/);
+  // A teammate's change to another task in between survives the undo.
+  const other = setDue(r.value, 5, '2026-12-10', amira, ctx);
+  assert.ok(ok<Task[]>(other));
+  const u2 = undoChange(other.value, before, r.value, amira, ctx, r.activity);
+  assert.ok(ok<Task[]>(u2));
+  assert.equal(u2.value.find((x) => x.number === 5)!.due, '2026-12-10');
+  // Undoing a new task removes it again.
+  const made = createTask(before, { title: 'New', assignee: null, due: null, phase: 1 }, jon, ctx);
+  assert.ok(ok<Task[]>(made));
+  const gone = undoChange(made.value, before, made.value, jon, ctx, made.activity);
+  assert.ok(ok<Task[]>(gone));
+  assert.equal(gone.value.length, before.length);
+});
+test('audit 50: history keeps names out of the words, so two-word names and renames show right', () => {
+  const team: Ctx = { ...ctx, team: [...ctx.team, { login: 'ma', name: 'Mary Ann', role: 'member' }] };
+  const r = assign([T(1, 'jon', 'todo')], 1, 'ma', jon, team);
+  assert.ok(ok<Task[]>(r));
+  const h = r.value[0].history!.at(-1)!;
+  assert.equal(h.by, 'jon');
+  assert.equal(historyText(h, (l) => team.team.find((m) => m.login === l)!.name), 'assigned #1 to Mary Ann');
+  assert.equal(historyText(h, () => 'Mia'), 'assigned #1 to Mia', 'a rename shows the new name');
+});
+test('audit 51: history lines carry a time when one is given', () => {
+  const r = setDue(base(), 1, '2026-12-07', amira, { ...ctx, now: '2026-12-05T14:32:00.000Z' });
+  assert.ok(ok<Task[]>(r));
+  assert.equal(r.value[0].history!.at(-1)!.when, '2026-12-05T14:32:00.000Z');
+});
+test('audit 48: every PR lands in exactly one group', () => {
+  const all: PrLite[] = [];
+  for (const draft of [true, false]) for (const checks of ['passing', 'running', 'failing'] as const) for (const review of ['approved', 'waiting', 'changes'] as const) for (const reviewer of [null, 'amira', 'jon'])
+    all.push({ number: all.length + 1, draft, checks, review, reviewer });
+  const groups = all.map((p) => prGroup(p, 'amira'));
+  assert.equal(groups.length, all.length);
+  assert.equal(prGroup({ number: 1, draft: false, checks: 'failing', review: 'approved', reviewer: null }, 'amira'), 'approvedNotGreen');
+  assert.equal(prGroup({ number: 1, draft: false, checks: 'running', review: 'approved', reviewer: 'jon' }, 'amira'), 'approvedNotGreen');
+  assert.equal(prGroup({ number: 1, draft: false, checks: 'passing', review: 'approved', reviewer: null }, 'amira'), 'ready');
+});
+test('audit 53: phases out of order are sorted and each gets a start', () => {
+  const p = planPhases([{ number: 2, title: 'B', due: '2026-12-16', goal: '' }, { number: 1, title: 'A', due: '2026-12-09', goal: '' }, { number: 3, title: 'C', due: '2026-12-09', goal: '' }]);
+  assert.deepEqual(p.map((x) => x.number), [1, 3, 2]);
+  assert.equal(p[0].start, '2026-11-30');
+  assert.equal(p[1].start, '2026-12-09');
+  assert.equal(p[2].start, '2026-12-09');
 });

@@ -507,7 +507,11 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .task-chev { flex: none; color: var(--muted); transition: transform 0.25s var(--ease); }
 .task-toggle[aria-expanded='true'] .task-chev { transform: rotate(90deg); }
 .editors { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
-.locked { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 11px; background: rgba(255, 255, 255, 0.03); color: var(--muted); font-size: 0.875rem; }
+.locked { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border: 0; border-radius: 11px; background: rgba(255, 255, 255, 0.03); color: var(--muted); font: inherit; font-size: 0.875rem; cursor: help; transition: background-color 0.2s var(--ease); }
+.locked:hover { background: rgba(255, 255, 255, 0.07); } .locked:active { transform: scale(0.98); }
+.locked:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+.locked-wrap { position: relative; display: inline-flex; }
+.locked-why { position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; width: max-content; max-width: min(280px, 80vw); padding: 8px 12px; border-radius: 10px; background: #26272b; color: var(--ink); font-size: 0.8125rem; line-height: 1.4; }
 .due-chip { display: inline-flex; align-items: center; height: 36px; padding: 0 12px; border-radius: 11px; background: rgba(255, 255, 255, 0.03); color: var(--muted); font-size: 0.875rem; white-space: nowrap; }
 .due-chip.soon { color: var(--main); } .due-chip.late { color: var(--bad); }
 .btn.small.take { height: 36px; }
@@ -732,3 +736,30 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
   .log li { flex-wrap: wrap; }
   .log-task { max-width: 100%; margin-left: 40px; }
 }
+
+/* ---- 5 Dec audit ---- */
+/* Team text keeps its line breaks and never pushes the page wider than the screen (a long link in a note). */
+.note-card p, .note-card h3, .about-notes span, .log-words, .handoff-body dd, .task-detail .body, .history li span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.main, .note-list, .note-card, .panel, .row-main { min-width: 0; }
+.history li span { flex: 1; min-width: 0; }
+.history li b { color: var(--ink); font-weight: 600; }
+.log-time { flex: none; color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.more-btn { display: block; margin: 12px auto 0; }
+.filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; }
+.filter-row .labelled { min-width: min(260px, 100%); flex: 1; }
+.check-label { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--step-small); cursor: pointer; }
+.check-label input { width: 16px; height: 16px; accent-color: var(--main); }
+.cmd-hint { margin-left: 4px; color: var(--muted); font-size: 0.8125rem; }
+.labelled .count { margin-left: 6px; color: var(--muted); font-weight: 400; }
+.tl-outside { margin: 0 0 12px; color: var(--muted); font-size: var(--step-small); }
+.doc h4 { margin: 14px 0 4px; font-size: 1rem; font-weight: 600; }
+.doc ol { margin: 0; padding-left: 22px; display: grid; gap: 4px; }
+.doc code { padding: 1px 6px; border-radius: 6px; background: rgba(0, 0, 0, 0.35); font-family: var(--mono); font-size: 0.875em; }
+.doc a { color: var(--main); }
+.doc .check-item { list-style: none; margin-left: -20px; display: flex; gap: 8px; align-items: baseline; }
+.soon { margin: 14px 0 0; color: var(--muted); font-size: var(--step-small); text-align: center; }
+.link-counts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+.link-count { width: 100%; display: grid; gap: 2px; padding: 12px 14px; border: 0; border-radius: 12px; background: color-mix(in oklab, var(--c) 10%, var(--surface)); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 0.2s var(--ease); }
+.link-count:hover { background: color-mix(in oklab, var(--c) 18%, var(--surface)); } .link-count:active { transform: scale(0.98); }
+.link-count:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+.link-count span { color: var(--muted); font-size: 0.875rem; }

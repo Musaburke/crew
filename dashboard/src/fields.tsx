@@ -37,7 +37,10 @@ function usePlacement(open: boolean, trigger: React.RefObject<HTMLElement | null
     place();
     addEventListener('scroll', place, true);
     addEventListener('resize', place);
-    return () => { removeEventListener('scroll', place, true); removeEventListener('resize', place); };
+    // The popover can grow after it is placed (a month with 6 weeks): place it again when its size changes.
+    const ro = typeof ResizeObserver !== 'undefined' && pop.current ? new ResizeObserver(place) : null;
+    if (ro && pop.current) ro.observe(pop.current);
+    return () => { removeEventListener('scroll', place, true); removeEventListener('resize', place); ro?.disconnect(); };
   }, [open, trigger, pop]);
   return style;
 }
@@ -188,13 +191,14 @@ export function DatePicker({ value, onChange, today, label, display, mark }: {
         <span className="field-value">{display(value)}</span>
       </button>
       {open && createPortal(
-        <div ref={pop} className="pop glass datepop" style={placed} role="dialog" aria-label={label} onKeyDown={onKey}>
+        <div ref={pop} className="pop glass datepop" style={placed} role="dialog" aria-label={label} onKeyDown={onKey}
+          onBlur={(e) => { const to = e.relatedTarget as Node | null; if (to && !pop.current?.contains(to) && to !== btn.current) setOpen(false); }}>
           <div className="cal-head">
             <button type="button" className="cal-nav" onClick={() => setFocus(shiftMonth(focus, -1))} aria-label="Previous month">‹</button>
             <b aria-live="polite">{MONTHS[m - 1]} {y}</b>
             <button type="button" className="cal-nav" onClick={() => setFocus(shiftMonth(focus, 1))} aria-label="Next month">›</button>
           </div>
-          <div className="cal-grid" ref={grid} role="grid" aria-label={`${MONTHS[m - 1]} ${y}`}>
+          <div className="cal-grid" ref={grid} role="group" aria-label={`${MONTHS[m - 1]} ${y}`}>
             {DOW.map((d) => <span key={d} className="cal-dow" aria-hidden="true">{d}</span>)}
             {cells.map((d, i) => d ? (
               <button key={d} type="button" data-d={d} tabIndex={d === focus ? 0 : -1}

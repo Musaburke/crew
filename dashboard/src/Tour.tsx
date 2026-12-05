@@ -17,7 +17,9 @@ const STEPS: Step[] = [
 
 type Rect = { top: number; left: number; width: number; height: number } | null;
 
-export function Tour({ go, onClose }: { go: (r: string) => void; onClose: () => void }) {
+export function Tour({ go, onClose }: { go: (r: string, o?: { replace?: boolean }) => void; onClose: () => void }) {
+  // Tour steps swap pages without filling the Back button's history, and closing returns to where you were.
+  const startedOn = useRef(location.hash.slice(1) || 'overview');
   const [i, setI] = useState(0);
   const [rect, setRect] = useState<Rect>(null);
   const [tipPos, setTipPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
@@ -38,7 +40,7 @@ export function Tour({ go, onClose }: { go: (r: string) => void; onClose: () => 
 
   // Go to the step's page, bring its part into view, then light it.
   useEffect(() => {
-    if (step.route) go(step.route);
+    if (step.route) go(step.route, { replace: true });
     let raf = 0;
     const t = setTimeout(() => {
       const sel = (mobile && step.mobileTarget) || step.target;
@@ -70,7 +72,7 @@ export function Tour({ go, onClose }: { go: (r: string) => void; onClose: () => 
 
   useEffect(() => { next.current?.focus(); }, [i]);
 
-  const finish = useCallback(() => { localStorage.setItem('crew:tour', 'done'); onClose(); }, [onClose]);
+  const finish = useCallback(() => { localStorage.setItem('crew:tour', 'done'); go(startedOn.current, { replace: true }); onClose(); }, [onClose, go]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(); }
