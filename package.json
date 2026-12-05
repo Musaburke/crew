@@ -10,7 +10,7 @@
     "plugin/"
   ],
   "scripts": {
-    "test": "node --test plugin/test/*.test.mjs"
+    "test": "node --test plugin/test/unit.test.mjs plugin/test/guard-live.test.mjs plugin/test/audit.test.mjs plugin/test/workflow.test.mjs"
   },
   "engines": {
     "node": ">=20"
