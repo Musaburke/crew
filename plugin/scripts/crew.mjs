@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { run, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime } from './lib.mjs';
-import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf } from './status.mjs';
+import crypto from 'node:crypto';
+import { run, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir } from './lib.mjs';
+import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf } from './status.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN = path.resolve(HERE, '..');
@@ -44,10 +45,9 @@ const commands = {
 
   async refresh() {
     if (!root || !loadConfig(root)) return;
-    const lock = readCache(root, 'refresh.lock');
-    if (lock && Date.now() - lock.at < 30000 && lock.pid !== process.pid) return; // another refresh is running
-    writeCache(root, 'refresh.lock', { at: Date.now(), pid: process.pid });
-    try { await refresh(root); } finally { writeCache(root, 'refresh.lock', { at: 0 }); }
+    const lock = takeLock(root);
+    if (!lock) return; // another refresh is running
+    try { await refresh(root); } finally { fs.rmSync(lock, { force: true }); }
   },
 
   async catchup() {
@@ -127,6 +127,14 @@ const commands = {
       }
     }
     if (others.length && !flag('take-over')) fail(`#${n} is assigned to ${others.map((l) => nameOf(cfg, l)).join(', ')}. Ask them first; to take it over after they agree (or it is stale), add --take-over.`);
+    // Taking over: a lead (repo admin or maintainer) hands it over directly; anyone else asks on the issue.
+    const lead = others.length ? isLead(root) : false;
+    if (others.length && !lead) {
+      const to = others[0];
+      const body = `<!-- crew:offer to=@${to} from=@${me} -->\n@${to}, ${nameOf(cfg, me)} would like to take over #${n}. If that's fine, unassign yourself (or say so here and a lead will hand it over).`;
+      const c = sh('gh', ['issue', 'comment', String(n), '--body', body], root);
+      fail(c.ok ? `Only a lead (repo admin or maintainer) can take over someone's task directly. Asked ${nameOf(cfg, to)} on #${n} instead. Once they unassign themselves, run start ${n} again.` : `Only a lead can take over someone's task, and asking on #${n} failed: ${c.err}`, 7);
+    }
 
     if (!flag('ok-clash')) {
       const s = await collect(root);
@@ -138,17 +146,34 @@ const commands = {
     let r = sh('git', ['switch', main], root); if (!r.ok) fail(r.err);
     r = sh('git', ['pull', '--ff-only', 'origin', main], root); if (!r.ok) fail(`Could not update ${main}: ${r.err}`);
     const branch = branchFor(me, n, issue.title);
-    r = sh('git', ['switch', '-c', branch], root); if (!r.ok) fail(r.err);
+    // An earlier start that failed half way left this branch behind: reuse it rather than fail on switch -c.
+    const exists = Boolean(git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: root }));
+    r = sh('git', exists ? ['switch', branch] : ['switch', '-c', branch], root); if (!r.ok) fail(r.err);
+    const ahead = Number(git(['rev-list', '--count', `origin/${main}..HEAD`], { cwd: root }) || 0);
     // An empty commit so the draft PR can open before any code exists: everyone sees the claim at once.
-    sh('git', ['commit', '--allow-empty', '-m', `Start #${n}: ${issue.title}`], root);
-    r = sh('git', ['push', '-u', 'origin', branch], root); if (!r.ok) fail(`Branch made, but the push failed: ${r.err}`);
+    if (!ahead) sh('git', ['commit', '--allow-empty', '-m', `Start #${n}: ${issue.title}`], root);
+    r = sh('git', ['push', '-u', 'origin', branch], root);
+    if (!r.ok) fail(`The branch ${branch} is made on your computer, but the push failed, so nothing is claimed on GitHub yet: ${r.err}\nFix that (are you online and signed in?), then run start ${n} again: it reuses the branch.`);
     const area = issue.labels.map((l) => l.name).find((l) => l.startsWith('area:'));
-    sh('gh', ['issue', 'edit', String(n), '--add-assignee', '@me', '--add-label', 'doing', '--remove-label', 'paused'], root);
+    // A lead's take-over replaces the old owner; a normal claim adds me.
+    const edit = ['issue', 'edit', String(n), '--add-assignee', '@me', '--add-label', 'doing', '--remove-label', 'paused'];
+    for (const o of lead ? others : []) edit.push('--remove-assignee', o);
+    sh('gh', edit, root);
     const body = `Closes #${n}\n\nWork in progress. crew opened this draft when the task started, so the team can see it. Commits land here as the work goes.`;
     const prArgs = ['pr', 'create', '--draft', '--title', issue.title, '--body', body, '--base', main, '--head', branch];
     if (area) prArgs.push('--label', area);
     const pr = sh('gh', prArgs, root);
-    say(`Started #${n} ${issue.title}\n- Branch: ${branch}\n- Draft PR: ${pr.ok ? pr.out : `not opened (${pr.err})`}`);
+    // Two people starting at the same moment both pass the check above. Whoever opened their PR first keeps it.
+    if (pr.ok && !lead) {
+      const lost = raceLoser(ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author,createdAt', '--limit', '100'], root) || [], n, me, cfg);
+      if (lost) {
+        const mine = Number((/\/pull\/(\d+)/.exec(pr.out) || [])[1]);
+        if (mine) sh('gh', ['pr', 'close', String(mine), '--comment', `Closed by crew: ${nameOf(cfg, lost.owner)} started #${n} first (PR #${lost.number}).`], root);
+        sh('gh', ['issue', 'edit', String(n), '--remove-assignee', '@me'], root);
+        fail(`${nameOf(cfg, lost.owner)} started #${n} a moment before you (PR #${lost.number}), so crew undid your claim: your draft PR is closed and you are unassigned. Your branch ${branch} is still on your computer. Pick another task, or talk to ${nameOf(cfg, lost.owner)}.`, 3);
+      }
+    }
+    say(`Started #${n} ${issue.title}\n- Branch: ${branch}${exists ? ' (reused from an earlier try)' : ''}\n- Draft PR: ${pr.ok ? pr.out : `not opened (${pr.err})`}`);
     await refresh(root, { fetch: false });
   },
 
@@ -159,10 +184,15 @@ const commands = {
     if (!branch || branch === cfg.mainBranch) fail('Nothing to pause: you are not on a task branch.');
     if (git(['status', '--porcelain'], { cwd: root })) fail('Commit your changes first (a "WIP:" commit is fine), then pause.');
     const n = Number((/(?:^|\/)(\d+)-/.exec(branch) || [])[1]);
-    const r = sh('git', ['push', '-u', 'origin', branch], root); if (!r.ok) fail(r.err);
     const note = opt('note-file') ? fs.readFileSync(opt('note-file'), 'utf8') : pos.join(' ');
+    // Nothing secret leaves this computer: not in the commits being pushed, not in the handover note.
+    const leaks = branchLeaks(root, cfg.mainBranch);
+    if (leaks.length) fail(`Not pushed: ${leaks.join(' ')}`, 8);
+    const noteHits = findSecretsInText(note);
+    if (noteHits.length) fail(`Not paused: possible secret in your handover note (${noteHits.map((h) => h.kind).join(', ')}). Take it out and try again.`, 8);
+    const r = sh('git', ['push', '-u', 'origin', branch], root); if (!r.ok) fail(r.err);
     if (n) {
-      sh('gh', ['issue', 'edit', String(n), '--add-label', 'paused'], root);
+      sh('gh', ['issue', 'edit', String(n), '--remove-label', 'doing', '--add-label', 'paused'], root);
       if (note) sh('gh', ['issue', 'comment', String(n), '--body', `Paused.\n\n${note}`], root);
     }
     say(`Paused${n ? ` #${n}` : ''}. Pushed ${branch}.${note ? ' Handover note posted.' : ''} Resume with /crew:start ${n || '<issue>'}.`);
@@ -177,12 +207,21 @@ const commands = {
     sh('git', ['fetch', 'origin'], root);
     const m = sh('git', ['merge', '--no-edit', `origin/${cfg.mainBranch}`], root);
     if (!m.ok) fail(`Merging the latest ${cfg.mainBranch} hit conflicts. Resolve them (ask before touching someone else's files), commit, then finish again.\n${m.out}`, 4);
-    for (const [name, c] of Object.entries(cfg.commands)) {
-      if (!c || name === 'dev') continue;
+    // crew.json's commands run on this computer. Whoever changes them chooses what runs here, so a new or
+    // changed command waits for the person's OK (the skill asks, then re-runs with --trust-commands).
+    const cmds = Object.entries(cfg.commands).filter(([name, c]) => c && name !== 'dev');
+    const hash = crypto.createHash('sha256').update(JSON.stringify(cmds)).digest('hex');
+    if (cmds.length && readCache(root, 'commands.json')?.hash !== hash) {
+      if (!flag('trust-commands')) fail(`crew.json's commands are new or changed since you last ran them here. finish would run:\n${cmds.map(([name, c]) => `- ${name}: ${c}`).join('\n')}\nCheck them. If they look right, run finish again with --trust-commands.`, 6);
+      writeCache(root, 'commands.json', { hash, at: Date.now() });
+    }
+    for (const [name, c] of cmds) {
       say(`Running ${name}: ${c}`);
       const r = spawnSync(c, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
       if (r.status !== 0) fail(`${name} failed:\n${(r.stdout + r.stderr).trim().split('\n').slice(-30).join('\n') || '(no output)'}`, 5);
     }
+    const leaks = branchLeaks(root, cfg.mainBranch);
+    if (leaks.length) fail(`Not pushed: ${leaks.join(' ')}`, 8);
     const p = sh('git', ['push', '-u', 'origin', branch], root); if (!p.ok) fail(p.err);
     const pr = ghJson(['pr', 'view', '--json', 'number,url,isDraft,body'], root);
     if (!pr) fail('Pushed, but this branch has no PR. Open one: gh pr create --fill');
@@ -193,7 +232,7 @@ const commands = {
     const asked = [], missed = [];
     for (const r of reviewers) (sh('gh', ['pr', 'edit', String(pr.number), '--add-reviewer', r], root).ok ? asked : missed).push(r);
     const n = issueOfPr({ headRefName: branch, body: pr.body });
-    if (n) sh('gh', ['issue', 'edit', String(n), '--remove-label', 'paused'], root);
+    if (n) sh('gh', ['issue', 'edit', String(n), '--remove-label', 'paused', '--add-label', 'doing'], root);
     say(`PR #${pr.number} is ready for review${asked.length ? `, requested from ${asked.map((g) => nameOf(cfg, g)).join(', ')}` : ''}: ${pr.url}`);
     if (missed.length) say(`Could not request a review from ${missed.map((g) => `${nameOf(cfg, g)} (${g})`).join(', ')}: check their GitHub login in crew.json and that they can access the repo. Tell them about the PR yourself for now.`);
     if (!reviewers.length) say('Nobody else is in crew.json "people", so no review was requested.');
@@ -265,6 +304,7 @@ const commands = {
     if (!file) fail('Usage: crew setup --answers answers.json   (run /crew:setup in Claude Code to be asked the questions)');
     const a = parseJson(fs.readFileSync(file, 'utf8')) || fail('answers.json is not valid JSON.');
     const written = [];
+    const warnings = [];
     const put = (rel, text, { keep = true } = {}) => {
       const dest = path.join(root, rel);
       if (keep && fs.existsSync(dest)) return;
@@ -289,7 +329,8 @@ const commands = {
     put('docs/notes.md', tpl('docs/notes.md'));
     put('.github/pull_request_template.md', tpl('github/pull_request_template.md'));
     put('.github/ISSUE_TEMPLATE/task.md', tpl('github/ISSUE_TEMPLATE/task.md'));
-    put('.github/workflows/crew-check.yml', tpl('github/workflows/crew-check.yml'));
+    // Pinned to this version, so a later change to crew never reaches the team's CI until they choose it.
+    put('.github/workflows/crew-check.yml', tpl('github/workflows/crew-check.yml').replaceAll('github:Musaburke/crew ', `github:Musaburke/crew#v${VERSION} `).replace(/github:Musaburke\/crew$/gm, `github:Musaburke/crew#v${VERSION}`));
 
     // AGENTS.md: the same rules for teammates who use another AI tool, or none.
     const rules = tpl('AGENTS.md');
@@ -304,19 +345,27 @@ const commands = {
     // Project settings: teammates who open the repo in Claude Code get asked to install crew.
     const sp = path.join(root, '.claude', 'settings.json');
     const settings = parseJson(fs.existsSync(sp) ? fs.readFileSync(sp, 'utf8') : '{}');
-    const warnings = [];
     if (!settings || typeof settings !== 'object') warnings.push('.claude/settings.json is not valid JSON, so setup left it alone: fix it and run setup again so teammates get asked to install crew.');
     else {
     settings.extraKnownMarketplaces = { ...(settings.extraKnownMarketplaces || {}), crew: { source: { source: 'github', repo: 'Musaburke/crew' } } };
     settings.enabledPlugins = { ...(settings.enabledPlugins || {}), 'crew@crew': true };
-    const allow = new Set(settings.permissions?.allow || []);
-    for (const p of ['Bash(gh issue list:*)', 'Bash(gh issue view:*)', 'Bash(gh pr list:*)', 'Bash(gh pr view:*)', 'Bash(gh pr diff:*)', 'Bash(gh pr checks:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git fetch:*)', 'Bash(git branch:*)', 'Skill(crew:status)', 'Skill(crew:catchup)', 'Skill(crew:guard)', 'Skill(crew:doctor)']) allow.add(p);
+    const allow = new Set((settings.permissions?.allow || []).filter((p) => p !== 'Bash(git branch:*)')); // crew's old, too-wide rule
+    // Read-only commands only. Never 'git branch:*': it would cover git branch -D.
+    for (const p of ['Bash(gh issue list:*)', 'Bash(gh issue view:*)', 'Bash(gh pr list:*)', 'Bash(gh pr view:*)', 'Bash(gh pr diff:*)', 'Bash(gh pr checks:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git fetch:*)', 'Bash(git branch --show-current)', 'Bash(git branch --list:*)', 'Skill(crew:status)', 'Skill(crew:catchup)', 'Skill(crew:guard)', 'Skill(crew:doctor)']) allow.add(p);
     settings.permissions = { ...(settings.permissions || {}), allow: [...allow] };
     fs.mkdirSync(path.dirname(sp), { recursive: true });
     fs.writeFileSync(sp, `${JSON.stringify(settings, null, 2)}\n`);
     written.push('.claude/settings.json');
     }
 
+    // A typo in a GitHub login only shows up much later (no reviews, missing from status), so check now.
+    const remote = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+    const collab = remote ? parseJson(run('gh', ['api', `repos/${remote}/collaborators`, '--paginate', '--jq', '[.[].login]'], { timeout: 15000 })) : null;
+    if (Array.isArray(collab)) {
+      const known = new Set(collab.map((l) => l.toLowerCase()));
+      const unknown = cfg.people.filter((p) => p.github && !known.has(String(p.github).toLowerCase()));
+      if (unknown.length) warnings.push(`Not collaborators on ${remote}: ${unknown.map((p) => `${p.name} (${p.github})`).join(', ')}. Check the spelling of their GitHub login, or invite them to the repo.`);
+    }
     const lab = makeLabels(cfg);
     if (lab.made < lab.total) warnings.push(`Created ${lab.made} of ${lab.total} GitHub labels${git(['remote', 'get-url', 'origin'], { cwd: root }) ? '' : ' (no GitHub remote yet)'}. Once the repo is on GitHub, run: crew labels`);
     say(JSON.stringify({ written, labels: `${lab.made}/${lab.total}`, warnings }, null, 2));
@@ -335,7 +384,9 @@ const commands = {
     const L = [];
     const ok = (good, text, fix) => L.push(`${good ? 'ok  ' : 'FIX '} ${text}${good || !fix ? '' : `\n     -> ${fix}`}`);
     const nodeMajor = Number(process.versions.node.split('.')[0]);
-    ok(nodeMajor >= 18, `Node ${process.versions.node}`, 'Install Node 18 or newer: https://nodejs.org');
+    ok(nodeMajor >= 20, `Node ${process.versions.node}`, 'Install Node 20 or newer: https://nodejs.org');
+    const latest = latestVersion();
+    if (latest) ok(newer(latest, VERSION) === false, newer(latest, VERSION) ? `crew ${latest} is out (you have ${VERSION})` : 'crew is up to date', 'Update: /plugin update crew@crew, then run /crew:setup again to move the PR check to the new version');
     ok(Boolean(run('git', ['--version'])), 'git installed', 'Install git: https://git-scm.com');
     const ghv = run('gh', ['--version']);
     ok(Boolean(ghv), 'GitHub CLI installed', 'Install gh: https://cli.github.com');
@@ -354,7 +405,12 @@ const commands = {
         const labels = parseJson(run('gh', ['label', 'list', '--limit', '100', '--json', 'name'], { cwd: root })) || [];
         const missing = ['doing', 'paused'].filter((n) => !labels.some((l) => l.name === n));
         ok(!missing.length, missing.length ? `Missing labels: ${missing.join(', ')}` : 'Labels in place', `Run: node "${path.join(HERE, 'crew.mjs')}" labels`);
-        ok(fs.existsSync(path.join(root, '.github', 'workflows', 'crew-check.yml')), 'PR check workflow', 'Run /crew:setup again');
+        const wf = path.join(root, '.github', 'workflows', 'crew-check.yml');
+        ok(fs.existsSync(wf), 'PR check workflow', 'Run /crew:setup again');
+        if (fs.existsSync(wf)) {
+          const pin = /github:Musaburke\/crew#v([\d.]+)/.exec(fs.readFileSync(wf, 'utf8'))?.[1];
+          ok(Boolean(pin), pin ? `PR check pinned to crew ${pin}${latest && newer(latest, pin) ? ` (${latest} is out)` : ''}` : 'PR check runs crew\'s latest code, not a fixed version', 'Run /crew:setup again to pin it');
+        }
         const branch = git(['branch', '--show-current'], { cwd: root });
         ok(branch !== cfg.mainBranch || !git(['status', '--porcelain'], { cwd: root }), branch === cfg.mainBranch ? `On ${cfg.mainBranch}, clean` : `On ${branch}`, `You have changes on ${cfg.mainBranch}: move them to a branch (git switch -c <name>)`);
         ok(true, `Guard mode: ${guardMode(root)}`);
@@ -437,8 +493,9 @@ Commands:
   catchup           what changed since you were last here
   clash <issue>     would this issue clash with anyone's open work?
   start <issue>     claim it: branch, push, draft PR (or resume your own)
-  pause [note]      push and leave a handover note
+  pause [note]      push and leave a handover note (refuses to push secrets)
   finish            catch up with main, run checks, mark PR ready, ask for review
+                    (asks before running new or changed crew.json commands: --trust-commands)
   merge [--urgent]  squash-merge your approved, green PR
   guard [mode]      ask | warn | off, for edits outside your area
   labels            create crew's GitHub labels
@@ -452,7 +509,7 @@ export const SECRET_PATTERNS = [
   ['AWS access key', /AKIA[0-9A-Z]{16}/],
   ['GitHub token', /\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b/],
   ['Anthropic key', /\bsk-ant-[A-Za-z0-9_-]{20,}/],
-  ['OpenAI-style key', /\bsk-(proj-)?[A-Za-z0-9]{32,}/],
+  ['OpenAI-style key', /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}/],
   ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
   ['Slack token', /\bxox[baprs]-[A-Za-z0-9-]{10,}/],
   ['Stripe secret key', /\b[sr]k_live_[A-Za-z0-9]{20,}/],
@@ -469,6 +526,20 @@ function baseConfig(base) {
   return { areas: {}, shared: [], commands: {}, checks: {}, ...cfg };
 }
 
+/** A matched value that is clearly a stand-in, not a real key. Only the value counts, never the rest of the line,
+ * so `key = "sk-ant-..." // example` is still caught. */
+export function placeholder(value) {
+  return /example|placeholder|your[_-]?(?:api[_-]?)?key|changeme|dummy|x{4,}|\.{3}|<[^>]*>|\$\{|(.)\1{7,}/i.test(value);
+}
+
+function scanLine(l) {
+  for (const [kind, re] of SECRET_PATTERNS) {
+    const m = re.exec(l);
+    if (m && !placeholder(m[0])) return kind;
+  }
+  return null;
+}
+
 /** Secrets in the added lines of a unified diff. */
 export function findSecrets(diff) {
   const hits = [];
@@ -476,10 +547,66 @@ export function findSecrets(diff) {
   for (const l of String(diff).split('\n')) {
     if (l.startsWith('+++ ')) { file = l.replace(/^\+\+\+ (b\/)?/, ''); continue; }
     if (!l.startsWith('+') || l.startsWith('+++')) continue;
-    if (/example|placeholder|your[_-]?key|xxxx|<[^>]+>|process\.env|import\.meta\.env/i.test(l)) continue;
-    for (const [kind, re] of SECRET_PATTERNS) if (re.test(l)) { hits.push({ file, kind }); break; }
+    const kind = scanLine(l);
+    if (kind) hits.push({ file, kind });
   }
   return hits;
+}
+
+/** Secrets in plain text (a handover note). */
+export function findSecretsInText(text) {
+  return String(text || '').split('\n').map(scanLine).filter(Boolean).map((kind) => ({ kind }));
+}
+
+/** Why this branch must not be pushed: secrets in its commits, or env files. Empty when it is fine. */
+function branchLeaks(root, main) {
+  const base = git(['merge-base', 'HEAD', `origin/${main}`], { cwd: root }) || `origin/${main}`;
+  const out = [];
+  const diff = run('git', ['diff', `${base}...HEAD`], { cwd: root, timeout: 30000, trim: false }) || '';
+  for (const h of findSecrets(diff)) out.push(`possible secret in ${h.file} (${h.kind}).`);
+  const files = (git(['diff', '--name-only', `${base}...HEAD`], { cwd: root }) || '').split('\n').filter(Boolean);
+  for (const f of files) if (/(^|\/)\.env(\..+)?$/.test(f) && !/\.example$|\.sample$/.test(f)) out.push(`${f} looks like an env file with real values.`);
+  if (out.length) out.push('Remove it from the branch (git rm --cached <file>, add it to .gitignore, amend or add a commit), rotate any real key, then try again.');
+  return out;
+}
+
+/** An exclusive lock file, so two refreshes started together never both run. Stale after 30 s. */
+export function takeLock(root) {
+  const dir = cacheDir(root);
+  if (!dir) return null;
+  const f = path.join(dir, 'refresh.lock');
+  const grab = () => { try { fs.writeFileSync(f, String(process.pid), { flag: 'wx' }); return f; } catch { return null; } };
+  if (grab()) return f;
+  try { if (Date.now() - fs.statSync(f).mtimeMs > 30000) { fs.rmSync(f, { force: true }); return grab(); } } catch {}
+  return null;
+}
+
+/** A lead: the repo's admins and maintainers, from GitHub (never from crew.json, which anyone can edit). */
+function isLead(root) {
+  return ['ADMIN', 'MAINTAIN'].includes(run('gh', ['repo', 'view', '--json', 'viewerPermission', '-q', '.viewerPermission'], { cwd: root, timeout: 10000 }));
+}
+
+/** When someone else opened a PR for this issue before me, theirs wins: { number, owner } or null. */
+export function raceLoser(prs, n, me, cfg) {
+  const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+  const forIssue = prs.filter((p) => issueOfPr(p) === n).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || a.number - b.number);
+  const first = forIssue[0];
+  if (!first || same(ownerOf(cfg, first), me)) return null;
+  return forIssue.some((p) => same(ownerOf(cfg, p), me)) ? { number: first.number, owner: ownerOf(cfg, first) } : null;
+}
+
+/** The newest crew release tag on GitHub, or null offline. */
+function latestVersion() {
+  const out = run('git', ['ls-remote', '--tags', '--refs', 'https://github.com/Musaburke/crew'], { timeout: 6000 });
+  const vs = (out || '').split('\n').map((l) => /refs\/tags\/v(\d+\.\d+\.\d+)$/.exec(l)?.[1]).filter(Boolean);
+  return vs.sort((a, b) => (newer(a, b) ? -1 : 1))[0] || null;
+}
+
+/** Is version a newer than b? */
+export function newer(a, b) {
+  const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
 }
 
 function makeLabels(cfg) {

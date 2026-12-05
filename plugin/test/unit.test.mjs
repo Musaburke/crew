@@ -185,9 +185,12 @@ test('guard: editing a file in a teammate\'s open PR asks once', async () => {
   assert.equal(decision(decide(edit, c({ branch: 'main' }))), 'deny');
 });
 
-test('PR owner: crew branch prefix, else author', async () => {
+test('PR owner: always the author; the branch prefix counts only in test mode', async () => {
   const { ownerOf } = await import('../scripts/status.mjs');
-  assert.equal(ownerOf(cfg, { headRefName: 'sami/3-x', author: { login: 'musa' } }), 'sami');
-  assert.equal(ownerOf(cfg, { headRefName: 'stranger/3-x', author: { login: 'musa' } }), 'musa');
-  assert.equal(ownerOf(cfg, { headRefName: 'feature-x', author: { login: 'lee' } }), 'lee');
+  // Anyone can name a branch after a teammate: outside test mode that changes nothing.
+  assert.equal(ownerOf(cfg, { headRefName: 'sami/3-x', author: { login: 'musa' } }, { test: false }), 'musa');
+  assert.equal(ownerOf(cfg, { headRefName: 'feature-x', author: { login: 'lee' } }, { test: false }), 'lee');
+  // Test mode (CREW_TEST=1 with CREW_AS): one account plays two people.
+  assert.equal(ownerOf(cfg, { headRefName: 'sami/3-x', author: { login: 'musa' } }, { test: true }), 'sami');
+  assert.equal(ownerOf(cfg, { headRefName: 'stranger/3-x', author: { login: 'musa' } }, { test: true }), 'musa');
 });

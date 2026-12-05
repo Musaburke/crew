@@ -1,6 +1,6 @@
 {
   "name": "crew",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "See who is working on what in a shared GitHub repo, catch clashes early, keep everyone off main. Claude Code plugin + CLI.",
   "type": "module",
   "bin": {
@@ -10,10 +10,10 @@
     "plugin/"
   ],
   "scripts": {
-    "test": "node --test plugin/test/unit.test.mjs plugin/test/guard-live.test.mjs"
+    "test": "node --test plugin/test/*.test.mjs"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "license": "MIT"
 }

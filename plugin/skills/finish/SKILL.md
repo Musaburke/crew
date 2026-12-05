@@ -12,4 +12,6 @@ allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs":*)
 4. **Finish.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" finish`. It merges the latest main, runs the commands in crew.json, pushes, marks the PR ready and requests review.
    - Exit 4, merge conflicts: resolve the ones in the user's own files. Conflicts in someone else's area or a shared file: stop and show the user; never guess. Lockfile: take main's version and reinstall. Commit, then run finish again.
    - Exit 5, a check failed: fix it, commit, run finish again.
+   - Exit 6, crew.json's commands are new or changed on this computer: show the user the exact commands it printed and ask if they look right (a teammate could have changed them). Only on their yes, run finish again with `--trust-commands`.
+   - Exit 8, a possible secret or env file in the branch: show the user, help take it out of the branch, and tell them to rotate a real key. Never bypass it.
 5. **Tell the user:** the PR link, who it waits on, and offer /crew:start for the next task.

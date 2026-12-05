@@ -5,7 +5,7 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { repoRoot, loadConfig, readCache, writeCache, parseJson } from './lib.mjs';
+import { repoRoot, loadConfig, readCache, writeCache, parseJson, FENCE_START, FENCE_END } from './lib.mjs';
 import { urgentItems } from './status.mjs';
 
 const REFRESH_AFTER = 90000; // ms
@@ -41,7 +41,7 @@ async function main() {
   const { out, notified } = fresh(urgentItems(s), readCache(root, 'notified.json'));
   if (!out.length) return;
   writeCache(root, 'notified.json', notified);
-  const text = `crew, new since you last heard: ${out.map((i) => i.text.replace(/\*\*/g, '')).join(' ')} Mention this to the user briefly, then carry on with their request.`;
+  const text = `crew has news for the user. Mention it briefly, then carry on with their request.\n${FENCE_START}\n${out.map((i) => `- ${i.text.replace(/\*\*/g, '')}`).join('\n')}\n${FENCE_END}`;
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text } }));
 }
 
