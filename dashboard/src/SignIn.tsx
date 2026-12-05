@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Fence } from './Fence';
 import { Logo } from './App';
 
+// Sign-in needs the back end (a Cloudflare Worker), which isn't live yet. Until it is, the buttons open the
+// sample team and say sign-in is coming, so the main button is never a broken page.
+const SIGN_IN_LIVE = import.meta.env.VITE_SIGN_IN === '1';
+const SIGN_IN_HREF = SIGN_IN_LIVE ? '/auth/login' : '/demo?soon=1';
+
 const INSTALL = ['/plugin marketplace add Musaburke/crew', '/plugin install crew@crew', '/crew:setup'];
 
 const STEPS = [
@@ -23,7 +28,7 @@ function Copy({ text }: { text: string }) {
   return (
     <button
       className="cmd"
-      onClick={() => navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1600); })}
+      onClick={() => navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1600); }, () => { /* blocked: leave the label as Copy */ })}
       aria-label={`Copy ${text}`}
     >
       <code>{text}</code>
@@ -56,9 +61,10 @@ export function SignIn() {
           <h1>Build together,<br />clash‑free.</h1>
           <p className="lede">For teams who each build with Claude Code. crew shows who is working on what, spots two people changing the same file, and keeps every Claude off main.</p>
           <div className="actions">
-            <a className="btn" href="/auth/login"><GitHubMark />Sign in with GitHub</a>
+            <a className="btn" href={SIGN_IN_HREF}><GitHubMark />Sign in with GitHub</a>
             <a className="btn-quiet" href="/demo">See a sample team</a>
           </div>
+          {!SIGN_IN_LIVE && <p className="soon">Sign-in comes soon. For now, try the sample team.</p>}
         </section>
 
         <section className="how" aria-labelledby="how-title">
@@ -81,8 +87,8 @@ export function SignIn() {
 
         <section className="again" aria-labelledby="again-title">
           <h2 id="again-title">See your team</h2>
-          <p className="lede">Read-only. crew sees only the repos you can already see, and keeps almost nothing.</p>
-          <a className="btn" href="/auth/login"><GitHubMark />Sign in with GitHub</a>
+          <p className="lede">crew sees only the repos you can already see, and keeps almost nothing.</p>
+          <a className="btn" href={SIGN_IN_HREF}><GitHubMark />Sign in with GitHub</a>
         </section>
       </main>
     </>

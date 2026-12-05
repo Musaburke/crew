@@ -33,7 +33,7 @@ In Claude Code, in your repo:
 
 Setup asks who is on the team and, if you like, how the work splits into areas. It writes `crew.json`, `docs/`, PR and issue templates, the PR check and GitHub labels, and adds crew to the project's `.claude/settings.json` so teammates are asked to install it when they open the repo. Commit those files through a pull request.
 
-Needs Node 18+, git and the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`). Works on macOS, Linux and Windows.
+Needs Node 20+, git and the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`). Works on macOS, Linux and Windows.
 
 ## Commands
 
@@ -82,7 +82,7 @@ Areas are optional: without them crew still spots clashes from files alone. [Ful
 
 ## Dashboard (coming)
 
-A read-only web view of the team, signed in with GitHub, is in progress in [`dashboard/`](dashboard/).
+A web view of the team (status, tasks and the plan, with changes going back to GitHub), signed in with GitHub, is in progress in [`dashboard/`](dashboard/).
 
 ![The crew sign-in page: a dark stepped fence of glass columns](docs/images/sign-in.png)
 

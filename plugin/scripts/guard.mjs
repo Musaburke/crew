@@ -21,9 +21,11 @@ export function decide(input, ctx) {
     }
     // Look at each simple command on its own, so "git status && echo -f" never trips the force check.
     for (const part of cmd.split(/&&|\|\||;|\||\n/)) {
-      const c = part.trim();
+      // Quotes off, so sh -c 'git push origin main' reads as the push it is.
+      const c = part.replace(/['"]/g, ' ').trim();
       if (!/\bgit\b/.test(c)) continue;
-      if (/\bgit\b.*\spush\b/.test(c)) {
+      const sub = gitSub(c);
+      if (sub === 'push') {
         if (/--force(?!-with-lease|-if-includes)\b|--force$|\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)|\s\+\S/.test(c))
           return deny('No force-push. To rewrite your own branch use --force-with-lease, and never on a branch someone else uses.');
         const words = c.split(/\s+/);
@@ -31,11 +33,15 @@ export function decide(input, ctx) {
           return deny(`No --all or --mirror pushes: they can update ${main}. Push your own branch.`);
         // Every refspec, normalised: drop a leading +, take the destination after ":", strip refs/heads/.
         const dest = (w) => w.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '');
-        if (words.slice(words.indexOf('push') + 1).some((w) => !w.startsWith('-') && dest(w) === main))
+        const targets = words.slice(words.indexOf('push') + 1).filter((w) => w && !w.startsWith('-'));
+        if (targets.some((w) => dest(w) === main))
           return deny(`Never push to ${main}. Open a pull request instead (/crew:finish).`);
+        // No refspec given: git pushes to @{push}, which can be main (push.default=upstream with main as upstream).
+        if (targets.length <= 1 && ctx.pushDest && ctx.pushDest.replace(/^[^/]+\//, '') === main)
+          return deny(`This branch pushes to ${main} by default. Push to your own branch: git push -u origin HEAD:<your-branch>.`);
         if (onMain) return deny(`You are on ${main}. Start a task first (/crew:start) so the work goes on its own branch.`);
       }
-      if (onMain && /\bgit\b.*\s(commit|merge|rebase|cherry-pick|revert|am)\b/.test(c) && !/--ff-only/.test(c))
+      if (onMain && ['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am'].includes(sub) && !/--ff-only/.test(c))
         return deny(`You are on ${main}. Start a task first (/crew:start) so the work goes on its own branch.`);
     }
     return null;
@@ -64,6 +70,20 @@ export function decide(input, ctx) {
   const tip = 'Guard mode is "ask". Switch with /crew:guard warn or /crew:guard off.';
   if (mode === 'warn') return { warn: `${why} (guard: warn)` };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Allow this edit? ${tip}` } };
+}
+
+/** The git subcommand in a simple command ("git -C x log --grep commit" gives "log"), or null. */
+export function gitSub(c) {
+  const words = c.split(/\s+/);
+  let i = words.findIndex((w) => w === 'git' || /[\\/]git(\.exe)?$/.test(w));
+  if (i < 0) return null;
+  for (i++; i < words.length; i++) {
+    const w = words[i];
+    if (['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'].includes(w)) { i++; continue; }
+    if (w.startsWith('-')) continue;
+    return w;
+  }
+  return null;
 }
 
 const WRITERS = /^(?:sudo\s+)?(rm|mv|cp|touch|truncate|tee|mkdir|rmdir|ln|install|patch)\b/;
@@ -120,7 +140,16 @@ async function main() {
   if (!root) return;
   const cfg = loadConfig(root);
   if (!cfg || cfg.error) return;
-  const branch = git(['branch', '--show-current'], { cwd: root }) || '';
+  let branch = git(['branch', '--show-current'], { cwd: root }) || '';
+  // A detached HEAD sitting on main's commit is main, as far as editing goes.
+  const gitDir = git(['rev-parse', '--absolute-git-dir'], { cwd: root }) || '';
+  const rebasing = ['rebase-merge', 'rebase-apply'].some((d) => fs.existsSync(path.join(gitDir, d)));
+  if (!branch && !rebasing) {
+    const head = git(['rev-parse', 'HEAD'], { cwd: root });
+    if (head && head === git(['rev-parse', `refs/remotes/origin/${cfg.mainBranch}`], { cwd: root })) branch = cfg.mainBranch;
+  }
+  const isPush = input.tool_name === 'Bash' && /\bpush\b/.test(String(input.tool_input?.command || ''));
+  const pushDest = isPush ? git(['rev-parse', '--abbrev-ref', '@{push}'], { cwd: root }) : null;
   const file = input.tool_input?.file_path || input.tool_input?.notebook_path;
   let rel = null;
   if (file) {
@@ -135,7 +164,7 @@ async function main() {
   const others = new Map();
   for (const p of cache?.people || []) if (p.login !== cache.me && p.state !== 'paused' && p.pr) for (const f of p.files || []) others.set(f, { name: p.name, pr: p.pr.number });
   const asked = new Set(readCache(root, 'overlap-asked.json')?.keys || []);
-  const out = decide(input, { branch, cfg, rel, root: fs.realpathSync.native(root), mode: guardMode(root), mine: [].concat(me?.area || []), others, asked });
+  const out = decide(input, { branch, cfg, rel, root: fs.realpathSync.native(root), mode: guardMode(root), mine: [].concat(me?.area || []), others, asked, pushDest });
   if (!out) return;
   if (out.overlap) writeCache(root, 'overlap-asked.json', { keys: [...asked, `${branch}:${out.overlap}`].slice(-200) });
   if (out.warn) {

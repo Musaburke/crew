@@ -14,7 +14,8 @@ Ask one question at a time, with your suggested answer first. Keep it quick: mos
 5. **Commands.** From package scripts suggest test, lint and build commands (finish runs them; the PR check runs test).
 6. Write the answers to a temp JSON file shaped like:
    {"mainBranch":"main","people":[{"name":"Musa","github":"musa-login","area":"site"}],"areas":{"site":{"paths":["src/pages/**"]}},"shared":["src/lib/types.ts"],"commands":{"test":"npm test","build":"npm run build"},"staleDays":2}
-   Then run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" setup --answers <file>`. It never overwrites existing docs or templates.
+   Then run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" setup --answers <file>`. It never overwrites existing docs or templates. It pins the PR check to this crew version.
+   If its warnings name a login that is not a collaborator, ask the user: a typo (fix crew.json and run setup again) or someone still to invite.
 7. **Status line.** Ask: "Add crew's line to your Claude Code status line? It goes under your current one; remove any time." On yes: `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" statusline --install`.
 8. Show what changed, then commit it on a branch and open a PR (`git switch -c crew-setup`, commit, push, `gh pr create`) so teammates get it through review. Main is protected by the guard from now on.
 9. End with a short checklist for the user:

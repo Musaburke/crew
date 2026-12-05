@@ -1,0 +1,270 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+import { Icon } from './Icons';
+import { DEMO_TODAY, demoClashes, demoDetail, demoNotes, demoRepo, demoTeam, PAIRS, type Note, type Person, type Task } from './demo';
+
+/** The signed-in person. The demo can switch it ("Viewing as"); App re-renders everything when it changes. */
+export let ME = 'amira';
+export const setMe = (login: string) => { ME = login; };
+export const repoUrl = `https://github.com/${demoRepo.owner}/${demoRepo.name}`;
+
+export function Logo({ size = 26 }: { size?: number }) {
+  // Mini fence: stepped columns, one prism-lit top.
+  const cols = [0.95, 0.7, 0.45, 0.7, 0.95];
+  const peak = [0.6, 0.85, 1, 0.85, 0.6]; // on hover the valley rises into a peak
+  return (
+    <svg width={size} height={size} viewBox="0 0 30 30" aria-hidden="true">
+      {cols.map((h, i) => (
+        <rect key={i} x={1 + i * 5.8} y={30 - h * 28} width="4.6" height={h * 28} rx="1" fill={i === 2 ? 'url(#lg)' : '#e9e9ec'}
+          style={{ ['--to' as string]: (peak[i] / h).toFixed(3), ['--k' as string]: Math.abs(i - 2) }} />
+      ))}
+      <defs>
+        <linearGradient id="lg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#fff" />
+          <stop offset="0.18" stopColor="var(--main)" />
+          <stop offset="0.4" stopColor="#3a3b40" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+}
+
+// ---- People ----
+export const person = (login: string) => demoTeam.find((p) => p.login === login);
+export const firstName = (login: string) => person(login)?.name || login;
+export const nameOf = (login: string) => (login === ME ? 'You' : firstName(login));
+export const colourOf = (login: string | null, main: string) => (!login ? '#6b6d73' : login === ME ? main : person(login)?.colour || '#a3a5ab');
+
+export function Avatar({ login, main, size = 30 }: { login: string | null; main: string; size?: number }) {
+  return (
+    <span className="avatar" style={{ width: size, height: size, background: `color-mix(in oklab, ${colourOf(login, main)} 30%, #1a1a1d)` }} aria-hidden="true">
+      {login ? firstName(login)[0] : '?'}
+    </span>
+  );
+}
+
+// ---- Time words ----
+const DAY = 86400000;
+export const daysUntil = (iso: string) => Math.round((Date.parse(iso) - Date.parse(DEMO_TODAY)) / DAY);
+export function dueWord(iso: string | null) {
+  if (!iso) return 'No date';
+  const d = daysUntil(iso);
+  if (d < 0) return `Overdue ${-d} day${d === -1 ? '' : 's'}`;
+  if (d === 0) return 'Due today';
+  if (d === 1) return 'Due tomorrow';
+  const date = new Date(iso + 'T12:00:00');
+  return `Due ${date.toLocaleDateString('en-GB', d < 7 ? { weekday: 'short', day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short' })}`;
+}
+export const dueTone = (iso: string | null, done = false) => (done || !iso ? '' : daysUntil(iso) < 0 ? 'late' : daysUntil(iso) <= 2 ? 'soon' : '');
+export function agoWord(min: number) {
+  if (min < 60) return `${min} min ago`;
+  if (min < 1440) return `${Math.round(min / 60)} h ago`;
+  const d = Math.round(min / 1440);
+  return d === 1 ? 'yesterday' : `${d} days ago`;
+}
+export const stateWords: Record<Task['state'], string> = { todo: 'Not started', doing: 'In progress', paused: 'Paused', review: 'In review', done: 'Done' };
+
+/** Notes for the signed-in person: sent to them, or about an issue they own. */
+export function notesForMe(notes: Note[], tasks: Task[]) {
+  const mine = new Set(tasks.filter((t) => t.assignee === ME).map((t) => `#${t.number}`));
+  return notes.filter((n) => n.who !== ME && (n.to === ME || (n.about && mine.has(n.about))));
+}
+
+/** Swap views smoothly where the browser can (Safari 18+, Chrome); otherwise just swap. */
+export function smooth(fn: () => void) {
+  const d = document as Document & { startViewTransition?: (cb: () => void) => void };
+  if (d.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) d.startViewTransition(fn);
+  else fn();
+}
+
+// ---- Headings ----
+export function PageHead({ icon, title, desc, children }: { icon: string; title: string; desc: string; children?: ReactNode }) {
+  return (
+    <header className="page-head">
+      <span className="chip"><Icon name={icon} size={22} /></span>
+      <div className="page-head-words">
+        <h1>{title}</h1>
+        <p>{desc}</p>
+      </div>
+      {children && <div className="page-head-actions">{children}</div>}
+    </header>
+  );
+}
+export function PanelHead({ id, title, count, tone, children }: { id: string; title: string; count?: number; tone?: 'accent' | 'main'; children?: ReactNode }) {
+  return (
+    <div className="panel-head">
+      <h2 id={id}>{title}{count !== undefined && <span className={`pill${tone ? ' ' + tone : ''}`}>{count}</span>}</h2>
+      {children}
+    </div>
+  );
+}
+
+// ---- Colours: curated pairs, or a custom pair softened so it stays calm on the dark glass ----
+function hexToHsl(hex: string) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min, s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  const h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+function hslToHex(h: number, s: number, l: number) {
+  const k = (n: number) => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  const f = (n: number) => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1))))).toString(16).padStart(2, '0');
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+/** Keep any picked colour readable and calm: limit how vivid it is, and keep it light enough for dark glass. */
+export function calm(hex: string) {
+  const [h, s, l] = hexToHsl(hex);
+  return hslToHex(h, Math.min(s, 0.62), Math.min(0.82, Math.max(0.64, l)));
+}
+
+export function ColourPicker({ main, accent, onPick, onClose, className = '' }: { main: string; accent: string; onPick: (m: string, a: string) => void; onClose: () => void; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const away = (e: PointerEvent) => { if (ref.current && !ref.current.contains(e.target as Node) && !(e.target as HTMLElement).closest('.swatch')) onClose(); };
+    document.addEventListener('pointerdown', away);
+    ref.current?.querySelector<HTMLElement>('button.on, button')?.focus();
+    return () => document.removeEventListener('pointerdown', away);
+  }, [onClose]);
+  return (
+    <div ref={ref} className={`picker glass ${className}`} role="dialog" aria-label="Your colours">
+      <p className="picker-title">Your colours</p>
+      <div className="pairs">
+        {PAIRS.map((p) => (
+          <button key={p.name} className={`pair${p.main === main && p.accent === accent ? ' on' : ''}`} onClick={() => onPick(p.main, p.accent)}>
+            <span style={{ background: `conic-gradient(${p.main} 0 50%, ${p.accent} 50% 100%)` }} />
+            {p.name}
+          </button>
+        ))}
+      </div>
+      <div className="custom">
+        <label>Main <input type="color" value={main} onChange={(e) => onPick(calm(e.target.value), accent)} /></label>
+        <label>Accent <input type="color" value={accent} onChange={(e) => onPick(main, calm(e.target.value))} /></label>
+      </div>
+      <p className="picker-note">Custom colours are softened so they stay readable. Your teammates keep their own.</p>
+    </div>
+  );
+}
+
+// ---- Person card (Members page) ----
+const checkWord = { passing: ['Checks passing', 'ok'], running: ['Checks running', 'run'], failing: ['Checks failing', 'bad'] } as const;
+export { checkWord };
+const SHOW_FILES = 3;
+
+/** For one person: who they share files with, and which files. */
+export function sharesFor(login: string) {
+  const byOther = new Map<string, string[]>();
+  for (const c of demoClashes) {
+    const other = c.a === login ? c.b : c.b === login ? c.a : null;
+    if (!other) continue;
+    byOther.set(other, [...(byOther.get(other) || []), c.file]);
+  }
+  return byOther;
+}
+const areaOfFile = (f: string) => (f.startsWith('src/server') ? 'search' : f.startsWith('src/lib') ? 'shared' : 'site');
+
+function stateWord(p: Person) {
+  if (p.state === 'stale') return `Stale · ${p.lastPush}`;
+  if (p.state === 'paused') return 'Paused';
+  return `Working · ${p.lastPush}`;
+}
+
+export function Card({ p, main, open, onOpen, onClose, lit, onLight, index, tasks }: {
+  p: Person; main: string; open: boolean; onOpen: () => void; onClose: () => void; lit: string | null; onLight: (f: string | null) => void; index: number; tasks: Task[];
+}) {
+  const [label, cls] = checkWord[p.pr.checks];
+  const shares = sharesFor(p.login);
+  const shared = new Set([...shares.values()].flat());
+  const files = [...p.files].sort((a, b) => Number(shared.has(b)) - Number(shared.has(a)));
+  const shown = files.slice(0, SHOW_FILES);
+  const more = files.length - shown.length;
+  const d = demoDetail[p.login];
+  const byArea = new Map<string, string[]>();
+  for (const f of files) byArea.set(areaOfFile(f), [...(byArea.get(areaOfFile(f)) || []), f]);
+  const myTasks = tasks.filter((t) => t.assignee === p.login && t.state !== 'done');
+  const handoff = demoNotes.find((n) => n.kind === 'handoff' && n.who === p.login);
+
+  const fileItem = (f: string) => (
+    <li key={f} className={`${shared.has(f) ? 'shared' : ''}${lit === f ? ' lit' : ''}`}
+      onPointerEnter={shared.has(f) ? () => onLight(f) : undefined} onPointerLeave={shared.has(f) ? () => onLight(null) : undefined}>
+      {f}
+    </li>
+  );
+
+  return (
+    <article className={`card glass ${p.state}${open ? ' open' : ''}`} style={{ ['--c' as string]: colourOf(p.login, main), ['--i' as string]: index, viewTransitionName: `card-${p.login}` }}
+      onClick={open ? undefined : onOpen}>
+      <span className="light" />
+      {!open && <button className="card-hit" aria-label={`Open ${p.name}'s work`} onClick={(e) => { e.stopPropagation(); onOpen(); }} />}
+      <div className="who">
+        <span className="avatar">{p.name[0]}</span>
+        <div>
+          <b>{p.login === ME ? `${p.name} (you)` : p.name}</b>
+          <span>{stateWord(p)}</span>
+        </div>
+        {open && <button className="close" onClick={onClose}>Close</button>}
+      </div>
+      <p className="issue"><em>#{p.issue.number}</em>{p.issue.title}</p>
+      <p className="meta">{p.area} · {p.pr.draft ? 'draft ' : ''}PR #{p.pr.number}</p>
+      {[...shares].map(([other, fs]) => (
+        <p key={other} className="overlap">Shares {fs.length === 1 ? '1 file' : `${fs.length} files`} with {firstName(other)}</p>
+      ))}
+
+      {!open && (
+        <>
+          <ul className="files" aria-label="Files this work touches">
+            {shown.map(fileItem)}
+            {more > 0 && <li className="more">+ {more} more</li>}
+          </ul>
+          <p className="commit"><span>Last commit · {p.lastCommit.when}</span>{p.lastCommit.message}</p>
+          <div className="pr"><span className={cls}>{label}</span><span>Open</span></div>
+        </>
+      )}
+
+      {open && d && (
+        <div className="detail">
+          <section>
+            <h3>The issue</h3>
+            <p className="body">{d.body}</p>
+            <h3>Files, by area</h3>
+            {[...byArea].map(([area, fs]) => (
+              <div key={area} className="area-group">
+                <span className={`area-name${area === 'shared' ? ' is-shared' : ''}`}>{area}</span>
+                <ul className="files">{fs.map(fileItem)}</ul>
+              </div>
+            ))}
+            <h3>Assigned tasks</h3>
+            <ul className="mini-tasks">
+              {myTasks.map((t) => <li key={t.number}><span>#{t.number} {t.title}</span><span className={`due ${dueTone(t.due)}`}>{dueWord(t.due)}</span></li>)}
+            </ul>
+          </section>
+          <section>
+            {handoff?.handoff && (
+              <>
+                <h3>Last handoff · {agoWord(handoff.ago)}</h3>
+                <dl className="handoff-body">
+                  <dt>Done</dt><dd>{handoff.handoff.done}</dd>
+                  <dt>Next</dt><dd>{handoff.handoff.next}</dd>
+                  <dt>Watch out</dt><dd>{handoff.handoff.watch}</dd>
+                </dl>
+              </>
+            )}
+            <h3>Commits</h3>
+            <ol className="commits">
+              {d.commits.map((c) => <li key={c.message}><span>{c.message}</span><time>{c.when}</time></li>)}
+            </ol>
+            <h3>Checks on PR #{p.pr.number}</h3>
+            <ul className="checks">
+              {d.checks.map((c) => <li key={c.name} className={c.state}><i />{c.name}<span>{c.state}</span></li>)}
+            </ul>
+            <div className="links">
+              <a className="btn small" href={`${repoUrl}/pull/${p.pr.number}`}>Open PR #{p.pr.number}</a>
+              <a className="btn-quiet small" href={`${repoUrl}/issues/${p.issue.number}`}>Open issue</a>
+            </div>
+          </section>
+        </div>
+      )}
+    </article>
+  );
+}

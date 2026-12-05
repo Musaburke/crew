@@ -1,0 +1,280 @@
+// The workflow commands as people run them: real git repos with a real (bare) origin, and a fake gh on PATH
+// that answers from a fixture and logs every call, so each test can check the exact GitHub calls crew made.
+// The fake gh is a shell script, so these run on macOS and Linux; Windows runs the other test files.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const skip = process.platform === 'win32' ? 'fake gh needs a POSIX shell' : false;
+const CREW = fileURLToPath(new URL('../scripts/crew.mjs', import.meta.url));
+const FAKE = fileURLToPath(new URL('./fixtures/fake-gh.mjs', import.meta.url));
+const SCHEMA = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../../crew.schema.json', import.meta.url)), 'utf8'));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flow-')));
+const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+const bin = path.join(tmp, 'bin');
+if (!skip) {
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`, { mode: 0o755 });
+}
+
+const CREW_JSON = { mainBranch: 'main', people: [{ name: 'Me', github: 'me' }, { name: 'Ali', github: 'ali' }], areas: {}, shared: [], commands: {} };
+
+/** A clone with an origin, on main, with crew.json committed. */
+function repo(name, crew = CREW_JSON) {
+  const bare = path.join(tmp, `${name}.git`);
+  const dir = path.join(tmp, name);
+  g(tmp, 'init', '-q', '--bare', '-b', 'main', bare);
+  g(tmp, 'clone', '-q', bare, dir);
+  g(dir, 'config', 'user.email', 't@t'); g(dir, 'config', 'user.name', 't');
+  g(dir, 'switch', '-qc', 'main');
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify(crew, null, 2));
+  g(dir, 'add', '-A'); g(dir, 'commit', '-qm', 'init'); g(dir, 'push', '-q', '-u', 'origin', 'main');
+  return dir;
+}
+
+/** Run crew with a fixture. Returns { code, out, calls } where calls are the gh argument lists. */
+function crew(dir, args, routes = [], { home, env = {} } = {}) {
+  const fx = path.join(tmp, `fx-${Math.random().toString(36).slice(2)}.json`);
+  const log = `${fx}.log`;
+  fs.writeFileSync(fx, JSON.stringify({ log, routes }));
+  fs.writeFileSync(log, '');
+  const e = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, CREW_FAKE_GH: fx, CREW_TEST: '1', CREW_AS: 'me', ...env };
+  delete e.CLAUDE_PROJECT_DIR;
+  if (home) { e.HOME = home; e.USERPROFILE = home; }
+  const r = spawnSync(process.execPath, [CREW, ...args], { cwd: dir, encoding: 'utf8', env: e, timeout: 60000 });
+  const calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { code: r.status, out: `${r.stdout}${r.stderr}`, calls };
+}
+const has = (calls, ...words) => calls.some((c) => words.every((w) => c.includes(w)));
+const issue = (assignees = [], extra = {}) => ({ match: 'issue view 5 --json number', out: { number: 5, title: 'Flight search', body: '', assignees: assignees.map((login) => ({ login })), labels: [], state: 'OPEN', ...extra } });
+
+test('start: a free task is claimed with a draft PR', { skip }, () => {
+  const r = repo('start-free');
+  const out = crew(r, ['start', '5', '--ok-clash'], [issue(), { match: 'pr list', out: [] }, { match: 'pr create', out: 'https://github.com/o/r/pull/9' }]);
+  assert.equal(out.code, 0, out.out);
+  assert.ok(has(out.calls, 'issue', 'edit', '5', '--add-assignee', '@me', '--add-label', 'doing', '--remove-label', 'paused'));
+  assert.ok(has(out.calls, 'pr', 'create', '--draft'));
+  assert.equal(g(r, 'branch', '--show-current'), 'me/5-flight-search');
+  assert.equal(g(r, 'ls-remote', '--heads', 'origin', 'me/5-flight-search').length > 0, true);
+});
+
+test('start: someone else\'s task is refused without --take-over', { skip }, () => {
+  const r = repo('start-theirs');
+  const out = crew(r, ['start', '5', '--ok-clash'], [issue(['ali']), { match: 'pr list', out: [] }]);
+  assert.equal(out.code, 1);
+  assert.match(out.out, /assigned to Ali/);
+  assert.ok(!has(out.calls, 'issue', 'edit'));
+});
+
+test('start --take-over: a member asks the owner instead of taking it', { skip }, () => {
+  const r = repo('start-member');
+  const out = crew(r, ['start', '5', '--ok-clash', '--take-over'], [issue(['ali']), { match: 'pr list', out: [] }, { match: 'repo view', out: 'WRITE' }]);
+  assert.equal(out.code, 7, out.out);
+  const comment = out.calls.find((c) => c[0] === 'issue' && c[1] === 'comment');
+  assert.ok(comment, 'posted a request');
+  assert.match(comment[comment.indexOf('--body') + 1], /<!-- crew:offer to=@ali from=@me -->/);
+  assert.ok(!has(out.calls, 'issue', 'edit'));
+  assert.equal(g(r, 'branch', '--show-current'), 'main');
+});
+
+test('start --take-over: a lead replaces the old owner instead of adding to them', { skip }, () => {
+  const r = repo('start-lead');
+  const out = crew(r, ['start', '5', '--ok-clash', '--take-over'], [issue(['ali']), { match: 'pr list', out: [] }, { match: 'repo view', out: 'ADMIN' }, { match: 'pr create', out: 'https://github.com/o/r/pull/9' }]);
+  assert.equal(out.code, 0, out.out);
+  assert.ok(has(out.calls, 'issue', 'edit', '5', '--add-assignee', '@me', '--remove-assignee', 'ali'));
+});
+
+test('start: two people at once, the earlier PR keeps the task', { skip }, () => {
+  const r = repo('start-race');
+  const theirs = { number: 8, headRefName: 'ali/5-flight', body: 'Closes #5', author: { login: 'ali' }, createdAt: '2026-12-05T10:00:00Z' };
+  const mine = { number: 9, headRefName: 'me/5-flight-search', body: 'Closes #5', author: { login: 'me' }, createdAt: '2026-12-05T10:00:02Z' };
+  const out = crew(r, ['start', '5', '--ok-clash'], [issue(), { match: 'pr list', outs: [[], [theirs, mine]] }, { match: 'pr create', out: 'https://github.com/o/r/pull/9' }]);
+  assert.equal(out.code, 3, out.out);
+  assert.match(out.out, /Ali started #5 a moment before you/);
+  assert.ok(has(out.calls, 'pr', 'close', '9'));
+  assert.ok(has(out.calls, 'issue', 'edit', '5', '--remove-assignee', '@me'));
+});
+
+test('start: a failed push claims nothing, and the next try reuses the branch', { skip }, () => {
+  const r = repo('start-push');
+  const url = g(r, 'remote', 'get-url', 'origin');
+  const routes = [issue(), { match: 'pr list', out: [] }, { match: 'pr create', out: 'https://github.com/o/r/pull/9' }];
+  // Break the push only: fetch and pull still read the real origin.
+  g(r, 'remote', 'set-url', '--push', 'origin', path.join(tmp, 'nowhere.git'));
+  const first = crew(r, ['start', '5', '--ok-clash'], routes);
+  assert.equal(first.code, 1);
+  assert.match(first.out, /nothing is claimed on GitHub yet/);
+  assert.ok(!has(first.calls, 'issue', 'edit'));
+  g(r, 'remote', 'set-url', '--push', 'origin', url);
+  const second = crew(r, ['start', '5', '--ok-clash'], routes);
+  assert.equal(second.code, 0, second.out);
+  assert.match(second.out, /reused from an earlier try/);
+  assert.equal(Number(g(r, 'rev-list', '--count', 'origin/main..HEAD')), 1); // still one start commit, not two
+});
+
+/** A clone on a task branch, pushed, ready to pause or finish. */
+function onTask(name, crewJson) {
+  const r = repo(name, crewJson);
+  g(r, 'switch', '-qc', 'me/5-flight-search');
+  fs.writeFileSync(path.join(r, 'search.js'), 'export const x = 1;\n');
+  g(r, 'add', '-A'); g(r, 'commit', '-qm', 'work'); g(r, 'push', '-q', '-u', 'origin', 'me/5-flight-search');
+  return r;
+}
+
+test('pause: swaps doing for paused, so the issue has one state', { skip }, () => {
+  const r = onTask('pause-labels');
+  const out = crew(r, ['pause', 'Done: search. Next: tests.']);
+  assert.equal(out.code, 0, out.out);
+  assert.ok(has(out.calls, 'issue', 'edit', '5', '--remove-label', 'doing', '--add-label', 'paused'));
+  assert.ok(has(out.calls, 'issue', 'comment', '5'));
+});
+
+test('pause: refuses to push a committed .env or a secret, and a secret in the note', { skip }, () => {
+  const r = onTask('pause-env');
+  fs.writeFileSync(path.join(r, '.env'), 'DB=postgres://x\n');
+  g(r, 'add', '-A'); g(r, 'commit', '-qm', 'oops');
+  const out = crew(r, ['pause', 'note']);
+  assert.equal(out.code, 8, out.out);
+  assert.match(out.out, /\.env looks like an env file/);
+  assert.equal(g(r, 'rev-list', '--count', 'origin/me/5-flight-search..HEAD'), '1'); // not pushed
+  assert.ok(!has(out.calls, 'issue', 'comment'));
+
+  const r2 = onTask('pause-note');
+  const note = crew(r2, ['pause', 'key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123']);
+  assert.equal(note.code, 8, note.out);
+  assert.match(note.out, /possible secret in your handover note/);
+  assert.ok(!has(note.calls, 'issue', 'comment'));
+});
+
+test('finish: new or changed crew.json commands wait for an OK, then run', { skip }, () => {
+  const cfg = { ...CREW_JSON, commands: { test: `"${process.execPath}" -e "require('fs').writeFileSync('ran.txt','1')"` } };
+  const r = onTask('finish-cmds', cfg);
+  const routes = [{ match: 'pr view', out: { number: 9, url: 'https://github.com/o/r/pull/9', isDraft: true, body: 'Closes #5' } }];
+  const first = crew(r, ['finish'], routes);
+  assert.equal(first.code, 6, first.out);
+  assert.match(first.out, /new or changed since you last ran them here/);
+  assert.ok(!fs.existsSync(path.join(r, 'ran.txt')), 'did not run before the OK');
+  const ok = crew(r, ['finish', '--trust-commands'], routes);
+  assert.equal(ok.code, 0, ok.out);
+  assert.ok(fs.existsSync(path.join(r, 'ran.txt')));
+  fs.rmSync(path.join(r, 'ran.txt'));
+  const again = crew(r, ['finish'], routes);
+  assert.equal(again.code, 0, again.out); // same commands: no question
+  assert.ok(has(again.calls, 'issue', 'edit', '5', '--remove-label', 'paused', '--add-label', 'doing'));
+});
+
+test('merge: refuses unapproved, someone else\'s and conflicting PRs; urgent is flagged', { skip }, () => {
+  const r = onTask('merge');
+  const pr = (o) => ({ match: 'pr view', out: { number: 9, title: 'T', url: 'u', author: { login: 'me' }, reviewDecision: '', reviews: [], statusCheckRollup: [], isDraft: false, headRefName: 'me/5-flight-search', state: 'OPEN', body: 'Closes #5', mergeable: 'MERGEABLE', ...o } });
+  let out = crew(r, ['merge'], [pr({})]);
+  assert.equal(out.code, 1); assert.match(out.out, /not approved yet/);
+  out = crew(r, ['merge'], [pr({ author: { login: 'ali' }, headRefName: 'ali/5-x', reviewDecision: 'APPROVED' })]);
+  assert.equal(out.code, 1); assert.match(out.out, /is Ali's/);
+  // A branch named after me does not make Ali's PR mine (outside test mode).
+  out = crew(r, ['merge'], [pr({ author: { login: 'ali' }, headRefName: 'me/5-x', reviewDecision: 'APPROVED' })], { env: { CREW_TEST: '', CREW_AS: '' } });
+  assert.match(out.out, /is Ali's|Not signed in|No PR/);
+  assert.ok(!has(out.calls, 'pr', 'merge'));
+  out = crew(r, ['merge'], [pr({ reviewDecision: 'APPROVED', mergeable: 'CONFLICTING' })]);
+  assert.equal(out.code, 1); assert.match(out.out, /conflicts with main/);
+  out = crew(r, ['merge', '--urgent'], [pr({})]);
+  assert.equal(out.code, 0, out.out);
+  assert.ok(has(out.calls, 'pr', 'edit', '9', '--add-label', 'crew:unreviewed'));
+  assert.ok(has(out.calls, 'pr', 'merge', '9', '--squash'));
+});
+
+/** A very small JSON Schema check, enough for crew.schema.json: types, required, enums of keys. */
+function validate(schema, value, at = 'crew.json') {
+  const errs = [];
+  const types = [].concat(schema.type || []);
+  const typeOf = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v === 'number' ? 'number' : typeof v);
+  if (schema.oneOf) { if (!schema.oneOf.some((s) => !validate(s, value, at).length)) errs.push(`${at}: matches no option`); return errs; }
+  if (types.length && !types.includes(typeOf(value))) return [`${at}: expected ${types.join('|')}`];
+  if (typeOf(value) === 'object') {
+    for (const k of schema.required || []) if (!(k in value)) errs.push(`${at}.${k}: missing`);
+    for (const [k, v] of Object.entries(value)) {
+      if (schema.properties?.[k]) errs.push(...validate(schema.properties[k], v, `${at}.${k}`));
+      else if (schema.additionalProperties === false) errs.push(`${at}.${k}: not allowed`);
+      else if (typeof schema.additionalProperties === 'object') errs.push(...validate(schema.additionalProperties, v, `${at}.${k}`));
+    }
+  }
+  if (typeOf(value) === 'array' && schema.items) value.forEach((v, i) => errs.push(...validate(schema.items, v, `${at}[${i}]`)));
+  return errs;
+}
+
+test('setup: appends to AGENTS.md and CLAUDE.md once, pins the PR check, narrow permissions, flags unknown logins', { skip }, () => {
+  const r = repo('setup');
+  fs.writeFileSync(path.join(r, 'AGENTS.md'), '# Ours\n');
+  fs.writeFileSync(path.join(r, 'CLAUDE.md'), '# Ours\n');
+  fs.mkdirSync(path.join(r, '.claude'));
+  fs.writeFileSync(path.join(r, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(git branch:*)', 'Bash(npm test)'] } }));
+  const answers = path.join(tmp, 'answers.json');
+  fs.writeFileSync(answers, JSON.stringify({ people: [{ name: 'Me', github: 'me' }, { name: 'Ali', github: 'aly-typo' }], commands: { test: 'npm test' } }));
+  const routes = [{ match: 'api repos/', out: '["me","ali"]' }];
+  const first = crew(r, ['setup', '--answers', answers], routes);
+  assert.equal(first.code, 0, first.out);
+  crew(r, ['setup', '--answers', answers], routes);
+  const count = (f) => fs.readFileSync(path.join(r, f), 'utf8').split('<!-- crew -->').length - 1;
+  assert.equal(count('AGENTS.md'), 1);
+  assert.equal(count('CLAUDE.md'), 1);
+  const wf = fs.readFileSync(path.join(r, '.github', 'workflows', 'crew-check.yml'), 'utf8');
+  const version = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../.claude-plugin/plugin.json', import.meta.url)), 'utf8')).version;
+  assert.equal(wf.match(new RegExp(`github:Musaburke/crew#v${version.replace(/\./g, '\\.')} `, 'g')).length, 2);
+  const allow = JSON.parse(fs.readFileSync(path.join(r, '.claude', 'settings.json'), 'utf8')).permissions.allow;
+  assert.ok(!allow.includes('Bash(git branch:*)'), 'no rule that covers git branch -D');
+  assert.ok(allow.includes('Bash(npm test)'), 'the team\'s own rules stay');
+  assert.match(JSON.parse(first.out).warnings.join(' '), /Not collaborators on .*Ali \(aly-typo\)/);
+  // What setup writes is valid against the published schema.
+  assert.deepEqual(validate(SCHEMA, JSON.parse(fs.readFileSync(path.join(r, 'crew.json'), 'utf8'))), []);
+});
+
+test('setup: an invalid .claude/settings.json is left alone', { skip }, () => {
+  const r = repo('setup-bad');
+  fs.mkdirSync(path.join(r, '.claude'));
+  fs.writeFileSync(path.join(r, '.claude', 'settings.json'), '{ not json');
+  const answers = path.join(tmp, 'answers2.json');
+  fs.writeFileSync(answers, JSON.stringify({ people: [] }));
+  const out = crew(r, ['setup', '--answers', answers]);
+  assert.equal(out.code, 0, out.out);
+  assert.equal(fs.readFileSync(path.join(r, '.claude', 'settings.json'), 'utf8'), '{ not json');
+  assert.match(out.out, /not valid JSON, so setup left it alone/);
+});
+
+test('statusline: install keeps the user\'s line, uninstall restores it, and never undoes a later change', { skip }, () => {
+  const home = path.join(tmp, 'home');
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  const sp = path.join(home, '.claude', 'settings.json');
+  const own = { type: 'command', command: 'echo mine', padding: 1 };
+  fs.writeFileSync(sp, JSON.stringify({ statusLine: own, theme: 'dark' }));
+  const r = repo('statusline');
+  assert.equal(crew(r, ['statusline', '--install'], [], { home }).code, 0);
+  let s = JSON.parse(fs.readFileSync(sp, 'utf8'));
+  assert.match(s.statusLine.command, /\.claude\/crew\/bin\/statusline\.mjs/);
+  assert.equal(s.theme, 'dark');
+  assert.equal(crew(r, ['statusline', '--uninstall'], [], { home }).code, 0);
+  s = JSON.parse(fs.readFileSync(sp, 'utf8'));
+  assert.deepEqual(s.statusLine, own);
+  // Installed, then the user sets their own line: uninstall leaves it alone.
+  crew(r, ['statusline', '--install'], [], { home });
+  s = JSON.parse(fs.readFileSync(sp, 'utf8'));
+  s.statusLine = { type: 'command', command: 'echo newer' };
+  fs.writeFileSync(sp, JSON.stringify(s));
+  const out = crew(r, ['statusline', '--uninstall'], [], { home });
+  assert.match(out.out, /left as they are/);
+  assert.equal(JSON.parse(fs.readFileSync(sp, 'utf8')).statusLine.command, 'echo newer');
+});
+
+test('status: an issue with two assignees shows both, as shared', { skip }, async () => {
+  const r = repo('shared-issue');
+  const routes = [
+    { match: 'pr list --state open', out: [] },
+    { match: 'issue list --state open --limit 100 --json number,title,assignees', out: [{ number: 5, title: 'Flight search', assignees: [{ login: 'me' }, { login: 'ali' }], updatedAt: new Date().toISOString(), labels: [{ name: 'doing' }], url: 'u' }] },
+  ];
+  const out = crew(r, ['status', '--no-fetch'], routes);
+  assert.equal(out.code, 0, out.out);
+  assert.match(out.out, /Shared: Me and Ali: #5 Flight search/);
+});

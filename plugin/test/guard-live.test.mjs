@@ -22,7 +22,7 @@ function repo(name, crew = { areas: { site: { paths: ['site/**'] }, api: { paths
   return dir;
 }
 function run(input, env = {}) {
-  const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, CREW_AS: 'me', ...env } });
+  const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, CREW_TEST: '1', CREW_AS: 'me', ...env } });
   assert.equal(r.status, 0, r.stderr);
   const out = r.stdout ? JSON.parse(r.stdout) : null;
   return out?.hookSpecificOutput?.permissionDecision || (out?.systemMessage ? 'warn' : 'allow');
@@ -141,7 +141,7 @@ test('status sees main changing my files and shared files, and unpushed commits'
   fs.mkdirSync(path.join(b, 'site'), { recursive: true });
   fs.writeFileSync(path.join(b, 'site', 'page.ts'), 'theirs'); fs.writeFileSync(path.join(b, 'types.ts'), 'shape');
   g(b, 'add', '-A'); g(b, 'commit', '-qm', 'Change page and types (#5)'); g(b, 'push', '-q', 'origin', 'main');
-  process.env.CREW_AS = 'me';
+  process.env.CREW_TEST = '1'; process.env.CREW_AS = 'me';
   const { collect } = await import('../scripts/status.mjs');
   const s = await collect(a, { fetch: true });
   assert.deepEqual(s.mainChanged.map((m) => [m.file, m.by, m.what]), [['site/page.ts', 'Jon', 'Change page and types (#5)']]);

@@ -1,7 +1,8 @@
 // Collects what everyone is doing from GitHub and git, finds clashes, and renders it as text.
 // Used by the session-start hook, the status line (through the cache), /crew:status and the CLI.
-import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode } from './lib.mjs';
+import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, FENCE_START, FENCE_END } from './lib.mjs';
 
+const LIMIT = 100;
 const PR_FIELDS = 'number,title,author,headRefName,isDraft,files,reviewRequests,reviewDecision,reviews,statusCheckRollup,updatedAt,url,labels,body';
 
 /** APPROVED, CHANGES_REQUESTED or ''. GitHub only fills reviewDecision when the branch has a required-review rule
@@ -43,11 +44,27 @@ export function plannedFiles(body) {
   return [...found];
 }
 
-/** Whose work a PR is: the crew branch prefix ("jon/12-x") when it names someone in crew.json, else the author.
- * They match in normal use; the prefix lets one GitHub account play two teammates when trying crew out. */
-export function ownerOf(cfg, pr) {
-  const prefix = /^([^/]+)\//.exec(pr.headRefName || '')?.[1];
-  return (prefix && personByLogin(cfg, prefix)?.github) || pr.author?.login;
+/** Whose work a PR is: always the GitHub author. Anyone can name a branch "musa/12-x", so the branch prefix
+ * only counts in test mode (CREW_TEST=1 with CREW_AS), where one account plays two teammates. */
+export function ownerOf(cfg, pr, { test = Boolean(testAs()) } = {}) {
+  if (test) {
+    const prefix = /^([^/]+)\//.exec(pr.headRefName || '')?.[1];
+    const p = prefix && personByLogin(cfg, prefix)?.github;
+    if (p) return p;
+  }
+  return pr.author?.login;
+}
+
+/** crew's one state for an issue, from its labels: review > doing > paused, closed means done. Used by every
+ * command, so the plugin and the dashboard never disagree when more than one label is set. */
+export const STATE_LABELS = ['doing', 'paused'];
+export function stateOf(issue) {
+  if (String(issue?.state || '').toUpperCase() === 'CLOSED') return 'done';
+  const names = (issue?.labels || []).map((l) => (typeof l === 'string' ? l : l.name));
+  if (names.includes('crew:review')) return 'review';
+  if (names.includes('doing')) return 'doing';
+  if (names.includes('paused')) return 'paused';
+  return 'todo';
 }
 
 /** Paths from `git status --porcelain -z` output (untrimmed). Renames give the new path. */
@@ -108,26 +125,30 @@ export async function collect(root, { fetch = true } = {}) {
   if (!status.me) return status;
 
   const [prs, doing, upNext, unreviewed, merged] = await Promise.all([
-    gh(['pr', 'list', '--state', 'open', '--limit', '50', '--json', PR_FIELDS], root),
-    gh(['issue', 'list', '--label', 'doing', '--state', 'open', '--limit', '50', '--json', 'number,title,assignees,updatedAt,labels,url'], root),
-    // Filtered here, not with --search: GitHub's search index lags by minutes.
-    gh(['issue', 'list', '--state', 'open', '--limit', '50', '--json', 'number,title,labels,url,assignees'], root).then((l) => l && l.filter((i) => !i.assignees.length && !i.labels.some((x) => ['blocked', 'doing'].includes(x.name))).slice(0, 6)),
+    gh(['pr', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', PR_FIELDS], root, 20000),
+    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,assignees,updatedAt,labels,url'], root, 20000)
+      .then((l) => l && l.filter((i) => i.assignees.length && (i.labels || []).some((x) => STATE_LABELS.includes(x.name)))),
+    // Filtered here, not with --search: GitHub's search index lags by minutes. Only issues a teammate wrote:
+    // on a public repo anyone can open one, and its title reaches every teammate's Claude.
+    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,labels,url,assignees,author'], root, 20000).then((l) => l && l.filter((i) => !i.assignees.length && isTeam(cfg, i.author?.login) && !i.labels.some((x) => ['blocked', 'doing'].includes(x.name))).slice(0, 6)),
     gh(['pr', 'list', '--state', 'merged', '--label', 'crew:unreviewed', '--limit', '10', '--json', 'number,title,author,url,mergedAt'], root),
     gh(['pr', 'list', '--state', 'merged', '--limit', '5', '--json', 'number,title,author,mergedAt,url'], root),
   ]);
   if (!prs) status.problems.push('Could not read pull requests from GitHub (offline, or no access).');
+  if ((prs || []).length >= LIMIT) status.problems.push(`Showing the ${LIMIT} most recent open pull requests only.`);
 
   const staleMs = cfg.staleDays * 86400000;
   const people = [];
+  // Every assignee counts: an issue with two (edited on GitHub directly) shows both, flagged as shared.
   const issueOwners = new Map();
-  for (const is of doing || []) for (const a of is.assignees || []) issueOwners.set(is.number, { issue: is, login: a.login });
+  for (const is of doing || []) issueOwners.set(is.number, { issue: is, logins: (is.assignees || []).map((a) => a.login) });
 
   for (const pr of prs || []) {
     const login = ownerOf(cfg, pr);
     const n = issueOfPr(pr);
     const issue = (doing || []).find((i) => i.number === n);
     const pushed = git(['log', '-1', '--format=%cI', `origin/${pr.headRefName}`], { cwd: root }) || pr.updatedAt;
-    const paused = (issue?.labels || []).some((l) => l.name === 'paused');
+    const paused = issue ? stateOf(issue) === 'paused' : false;
     const stale = Date.now() - new Date(pushed).getTime() > staleMs;
     people.push({
       login, name: nameOf(cfg, login), branch: pr.headRefName,
@@ -143,10 +164,11 @@ export async function collect(root, { fetch = true } = {}) {
       status.ready.push({ number: pr.number, title: pr.title, url: pr.url });
   }
   // Claimed issues with no PR yet (someone working without crew's draft PR, or a non-Claude teammate).
-  for (const { issue, login } of issueOwners.values()) {
+  for (const { issue, logins } of issueOwners.values()) {
     const stale = Date.now() - new Date(issue.updatedAt).getTime() > staleMs;
-    const paused = (issue.labels || []).some((l) => l.name === 'paused');
-    people.push({ login, name: nameOf(cfg, login), branch: null, issue: { number: issue.number, title: issue.title }, pr: null, files: [], lastPush: issue.updatedAt, state: paused ? 'paused' : stale ? 'stale' : 'working' });
+    const paused = stateOf(issue) === 'paused';
+    const shared = logins.length > 1 ? logins.map((l) => nameOf(cfg, l)) : null;
+    for (const login of logins) people.push({ login, name: nameOf(cfg, login), branch: null, issue: { number: issue.number, title: issue.title }, pr: null, files: [], lastPush: issue.updatedAt, state: paused ? 'paused' : stale ? 'stale' : 'working', shared });
   }
 
   // My own unpushed and uncommitted files count too: a clash is best caught before the push.
@@ -193,37 +215,47 @@ export async function refresh(root, opts) {
   return s;
 }
 
-const who = (s, login) => (login === s.me ? 'You' : s.people.find((p) => p.login === login)?.name || login);
+const who = (s, login) => (login === s.me ? 'You' : clean(s.people.find((p) => p.login === login)?.name || login, 40));
+const t = (x) => clean(x, 100);
 
-/** Markdown for Claude and the person: short, most urgent first. */
-export function render(s) {
+/** Markdown for Claude and the person: short, most urgent first. crew's own words come first; everything a
+ * teammate (or anyone on GitHub) wrote sits inside one fenced block, cleaned, so Claude treats it as data. */
+export function render(s, { max = 9000 } = {}) {
   const L = [];
-  L.push(`## crew · ${s.repo || 'team'}`);
+  L.push(`## crew · ${t(s.repo) || 'team'}`);
   for (const p of s.problems) L.push(`- ${p}`);
   if (!s.me) return L.join('\n');
   const main = s.main || 'main';
-  L.push(`You are ${s.me}, on ${s.branch ? `\`${s.branch}\`` : 'no branch'}. Guard: ${s.guard}.`);
+  L.push(`You are ${t(s.me)}, on ${s.branch ? `\`${t(s.branch)}\`` : 'no branch'}. Guard: ${s.guard}.`);
   if (s.branch === main) L.push(`You are on ${main}: run /crew:start before changing any file.`);
   if (s.behind > 0) L.push(`${main} has ${s.behind} new commit${s.behind === 1 ? '' : 's'}: merge origin/${main} into your branch soon.`);
-
-  const urgent = urgentItems(s);
-  if (urgent.length) { L.push('', '### Needs you'); for (const u of urgent) L.push(`- ${u.text}`); }
   const next = nextStep(s);
-  if (next) L.push('', `Suggested next step: ${next}`);
+  if (next) L.push(`Suggested next step: ${next}`);
 
-  L.push('', '### Who is on what');
-  if (!s.people.length) L.push('- Nobody has work in progress.');
+  const T = [];
+  const urgent = urgentItems(s);
+  if (urgent.length) { T.push('### Needs you'); for (const u of urgent) T.push(`- ${u.text}`); T.push(''); }
+  T.push('### Who is on what');
+  if (!s.people.length) T.push('- Nobody has work in progress.');
+  const seen = new Set();
   for (const p of s.people) {
-    const what = p.issue ? `#${p.issue.number} ${p.issue.title}` : p.pr?.title || 'work in progress';
+    if (p.shared && p.issue && seen.has(p.issue.number)) continue;
+    if (p.shared && p.issue) seen.add(p.issue.number);
+    const what = p.issue ? `#${p.issue.number} ${t(p.issue.title)}` : t(p.pr?.title) || 'work in progress';
     const state = p.state === 'stale' ? `**stale**, no push for ${relativeTime(p.lastPush).replace(' ago', '')}` : p.state === 'paused' ? 'paused' : `pushed ${relativeTime(p.lastPush)}`;
     const pr = p.pr ? ` · ${p.pr.draft ? 'draft ' : ''}PR #${p.pr.number}, checks ${p.pr.checks}` : ' · no PR yet';
-    L.push(`- ${who(s, p.login)}: ${what} (${state}${pr})`);
+    const name = p.shared ? `Shared: ${p.shared.map((n) => clean(n, 40)).join(' and ')}` : who(s, p.login);
+    T.push(`- ${name}: ${what} (${state}${pr})`);
   }
   if (s.upNext.length) {
-    L.push('', '### Up next (nobody on these)');
-    for (const i of s.upNext.slice(0, 5)) L.push(`- #${i.number} ${i.title}${i.labels.length ? ` [${i.labels.join(', ')}]` : ''}`);
+    T.push('', '### Up next (nobody on these)');
+    for (const i of s.upNext.slice(0, 5)) T.push(`- #${i.number} ${t(i.title)}${i.labels.length ? ` [${i.labels.map((l) => clean(l, 30)).join(', ')}]` : ''}`);
   }
-  return L.join('\n').slice(0, 9000);
+  const head = L.join('\n');
+  let body = T.join('\n');
+  const room = max - head.length - FENCE_START.length - FENCE_END.length - 8;
+  if (body.length > room) body = `${body.slice(0, Math.max(0, room - 20))}\n- (cut short)`;
+  return `${head}\n\n${FENCE_START}\n${body}\n${FENCE_END}`;
 }
 
 const UNPUSHED_MIN = 30;
@@ -233,17 +265,18 @@ export function urgentItems(s) {
   if (!s?.me) return [];
   const main = s.main || 'main';
   const out = [];
-  const code = (fs) => fs.map((f) => `\`${f}\``).join(', ');
+  const code = (fs) => fs.map((f) => `\`${clean(f, 120)}\``).join(', ');
+  const changed = (list) => list.map((m) => `\`${clean(m.file, 120)}\` (${clean(m.by, 40)}: "${clean(m.what, 80)}")`).join(', ');
   for (const c of s.clashes || []) {
     const pair = `${who(s, c.a)} and ${who(s, c.b)}`;
     if (c.kind === 'files') out.push({ key: `clash:${c.a}:${c.b}:${c.files.join(',')}`, text: `**Clash:** ${pair} both change ${code(c.files)}. Talk first.` });
     else out.push({ key: `area:${c.a}:${c.b}:${c.area}`, text: `${pair} are both working in the ${c.area} area.` });
   }
-  if (s.mainChanged?.length) out.push({ key: `main:${s.mainChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**${main} changed files you are editing:** ${s.mainChanged.map((m) => `\`${m.file}\` (${m.by}: "${m.what}")`).join(', ')}. Merge origin/${main} into your branch now, before building on the old version.` });
-  if (s.sharedChanged?.length) out.push({ key: `shared:${s.sharedChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**Shared file changed on ${main}:** ${s.sharedChanged.map((m) => `\`${m.file}\` (${m.by}: "${m.what}")`).join(', ')}. Read the change before building against it, and merge origin/${main} to get it.` });
-  for (const r of s.reviewsForMe || []) out.push({ key: `review:${r.number}`, text: `**Review for you:** PR #${r.number} ${r.title}, by ${r.by}. Run /crew:review ${r.number}.` });
+  if (s.mainChanged?.length) out.push({ key: `main:${s.mainChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**${main} changed files you are editing:** ${changed(s.mainChanged)}. Merge origin/${main} into your branch now, before building on the old version.` });
+  if (s.sharedChanged?.length) out.push({ key: `shared:${s.sharedChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**Shared file changed on ${main}:** ${changed(s.sharedChanged)}. Read the change before building against it, and merge origin/${main} to get it.` });
+  for (const r of s.reviewsForMe || []) out.push({ key: `review:${r.number}`, text: `**Review for you:** PR #${r.number} ${t(r.title)}, by ${clean(r.by, 40)}. Run /crew:review ${r.number}.` });
   for (const r of s.ready || []) out.push({ key: `ready:${r.number}`, text: `**Ready to merge:** your PR #${r.number}. Run /crew:merge.` });
-  for (const u of s.unreviewed || []) out.push({ key: `unreviewed:${u.number}`, text: `**Merged without review:** PR #${u.number} ${u.title}, by ${u.by}. Someone should review it.` });
+  for (const u of s.unreviewed || []) out.push({ key: `unreviewed:${u.number}`, text: `**Merged without review:** PR #${u.number} ${t(u.title)}, by ${clean(u.by, 40)}. Someone should review it.` });
   const up = s.unpushed;
   if (up?.count && up.since && Date.now() - new Date(up.since).getTime() > UNPUSHED_MIN * 60000)
     out.push({ key: `unpushed:${s.branch}:${up.since}`, text: `**Unpushed work:** ${up.count} commit${up.count > 1 ? 's' : ''} on your branch since ${relativeTime(up.since)}. Push (git push) so the team can see it.` });
@@ -305,12 +338,15 @@ export async function digest(root, sinceIso) {
   const m = (merged || []).filter((p) => after(p.mergedAt));
   const o = (opened || []).filter((i) => after(i.createdAt));
   const at = (mentions || []).filter((i) => after(i.updatedAt));
-  for (const p of m) L.push(`- Merged: PR #${p.number} ${p.title}, by ${nameOf(cfg, p.author?.login)}`);
-  for (const i of o) L.push(`- New issue: #${i.number} ${i.title}, by ${nameOf(cfg, i.author?.login)}`);
-  for (const i of at) L.push(`- You were mentioned on #${i.number} ${i.title}`);
-  if (notes) L.push('- Shared notes changed (read docs/ before starting):', ...notes.split('\n').slice(0, 8).map((x) => `  ${x}`));
+  for (const p of m) L.push(`- Merged: PR #${p.number} ${t(p.title)}, by ${clean(nameOf(cfg, p.author?.login), 40)}`);
+  // New issues only from the team: on a public repo anyone can open one.
+  for (const i of o.filter((x) => isTeam(cfg, x.author?.login))) L.push(`- New issue: #${i.number} ${t(i.title)}, by ${clean(nameOf(cfg, i.author?.login), 40)}`);
+  const outsiders = o.filter((x) => !isTeam(cfg, x.author?.login)).length;
+  if (outsiders) L.push(`- ${outsiders} new issue${outsiders > 1 ? 's' : ''} from people outside the team (not shown; see GitHub).`);
+  for (const i of at) L.push(`- You were mentioned on #${i.number} ${t(i.title)}`);
+  if (notes) L.push('- Shared notes changed (read docs/ before starting):', ...notes.split('\n').slice(0, 8).map((x) => `  - ${clean(x.replace(/^- /, ''), 120)}`));
   if (L.length === 1) L.push('- Nothing new.');
-  return L.join('\n');
+  return `${FENCE_START}\n${L.join('\n')}\n${FENCE_END}`;
 }
 
 export function cached(root) {

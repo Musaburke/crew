@@ -1,9 +1,13 @@
 // Sample team for /demo, screenshots and the judge. Made-up people and work: always labelled "sample data".
+import type { HistoryItem, Note, Phase, Role, Task } from './logic';
+export type { Note, Phase, Task, TaskState } from './logic';
+
 export type State = 'working' | 'paused' | 'stale';
 
 export interface Person {
   login: string;
   name: string;
+  role: Role; // lead: can hand out any work and change the plan; member: own tasks only
   colour: string; // their own main colour
   state: State;
   lastPush: string; // plain words
@@ -26,6 +30,7 @@ export const demoTeam: Person[] = [
   {
     login: 'amira',
     name: 'Amira',
+    role: 'member',
     colour: '#8fb8e8',
     state: 'working',
     lastPush: 'pushed 4 min ago',
@@ -38,6 +43,7 @@ export const demoTeam: Person[] = [
   {
     login: 'jon',
     name: 'Jon',
+    role: 'lead',
     colour: '#9fd0b4',
     state: 'working',
     lastPush: 'pushed 22 min ago',
@@ -50,6 +56,7 @@ export const demoTeam: Person[] = [
   {
     login: 'priya',
     name: 'Priya',
+    role: 'member',
     colour: '#d9a6c4',
     state: 'stale',
     lastPush: 'no push for 3 days',
@@ -62,3 +69,153 @@ export const demoTeam: Person[] = [
 ];
 
 export const demoClashes: Clash[] = [{ a: 'amira', b: 'jon', file: 'src/lib/types.ts' }];
+
+// ---- The rest of the dashboard (sample data) ----
+export interface Commit { message: string; when: string }
+export interface Detail { body: string; commits: Commit[]; checks: { name: string; state: 'passing' | 'running' | 'failing' }[] }
+
+export const demoDetail: Record<string, Detail> = {
+  amira: {
+    body: 'Show the cheapest flights first, with stops and total flight time on each row. Done when: rows sort by price and each shows stops and time.',
+    commits: [
+      { message: 'Show stops and flight time on each row', when: '4 min ago' },
+      { message: 'Sort results cheapest first', when: '1 h ago' },
+      { message: 'Start #14: Results page', when: '2 h ago' },
+    ],
+    checks: [{ name: 'crew check', state: 'passing' }, { name: 'tests', state: 'passing' }],
+  },
+  jon: {
+    body: 'Fetch prices from the flight API and cache them for 10 minutes so we stay under the rate limit. Done when: repeat searches within 10 minutes hit the cache.',
+    commits: [
+      { message: 'Cache prices for 10 minutes', when: '22 min ago' },
+      { message: 'Add stops to the Flight type', when: '50 min ago' },
+      { message: 'Start #12: Flight price API', when: '3 h ago' },
+    ],
+    checks: [{ name: 'crew check', state: 'passing' }, { name: 'tests', state: 'running' }],
+  },
+  priya: {
+    body: 'Let people pick the airport they fly from, nearest first. Done when: the picker lists airports by distance and remembers the last choice.',
+    commits: [
+      { message: 'Sort airports by distance', when: '3 days ago' },
+      { message: 'Start #9: Airport picker', when: '4 days ago' },
+    ],
+    checks: [{ name: 'crew check', state: 'passing' }, { name: 'tests', state: 'failing' }],
+  },
+};
+
+export interface PR { number: number; title: string; by: string; draft: boolean; checks: 'passing' | 'running' | 'failing'; review: 'approved' | 'waiting' | 'changes'; reviewer: string | null }
+export const demoPRs: PR[] = [
+  { number: 16, title: 'Currency switcher', by: 'jon', draft: false, checks: 'passing', review: 'waiting', reviewer: 'amira' },
+  { number: 18, title: 'Results page', by: 'amira', draft: true, checks: 'passing', review: 'waiting', reviewer: null },
+  { number: 17, title: 'Flight price API', by: 'jon', draft: true, checks: 'running', review: 'waiting', reviewer: null },
+  { number: 11, title: 'Airport picker', by: 'priya', draft: true, checks: 'failing', review: 'waiting', reviewer: null },
+];
+
+export const demoUpNext = [
+  { number: 15, title: 'Price alerts by email', area: 'search' },
+  { number: 19, title: 'Empty results message', area: 'site' },
+  { number: 20, title: 'Show baggage allowance', area: 'site' },
+];
+
+// Notes and handoffs live as GitHub comments with a hidden crew marker. "ago" is minutes before now.
+export const demoNotes: Note[] = [
+  { id: 'n1', kind: 'note', who: 'jon', to: 'amira', about: '#14', title: 'Pull main before you touch the rows', text: 'I added stops: number to the Flight type in types.ts. Your results rows will need it.', ago: 38 },
+  { id: 'h1', kind: 'handoff', who: 'jon', to: 'all', about: '#12', claude: true, title: 'Handoff · Flight price API', text: '', ago: 52, handoff: { done: 'Prices are cached for 10 minutes. Cache key includes the currency.', next: 'Retry once when the API returns 429, then show a friendly error.', watch: 'types.ts is shared with Amira. The test key runs out on 31 Dec.' } },
+  { id: 'n2', kind: 'note', who: 'priya', to: 'all', title: 'Away until Monday', text: 'The airport picker is free to take if anyone wants it. My notes are on #9.', ago: 300 },
+  { id: 'h2', kind: 'handoff', who: 'amira', to: 'all', about: '#14', claude: true, title: 'Handoff · Results page', text: '', ago: 960, handoff: { done: 'Rows show price, airline, stops and flight time.', next: 'Empty state when nothing matches, then sort by price.', watch: 'Waiting on Jon’s stops field before the row can show it.' } },
+  { id: 'd1', kind: 'decision', who: 'jon', to: 'all', title: 'Plain Map for the price cache', text: 'A few lines of code beat adding a caching library for this.', ago: 1100 },
+  { id: 'n3', kind: 'note', who: 'jon', to: 'all', title: 'The price API allows 50 calls a minute', text: 'Searches past that return 429. The cache keeps us well under.', ago: 1150 },
+  { id: 'd2', kind: 'decision', who: 'amira', to: 'all', title: 'Prices shown in the traveller’s currency', text: 'Converted once on the server, so every row agrees.', ago: 2600 },
+];
+
+// ---- Tasks, phases, plan (sample data) ----
+export const DEMO_TODAY = '2026-12-05'; // fixed so due words stay the same in every screenshot
+export const demoTasks: Task[] = [
+  { number: 12, title: 'Flight price API', assignee: 'jon', due: '2026-12-06', phase: 1, area: 'search', state: 'doing' },
+  { number: 14, title: 'Results page', assignee: 'amira', due: '2026-12-08', phase: 2, area: 'site', state: 'doing' },
+  { number: 16, title: 'Currency switcher', assignee: 'jon', due: '2026-12-07', phase: 2, area: 'site', state: 'review' },
+  { number: 9, title: 'Airport picker', assignee: 'priya', due: '2026-12-03', phase: 1, area: 'site', state: 'paused' },
+  { number: 21, title: 'Deploy to Cloudflare', assignee: 'amira', due: '2026-12-19', phase: 3, area: 'site', state: 'todo' },
+  { number: 22, title: 'Privacy page', assignee: 'priya', due: null, phase: 3, area: 'site', state: 'todo' },
+  { number: 19, title: 'Empty results message', assignee: null, due: '2026-12-10', phase: 2, area: 'site', state: 'todo' },
+  { number: 15, title: 'Price alerts by email', assignee: null, due: null, phase: 3, area: 'search', state: 'todo' },
+  { number: 20, title: 'Show baggage allowance', assignee: null, due: null, phase: 3, area: 'site', state: 'todo' },
+  { number: 8, title: 'Project setup', assignee: 'amira', due: '2026-12-01', phase: 1, area: 'site', state: 'done' },
+  { number: 10, title: 'Search form', assignee: 'jon', due: '2026-12-02', phase: 1, area: 'site', state: 'done' },
+  { number: 13, title: 'Airport data', assignee: 'priya', due: '2026-12-02', phase: 1, area: 'search', state: 'done' },
+];
+// What GitHub gives each task: the issue text, its checklist, branch, PR and history.
+const TASK_DETAIL: Record<number, Partial<Task>> = {
+  12: { createdBy: 'jon', branch: 'jon/12-flight-price-api', pr: 17, body: 'Fetch prices from the flight API and cache them for 10 minutes so we stay under the rate limit.',
+    checklist: [{ text: 'Call the API with airports and date', done: true }, { text: 'Cache results for 10 minutes', done: true }, { text: 'Retry once on 429', done: false }, { text: 'Friendly error message', done: false }],
+    history: [{ when: '2026-12-01', text: 'Jon created it' }, { when: '2026-12-02', text: 'Jon took #12' }, { when: '2026-12-04', text: 'Jon set #12 due 2026-12-06' }] },
+  14: { createdBy: 'jon', branch: 'amira/14-results-page', pr: 18, body: 'Show the cheapest flights first, with stops and total flight time on each row.',
+    checklist: [{ text: 'Sort cheapest first', done: true }, { text: 'Stops and flight time on each row', done: true }, { text: 'Empty state when nothing matches', done: false }],
+    history: [{ when: '2026-12-02', text: 'Jon created it' }, { when: '2026-12-03', text: 'Jon assigned #14 to Amira' }, { when: '2026-12-04', text: 'Amira set #14 due 2026-12-08' }] },
+  16: { createdBy: 'amira', branch: 'jon/16-currency-switcher', pr: 16, body: 'Let travellers pick their currency. Prices convert once on the server.',
+    checklist: [{ text: 'Currency menu in the header', done: true }, { text: 'Convert on the server', done: true }], history: [{ when: '2026-12-03', text: 'Amira created it' }, { when: '2026-12-03', text: 'Jon took #16' }] },
+  9: { createdBy: 'jon', branch: 'priya/9-airport-picker', pr: 11, body: 'Search airports by name or code, nearest first.',
+    checklist: [{ text: 'Airport list', done: true }, { text: 'Sort by distance', done: true }, { text: 'Keyboard support', done: false }],
+    history: [{ when: '2026-11-30', text: 'Jon created it' }, { when: '2026-12-01', text: 'Priya took #9' }, { when: '2026-12-02', text: 'Priya paused it' }] },
+  19: { createdBy: 'amira', body: 'When a search finds nothing, say so plainly and suggest nearby dates.', checklist: [{ text: 'Message and nearby dates', done: false }], history: [{ when: '2026-12-04', text: 'Amira created it' }] },
+  22: { createdBy: 'jon', body: 'A plain privacy page: what we store (nothing personal) and the price API we call.', offer: { to: 'amira', from: 'priya', when: '2026-12-05' },
+    history: [{ when: '2026-12-03', text: 'Jon created it' }, { when: '2026-12-03', text: 'Jon assigned #22 to Priya' }, { when: '2026-12-05', text: 'Priya asked Amira to take #22' }] },
+  21: { createdBy: 'jon', body: 'Deploy the site to Cloudflare Pages with the API key as a secret.', checklist: [{ text: 'Pages project', done: false }, { text: 'Secrets set', done: false }], history: [{ when: '2026-12-04', text: 'Jon created it' }, { when: '2026-12-05', text: 'Amira took #21' }] },
+};
+// Sample history is written as plain lines ("Jon assigned #14 to Amira") and stored as data: who, then the
+// words, with a named teammate as {to}, the same shape the rules write.
+const loginOf = (name: string) => demoTeam.find((p) => p.name === name)?.login;
+function asData(h: HistoryItem): HistoryItem {
+  const [first, ...rest] = h.text.split(' ');
+  const by = loginOf(first);
+  if (!by) return h;
+  let text = rest.join(' ');
+  let to: string | undefined;
+  for (const p of demoTeam) if (p.login !== by && new RegExp(`\\b${p.name}\\b`).test(text)) { text = text.replace(p.name, '{to}'); to = p.login; break; }
+  return { when: h.when, by, text, ...(to ? { to } : {}) };
+}
+for (const t of demoTasks) {
+  Object.assign(t, { body: '', checklist: [], history: [], ...TASK_DETAIL[t.number] });
+  t.history = (t.history || []).map(asData);
+}
+
+export const demoPhases: Phase[] = [
+  { number: 1, title: 'Search works', due: '2026-12-09', goal: 'Type two airports and a date, get real prices back.' },
+  { number: 2, title: 'Results people trust', due: '2026-12-16', goal: 'Clear rows, the right currency, honest empty states.' },
+  { number: 3, title: 'Launch beta', due: '2026-12-23', goal: 'Live on Cloudflare with alerts and a privacy page.' },
+];
+export const demoPlanDoc = `# Flight finder
+## Goal
+Find the cheapest flight between two airports on a date, and show it plainly.
+## In scope
+- Search by airports and date
+- Prices in the traveller's currency
+- Email alerts when a price drops
+## Not now
+- Hotels and packages
+- Accounts and saved searches
+## How we work
+- One issue per task, started with /crew:start
+- Shared types live in src/lib/types.ts: talk first before changing them`;
+
+export interface Activity { who: string; kind: 'commit' | 'pr' | 'note' | 'handoff' | 'task'; text: string; ago: number }
+export const demoActivity: Activity[] = [
+  { who: 'amira', kind: 'commit', text: 'Show stops and flight time on each row', ago: 4 },
+  { who: 'jon', kind: 'commit', text: 'Cache prices for 10 minutes', ago: 22 },
+  { who: 'jon', kind: 'note', text: 'left you a note on #14', ago: 38 },
+  { who: 'jon', kind: 'handoff', text: 'left a handoff on #12', ago: 52 },
+  { who: 'jon', kind: 'pr', text: 'asked you to review PR #16, Currency switcher', ago: 70 },
+  { who: 'amira', kind: 'task', text: 'picked up #21 Deploy to Cloudflare', ago: 180 },
+  { who: 'priya', kind: 'note', text: 'is away until Monday', ago: 300 },
+];
+
+export const PAIRS = [
+  { name: 'Prism', main: '#8fb8e8', accent: '#e8b36a' },
+  { name: 'Sage', main: '#9fd0b4', accent: '#e8a07a' },
+  { name: 'Rose', main: '#d9a6c4', accent: '#a8c8e8' },
+  { name: 'Dune', main: '#e0c08a', accent: '#8fb8e8' },
+  { name: 'Lagoon', main: '#7fd3d6', accent: '#e8b36a' },
+  { name: 'Moss', main: '#b8d08f', accent: '#d9a6c4' },
+  { name: 'Coral', main: '#ee9a86', accent: '#9fc6e8' },
+  { name: 'Frost', main: '#cfd6df', accent: '#e8b36a' },
+];
