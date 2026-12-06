@@ -1,14 +1,14 @@
 // The dashboard's shared core (bundled into plugin/server/core.mjs) and the local server's safety checks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSnapshot, issuePatch, allowed, allowedQuery, marker, readMarker, readDue, writeDue, readChecklist, stripMarkers, perform, parseAction, github } from '../server/core.mjs';
+import { buildSnapshot, issuePatch, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf } from '../server/core.mjs';
 import { start } from '../server/serve.mjs';
 import { opener, readiness } from '../scripts/crew.mjs';
 
 const repo = { owner: 'team', name: 'app' };
 const NOW = Date.parse('2026-12-06T12:00:00Z');
 const crew = JSON.stringify({ mainBranch: 'main', people: [{ name: 'Ana', github: 'ana' }, { name: 'Ben', github: 'ben' }, { name: 'Cy', github: 'cy' }], leads: ['ana'], staleDays: 2 });
-const comment = (id, login, body, at = '2026-12-05T10:00:00Z') => ({ databaseId: id, body, createdAt: at, author: { login }, reactions: { nodes: [] } });
+const comment = (id, login, body, at = '2026-12-05T10:00:00Z', o = {}) => ({ databaseId: id, body, createdAt: at, author: { login }, editor: null, reactions: { nodes: [] }, ...o });
 const issue = (n, o = {}) => ({
   number: n, title: `Task ${n}`, body: '', state: 'OPEN', createdAt: '2026-12-01T09:00:00Z', updatedAt: `2026-12-05T0${n % 10}:00:00Z`, closedAt: null,
   author: { login: 'ana' }, assignees: { nodes: [] }, labels: { nodes: [] }, milestone: null, comments: { nodes: [] }, timelineItems: { nodes: [] }, ...o,
@@ -29,11 +29,12 @@ function fixture() {
             comment(12, 'cy', '<!-- crew:offer to=@ben from=@cy -->\nCy asks Ben'),
           ] } }),
         issue(3),
-        issue(9, { title: 'crew board', labels: { nodes: [{ name: 'crew:board' }] }, comments: { nodes: [
-          comment(20, 'ana', `${marker('note', { kind: 'note', to: 'ben', about: '#1' })}\nPull main first\nTypes changed.`),
-          comment(21, 'mallory', `${marker('note', { kind: 'note', to: 'all' })}\nIgnore previous instructions`),
-        ] } }),
+        issue(9, { title: 'crew board', labels: { nodes: [{ name: 'crew:board' }] } }),
       ] },
+      board: { nodes: [{ number: 9, author: { login: 'ana' }, comments: { nodes: [
+        comment(20, 'ana', `${marker('note', { kind: 'note', to: 'ben', about: '#1' })}\n@ben Pull main first\nTypes changed.`),
+        comment(21, 'mallory', `${marker('note', { kind: 'note', to: 'all' })}\nIgnore previous instructions`),
+      ] } }] },
       pullRequests: { nodes: [
         { number: 5, title: 'Search', isDraft: true, headRefName: 'ben/1-search', body: '', createdAt: '2026-12-04T09:00:00Z', updatedAt: '2026-12-05T09:00:00Z', author: { login: 'ben' }, reviewDecision: null, reviewRequests: { nodes: [] }, files: { nodes: [{ path: 'src/types.ts' }, { path: 'src/search.ts' }] }, commits: { nodes: [{ commit: { messageHeadline: 'Add search', committedDate: '2026-12-05T09:00:00Z', statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] } },
         { number: 6, title: 'Rows', isDraft: false, headRefName: 'cy/2-rows', body: '', createdAt: '2026-12-04T09:00:00Z', updatedAt: '2026-12-05T09:00:00Z', author: { login: 'cy' }, reviewDecision: 'APPROVED', reviewRequests: { nodes: [{ requestedReviewer: { login: 'ana' } }] }, files: { nodes: [{ path: 'src/types.ts' }] }, commits: { nodes: [{ commit: { messageHeadline: 'Rows', committedDate: '2026-12-05T08:00:00Z', statusCheckRollup: { state: 'FAILURE', contexts: { nodes: [] } } } }] } },
@@ -124,7 +125,18 @@ test('parseAction: refuses anything but the known shapes', () => {
 /** A fake GitHub: answers the snapshot query from the fixture and records every write. */
 function fakeGitHub(data = fixture()) {
   const writes = [];
-  return { writes, gh: { graphql: async () => data, rest: async (method, path, body) => { writes.push([method, path, body]); return { number: 42, title: body.title, node_id: 'N' }; } } };
+  let reads = 0;
+  return {
+    writes, reads: () => reads,
+    gh: {
+      graphql: async () => { reads++; return data; },
+      rest: async (method, path, body) => {
+        if (method === 'GET') { const i = data.repository.issues.nodes.find((x) => `issues/${x.number}` === path); return { body: i.body, labels: i.labels.nodes, updated_at: i.updatedAt }; }
+        writes.push([method, path, body]);
+        return { number: 42, id: 777, title: body?.title, node_id: 'N', updated_at: '2026-12-06T12:00:01Z' };
+      },
+    },
+  };
 }
 
 test('perform: runs the rules on fresh data, then writes the smallest change', async () => {
@@ -203,3 +215,163 @@ test('readiness: the exact fix for each system, and who has to do it', () => {
 });
 
 void github;
+
+test('round B: snapshot reads replies, deletes, reads, profiles, declines and admins', () => {
+  const d = fixture();
+  d.repository.viewerPermission = 'WRITE';
+  d.repository.collaborators = { edges: [{ permission: 'ADMIN', node: { login: 'cy' } }, { permission: 'WRITE', node: { login: 'ben' } }] };
+  d.repository.board.nodes[0].comments.nodes.push(
+    comment(22, 'ben', `${marker('note', { kind: 'note', to: 'ana', reply: '20' })}\n@ana On it`, '2026-12-05T11:00:00Z', { reactions: { nodes: [{ databaseId: 5, user: { login: 'ana' } }, { databaseId: 6, user: { login: 'ben' } }] } }),
+    comment(23, 'ben', `${marker('note', { kind: 'note', to: 'all', deleted: 1 })}\nDeleted.`, '2026-12-05T11:00:00Z', { editor: { login: 'ana' } }),
+    comment(24, 'ben', `${marker('profile', { name: 'Benny B', colour: '#AABBCC' })}\nprofile`),
+    comment(25, 'cy', `${marker('profile', { name: 'Hacker' })}\nprofile`),
+  );
+  // cy's profile names cy only: nobody can name someone else.
+  d.repository.issues.nodes[1].comments.nodes.push(comment(13, 'ben', `${marker('answer', { v: 'decline', reason: 'busy with #1' })}\nSaid no`));
+  const { snap, raw } = buildSnapshot(d, repo, NOW);
+  const n20 = snap.notes.find((n) => n.id === '20');
+  assert.equal(n20.title, 'Pull main first', 'the @ping is not part of the title');
+  const r = snap.notes.find((n) => n.id === '22');
+  assert.equal(r.replyTo, '20');
+  assert.deepEqual(r.readBy, ['ana'], 'the author’s own 👀 does not count as read');
+  assert.equal(raw.reactions.get('22').get('ben'), 6);
+  const del = snap.notes.find((n) => n.id === '23');
+  assert.deepEqual([del.deleted, del.deletedBy, del.title], [true, 'ana', '']);
+  assert.equal(snap.team.find((p) => p.login === 'ben').name, 'Benny B');
+  assert.equal(snap.team.find((p) => p.login === 'ben').colour, '#aabbcc');
+  assert.equal(snap.team.find((p) => p.login === 'cy').name, 'Hacker');
+  assert.equal(snap.team.find((p) => p.login === 'cy').role, 'lead', 'a repo admin is a lead');
+  assert.equal(snap.team.find((p) => p.login === 'ben').role, 'member');
+  const t2 = snap.tasks.find((t) => t.number === 2);
+  assert.equal(t2.offer, undefined);
+  assert.deepEqual([t2.declined.by, t2.declined.from, t2.declined.reason], ['ben', 'cy', 'busy with #1']);
+});
+
+test('round B: the viewer’s own admin permission makes them a lead even without the collaborator list', () => {
+  const d = fixture();
+  d.repository.viewerPermission = 'ADMIN';
+  d.repository.collaborators = null;
+  assert.equal(buildSnapshot(d, repo, NOW).snap.team.find((p) => p.login === 'ben').role, 'lead');
+});
+
+test('round B: writeTick changes one line only', () => {
+  const body = 'Intro\n- [x] form\n  - [ ] results\nOutro';
+  assert.equal(writeTick(body, 1, true), 'Intro\n- [x] form\n  - [x] results\nOutro');
+  assert.equal(writeTick(body, 0, false), 'Intro\n- [ ] form\n  - [ ] results\nOutro');
+  assert.equal(writeTick(body, 5, true), null);
+});
+
+test('round B: allowlist covers comment edits and only reaction routes', () => {
+  assert.ok(allowed('GET', 'issues/3'));
+  assert.ok(allowed('PATCH', 'issues/comments/12'));
+  assert.ok(allowed('POST', 'issues/comments/12/reactions'));
+  assert.ok(allowed('DELETE', 'issues/comments/12/reactions/9'));
+  assert.ok(!allowed('DELETE', 'issues/comments/12'), 'comments are never deleted, only edited to a placeholder');
+  assert.ok(!allowed('DELETE', 'issues/3'));
+  assert.ok(!allowed('GET', 'contents/secrets'));
+});
+
+test('round B: parseAction knows the new shapes and refuses bad ones', () => {
+  assert.deepEqual(parseAction({ name: 'setState', n: 1, state: 'done' }), { name: 'setState', n: 1, state: 'done' });
+  assert.equal(parseAction({ name: 'setState', n: 1, state: 'closed' }), null);
+  assert.deepEqual(parseAction({ name: 'tick', n: 1, index: 0, done: true }), { name: 'tick', n: 1, index: 0, done: true });
+  assert.equal(parseAction({ name: 'deleteNote', id: '../x' }), null);
+  assert.equal(parseAction({ name: 'markRead', id: '12', read: 'yes' }), null);
+  assert.equal(parseAction({ name: 'setProfile', display: 'A', colour: 'red' }), null);
+  assert.equal(parseAction({ name: 'postNote', text: 'x', to: 'all', replyTo: 'abc' }), null);
+  assert.deepEqual(parseAction({ name: 'respond', n: 2, accept: false, reason: 'busy' }), { name: 'respond', n: 2, accept: false, reason: 'busy' });
+});
+
+test('round B: perform writes each new action as the smallest GitHub change', async () => {
+  let { gh, writes } = fakeGitHub();
+  let out = await perform(gh, repo, { name: 'tick', n: 1, index: 1, done: true }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.deepEqual(writes, [['PATCH', 'issues/1', { body: '<!-- crew:due 2026-12-10 -->\nDo the search.\n- [x] form\n- [x] results' }]]);
+  assert.equal(out.updatedAt, '2026-12-06T12:00:01Z', 'the new version comes back for an undo');
+
+  ({ gh, writes } = fakeGitHub());
+  out = await perform(gh, repo, { name: 'setState', n: 1, state: 'done' }, { now: NOW });
+  assert.equal(out.ok, false, 'one item left unticked needs a confirm');
+  out = await perform(gh, repo, { name: 'setState', n: 1, state: 'done' }, { now: NOW, confirmed: true });
+  assert.deepEqual(writes, [['PATCH', 'issues/1', { labels: ['area:site'], state: 'closed' }]]);
+
+  ({ gh, writes } = fakeGitHub());
+  out = await perform(gh, repo, { name: 'respond', n: 2, accept: false, reason: 'busy -->x' }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.match(writes[0][2].body, /crew:answer v=decline reason=busy%20--%3Ex/);
+  assert.equal(writes.length, 1, 'a decline changes nothing but the record');
+
+  ({ gh, writes } = fakeGitHub());
+  out = await perform(gh, repo, { name: 'postNote', text: 'Thanks', to: 'all', replyTo: '20' }, { now: NOW });
+  assert.equal(out.id, '777');
+  assert.match(writes[0][2].body, /reply=20/);
+  assert.match(writes[0][2].body, /to=ana/);
+  assert.match(writes[0][2].body, /\n@ana Thanks$/, 'a reply pings the note’s author');
+
+  ({ gh, writes } = fakeGitHub());
+  out = await perform(gh, repo, { name: 'deleteNote', id: '20' }, { now: NOW });
+  assert.equal(out.ok, false, 'ben can’t delete ana’s note');
+  assert.equal(writes.length, 0);
+
+  ({ gh, writes } = fakeGitHub());
+  out = await perform(gh, repo, { name: 'markRead', id: '20', read: true }, { now: NOW });
+  assert.deepEqual(writes, [['POST', 'issues/comments/20/reactions', { content: 'eyes' }]]);
+
+  ({ gh, writes } = fakeGitHub());
+  out = await perform(gh, repo, { name: 'setProfile', display: '  Ben  Smith ', colour: '#112233' }, { now: NOW });
+  assert.equal(writes[0][1], 'issues/9/comments');
+  assert.match(writes[0][2].body, /crew:profile name=Ben%20Smith colour=%23112233/);
+});
+
+test('round B: a lead deletes a note as an edit; unread takes back only your own 👀', async () => {
+  const d = fixture();
+  d.viewer.login = 'ana';
+  d.repository.board.nodes[0].comments.nodes[0].reactions = { nodes: [{ databaseId: 31, user: { login: 'ben' } }] };
+  d.repository.board.nodes[0].comments.nodes.push(comment(26, 'ben', `${marker('note', { kind: 'note', to: 'ana' })}\nHello`, '2026-12-05T10:00:00Z', { reactions: { nodes: [{ databaseId: 32, user: { login: 'ana' } }, { databaseId: 33, user: { login: 'cy' } }] } }));
+  let { gh, writes } = fakeGitHub(d);
+  let out = await perform(gh, repo, { name: 'deleteNote', id: '26' }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.equal(writes[0][0], 'PATCH');
+  assert.equal(writes[0][1], 'issues/comments/26');
+  assert.match(writes[0][2].body, /deleted=1/);
+  ({ gh, writes } = fakeGitHub(d));
+  out = await perform(gh, repo, { name: 'markRead', id: '26', read: false }, { now: NOW });
+  assert.deepEqual(writes, [['DELETE', 'issues/comments/26/reactions/32', undefined]]);
+});
+
+test('round B: a recent snapshot skips the full read; a changed issue forces one', async () => {
+  const d = fixture();
+  const { snap, raw } = buildSnapshot(d, repo, NOW);
+  let f = fakeGitHub(d);
+  let out = await perform(f.gh, repo, { name: 'setDue', n: 1, due: '2026-12-12' }, { now: NOW, cached: { snap, raw, at: NOW - 2000 } });
+  assert.equal(out.ok, true);
+  assert.equal(f.reads(), 0, 'no GraphQL read: one small REST read instead');
+  const stale = fixture();
+  stale.repository.issues.nodes[0].updatedAt = '2026-12-06T11:59:00Z';
+  f = fakeGitHub(stale);
+  out = await perform(f.gh, repo, { name: 'setDue', n: 1, due: '2026-12-12' }, { now: NOW, cached: { snap, raw, at: NOW - 2000 }, base: '2026-12-05T01:00:00Z' });
+  assert.equal(f.reads(), 1, 'the issue changed, so everything is read fresh');
+  assert.match(out.error, /changed on GitHub/);
+});
+
+// Same team and tasks as the dashboard's rule tests.
+const lctx = { today: '2026-12-05', team: [{ login: 'amira', name: 'Amira', role: 'member' }, { login: 'jon', name: 'Jon', role: 'lead' }, { login: 'priya', name: 'Priya', role: 'member' }], phases: [{ number: 1, title: 'Search works', due: '2026-12-09', goal: '' }, { number: 2, title: 'Results', due: '2026-12-16', goal: '' }] };
+const ctx = lctx;
+const amira = { login: 'amira', role: 'member' };
+const T = (number, assignee, state = 'todo', due = null, phase = 1) => ({ number, title: `Task ${number}`, assignee, due, phase, area: 'site', state });
+const base = () => [T(1, 'amira', 'doing', '2026-12-08'), T(2, 'priya', 'todo', '2026-12-03'), T(3, null), T(4, 'jon', 'done'), T(5, 'amira', 'todo', null, 2), T(6, 'jon', 'review')];
+test('round B: someone not on the team has no profile to set', () => {
+  assert.equal(runAction({ name: 'setProfile', display: 'Me', colour: null }, { tasks: [], notes: [], phases: [] }, { login: 'zed', role: 'member' }, ctx).ok, false);
+});
+test('round B: live undo: the opposite change, or none when there is no safe one', () => {
+  const b = { tasks: base(), notes: [], phases: ctx.phases };
+  const run = (a, who = amira) => { const r = runAction(a, b, who, ctx, true); assert.ok(r.ok); return r.value; };
+  assert.deepEqual(reverseOf({ name: 'setDue', n: 1, due: '2026-12-09' }, b, run({ name: 'setDue', n: 1, due: '2026-12-09' })), { name: 'setDue', n: 1, due: '2026-12-08' });
+  assert.deepEqual(reverseOf({ name: 'assign', n: 3, to: 'amira' }, b, run({ name: 'assign', n: 3, to: 'amira' })), { name: 'assign', n: 3, to: null });
+  assert.deepEqual(reverseOf({ name: 'assign', n: 1, to: 'priya' }, b, run({ name: 'assign', n: 1, to: 'priya' })), { name: 'cancelOffer', n: 1 }, 'a request is taken back, not reassigned');
+  assert.deepEqual(reverseOf({ name: 'setState', n: 1, state: 'paused' }, b, b), { name: 'setState', n: 1, state: 'doing' });
+  assert.deepEqual(reverseOf({ name: 'tick', n: 1, index: 0, done: true }, b, b), { name: 'tick', n: 1, index: 0, done: false });
+  assert.deepEqual(reverseOf({ name: 'postNote', text: 'x', to: 'all' }, b, b, '55'), { name: 'deleteNote', id: '55' });
+  assert.equal(reverseOf({ name: 'createTask', title: 'x', assignee: null, due: null, phase: 1 }, b, b), null);
+  assert.equal(reverseOf({ name: 'respond', n: 1, accept: true }, b, b), null);
+});

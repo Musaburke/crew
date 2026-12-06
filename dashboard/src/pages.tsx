@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { addDays, can, daysBetween, GOAL_MAX, historyText, phaseless, phaseStatus, planPhases, prGroup, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import { addDays, can, daysBetween, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
 import { type Activity, type Clash, type Note, type Person, type PR, type Task } from './demo';
 import { Markdown } from './Markdown';
@@ -37,6 +37,10 @@ export function needsYou(tasks: Task[], notes: Note[], d: Data) {
   const items: { key: string; text: string; tone: 'accent' | 'main' | 'late'; to: string }[] = [];
   for (const t of tasks.filter((t) => t.assignee === ME && open(t) && t.due && daysUntil(t.due) < 0)) items.push({ key: `o${t.number}`, text: `#${t.number} ${t.title} is overdue.`, tone: 'late', to: 'mine' });
   for (const t of tasks.filter((t) => t.offer?.to === ME)) items.push({ key: `a${t.number}`, text: `${firstName(t.offer!.from)} asked you to take #${t.number} ${t.title}.`, tone: 'main', to: 'mine' });
+  // A no to your request stays here for 3 days, with their reason.
+  for (const t of tasks.filter((t) => t.declined?.from === ME && !t.offer && daysBetween(t.declined.when.slice(0, 10), store.snap.today) <= 3)) {
+    items.push({ key: `d${t.number}`, text: `${firstName(t.declined!.by)} said no to taking #${t.number}${t.declined!.reason ? `: ${t.declined!.reason}` : '.'}`, tone: 'accent', to: 'mine' });
+  }
   for (const pr of d.prs) if (pr.reviewer === ME) items.push({ key: `r${pr.number}`, text: `${firstName(pr.by)} asked you to review PR #${pr.number}, ${pr.title}.`, tone: 'main', to: 'prs' });
   for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, text: `${firstName(n.who)} left you a note: ${n.title}.`, tone: 'main', to: 'notes' });
   for (const c of d.clashes) if (c.a === ME || c.b === ME) items.push({ key: `c${c.file}`, text: `You and ${firstName(c.a === ME ? c.b : c.a)} both change ${c.file.split('/').pop()}. Talk first?`, tone: 'accent', to: 'members' });
@@ -69,8 +73,40 @@ function Locked({ reason, children }: { reason: string; children: ReactNode }) {
   );
 }
 
+const stateOptions: Option<Task['state']>[] = STATES.map((s) => ({ value: s, label: stateWords[s], hint: s === 'done' ? 'Closes the issue' : undefined }));
+function StatusField({ t, c }: { t: Task; c: Ctx }) {
+  return <Select label={`Status of #${t.number}`} value={t.state} options={t.state === 'done' ? stateOptions.map((o) => (o.value === 'done' ? o : { ...o, hint: 'Reopens it' })) : stateOptions} className="status-field"
+    onChange={(v) => c.act({ name: 'setState', n: t.number, state: v }, t.number)} />;
+}
+
+/** Asked to take a task: accept, or say no with an optional reason the sender sees. */
+function OfferAsk({ t, c }: { t: Task; c: Ctx }) {
+  const [saying, setSaying] = useState(false);
+  const [why, setWhy] = useState('');
+  const from = firstName(t.offer!.from);
+  if (saying) {
+    return (
+      <form className="decline-box" onSubmit={(e) => { e.preventDefault(); c.act({ name: 'respond', n: t.number, accept: false, ...(why.trim() ? { reason: why.trim() } : {}) }, t.number); }}>
+        <label className="labelled grow"><span>Why? (optional, {from} sees this)</span>
+          <input className="text-field" value={why} maxLength={REASON_MAX} onChange={(e) => setWhy(e.target.value)} placeholder="For example: busy with #12 until Friday" autoFocus />
+        </label>
+        <button type="submit" className="btn small">Say no</button>
+        <button type="button" className="btn-quiet small" onClick={() => setSaying(false)}>Back</button>
+      </form>
+    );
+  }
+  return (
+    <span className="offer-ask">
+      <span>{from} asks you to take this</span>
+      <button type="button" className="btn small" onClick={() => c.act({ name: 'respond', n: t.number, accept: true }, t.number)}>Accept</button>
+      <button type="button" className="btn-quiet small" onClick={() => setSaying(true)}>Decline</button>
+    </span>
+  );
+}
+
 export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
-  if (t.state === 'done') return <span className="due">Done</span>;
+  if (t.state === 'done') return c.actor.role === 'lead' ? <div className="editors"><StatusField t={t} c={c} /></div> : <span className="due">Done</span>;
+  const stateOk = can(c.actor, 'setState', t, c.lctx).ok;
   const assignOk = t.assignee === c.actor.login || c.actor.role === 'lead';
   const takeOk = t.assignee === null && can(c.actor, 'take', t, c.lctx).ok;
   const dueOk = can(c.actor, 'setDue', t, c.lctx).ok;
@@ -83,13 +119,7 @@ export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
   // Asked to take it: the request is the whole row. Its owner, date and "Ask" can wait until you answer.
   if (offer && offer.to === c.actor.login) {
     return (
-      <div className="editors">
-        <span className="offer-ask">
-          <span>{firstName(offer.from)} asks you to take this</span>
-          <button type="button" className="btn small" onClick={() => c.act({ name: 'respond', n: t.number, accept: true }, t.number)}>Accept</button>
-          <button type="button" className="btn-quiet small" onClick={() => c.act({ name: 'respond', n: t.number, accept: false }, t.number)}>Decline</button>
-        </span>
-      </div>
+      <div className="editors"><OfferAsk t={t} c={c} /></div>
     );
   }
   const canCancel = offer && (offer.from === c.actor.login || c.actor.role === 'lead');
@@ -113,6 +143,7 @@ export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
           {t.assignee ? `${who(t.assignee)}’s task` : 'A lead assigns this'}
         </Locked>
       )}
+      {stateOk && <StatusField t={t} c={c} />}
       {dueOk ? (
         <DatePicker label={`Due date for #${t.number}`} value={t.due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'Set date')}
           mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined}
@@ -139,8 +170,9 @@ function Block({ icon, title, count, children }: { icon: string; title: string; 
 export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
   const list = t.checklist || [];
   const doneCount = list.filter((i) => i.done).length;
+  const tickOk = can(c.actor, 'tick', t, c.lctx).ok;
   const pr = c.data.prs.find((p) => p.number === t.pr);
-  const about = c.notes.filter((n) => n.about === `#${t.number}` || (t.branch && n.about === `branch:${t.branch}`));
+  const about = c.notes.filter((n) => !n.deleted && !n.replyTo && (n.about === `#${t.number}` || (t.branch && n.about === `branch:${t.branch}`)));
   const ph = phaseOf(c.data, t.phase);
   const nm = (l: string) => (inTeamList(c.data, l) ? firstName(l) : `${l} (former member)`);
   return (
@@ -152,7 +184,11 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
         {list.length > 0 && (
           <Block icon="check" title="Checklist" count={`${doneCount}/${list.length}`}>
             <ul className="checklist">
-              {list.map((i) => <li key={i.text} className={i.done ? 'done' : ''}><span className="box" aria-hidden="true">{i.done && <Icon name="check" size={12} />}</span>{i.text}<span className="sr-only">{i.done ? ' (done)' : ' (not done)'}</span></li>)}
+              {list.map((i, idx) => tickOk ? (
+                <li key={idx} className={i.done ? 'done' : ''}>
+                  <label className="tick"><input type="checkbox" checked={i.done} onChange={(e) => c.act({ name: 'tick', n: t.number, index: idx, done: e.target.checked }, t.number)} /><span className="box" aria-hidden="true"><Icon name="check" size={12} /></span>{i.text}</label>
+                </li>
+              ) : <li key={idx} className={i.done ? 'done' : ''}><span className="box" aria-hidden="true">{i.done && <Icon name="check" size={12} />}</span>{i.text}<span className="sr-only">{i.done ? ' (done)' : ' (not done)'}</span></li>)}
             </ul>
           </Block>
         )}
@@ -160,6 +196,7 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
           <dl className="facts">
             <dt>Who</dt><dd>{t.assignee ? (inTeamList(c.data, t.assignee) ? nameOf(t.assignee) : `${t.assignee} (former member)`) : 'Nobody yet'}{t.offer ? ` · asked ${t.offer.to === ME ? 'you' : firstName(t.offer.to)} to take it` : ''}</dd>
             <dt>Status</dt><dd>{stateWords[t.state]}</dd>
+            {t.declined && !t.offer && <><dt>Request</dt><dd>{t.declined.by === ME ? 'You' : firstName(t.declined.by)} said no to taking it{t.declined.reason ? `: ${t.declined.reason}` : ''}</dd></>}
             <dt>Due</dt><dd className={dueTone(t.due, t.state === 'done')}>{t.state === 'done' ? 'Done' : dueWord(t.due)}</dd>
             <dt>Phase</dt><dd>{ph ? `${ph.title} · ${dueWord(ph.due).replace('Due', 'deadline')}` : 'No phase (its milestone is gone)'}</dd>
             <dt>Area</dt><dd>{t.area}</dd>
@@ -689,11 +726,86 @@ export function Plan(c: Ctx) {
 
 // ---------------- Notes ----------------
 const NOTE_TABS = [
-  { id: 'you', href: '#notes', icon: 'mine', name: 'For you', line: 'Notes left for you, or about your tasks.' },
-  { id: 'handoffs', href: '#notes/handoffs', icon: 'handoff', name: 'Handoffs', line: 'What each Claude left when a chat ended.' },
-  { id: 'all', href: '#notes/all', icon: 'notes', name: 'Everything', line: 'Every note from the whole team.' },
-  { id: 'decisions', href: '#notes/decisions', icon: 'check', name: 'Decisions', line: 'Choices the team agreed on.' },
+  { id: 'you', href: '#notes', icon: 'mine', name: 'For you', line: 'Left for you or your tasks.' },
+  { id: 'handoffs', href: '#notes/handoffs', icon: 'handoff', name: 'Handoffs', line: 'Left by Claude as a chat ends.' },
+  { id: 'all', href: '#notes/all', icon: 'notes', name: 'Everything', line: 'Every note from the team.' },
+  { id: 'decisions', href: '#notes/decisions', icon: 'check', name: 'Decisions', line: 'What the team agreed.' },
+  { id: 'sent', href: '#notes/sent', icon: 'sent', name: 'Sent', line: 'Yours, and who read them.' },
 ] as const;
+
+const whoWrote = (n: Note) => (n.claude ? `${firstName(n.who)}’s Claude` : nameOf(n.who));
+/** "Read by Priya" / "Not read yet": for the person it went to, or anyone when it went to everyone. */
+function readWords(n: Note) {
+  const by = n.to === 'all' ? n.readBy || [] : (n.readBy || []).filter((l) => l === n.to);
+  return by.length ? `Read by ${by.map((l) => (l === ME ? 'you' : firstName(l))).join(', ')}` : 'Not read yet';
+}
+
+/** One note, its replies underneath (one level), and what you can do with it. */
+function NoteCard({ n, c, replies, sent }: { n: Note; c: Ctx; replies: Note[]; sent?: boolean }) {
+  const [replying, setReplying] = useState(false);
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const canDelete = (x: Note) => !x.deleted && (x.who === ME || c.actor.role === 'lead');
+  const read = Boolean(n.readBy?.includes(ME));
+  const send = (e: FormEvent) => {
+    e.preventDefault();
+    const err = c.act({ name: 'postNote', text, to: 'all', replyTo: n.id });
+    if (err) setError(err);
+    else { setText(''); setReplying(false); }
+  };
+  return (
+    <li className={`note-card ${n.kind}${n.deleted ? ' gone' : ''}`} style={{ ['--c' as string]: colourOf(n.who, c.main) }}>
+      {n.deleted ? <p className="note-gone">Deleted note{n.deletedBy && n.deletedBy !== n.who ? ` (deleted by ${nameOf(n.deletedBy)})` : ''}</p> : <>
+        <div className="note-top">
+          <Avatar login={n.who} main={c.main} size={30} />
+          <div className="note-who">
+            <b>{whoWrote(n)} <small>@{n.who}</small></b>
+            <span>{n.kind === 'handoff' ? 'Handoff' : n.kind === 'decision' ? 'Decision' : 'Note'}{n.to !== 'all' ? ` to ${n.to === ME ? 'you' : firstName(n.to)}` : ' to everyone'}{n.about ? ` · about ${n.about.replace(/^branch:/, '')}` : ''} · {n.ago ? agoWord(n.ago) : 'just now'}</span>
+          </div>
+          {n.kind === 'handoff' && <span className="kind-icon"><Icon name="handoff" size={16} /></span>}
+        </div>
+        <h3>{n.title}</h3>
+        {n.text && <p>{n.text}</p>}
+        {n.handoff && (
+          <dl className="handoff-body">
+            <dt>Done</dt><dd>{n.handoff.done}</dd>
+            <dt>Next</dt><dd>{n.handoff.next}</dd>
+            <dt>Watch out</dt><dd>{n.handoff.watch}</dd>
+          </dl>
+        )}
+      </>}
+      {replies.length > 0 && (
+        <ol className="replies">
+          {replies.map((r) => (
+            <li key={r.id}>
+              <Avatar login={r.who} main={c.main} size={24} />
+              <div>
+                <span className="reply-who"><b>{whoWrote(r)}</b> · {r.ago ? agoWord(r.ago) : 'just now'}</span>
+                {r.deleted ? <p className="note-gone">Deleted reply</p> : <p>{[r.title, r.text].filter(Boolean).join('\n')}</p>}
+              </div>
+              {canDelete(r) && <button type="button" className="link-btn quiet" onClick={() => c.act({ name: 'deleteNote', id: r.id })} aria-label={`Delete ${whoWrote(r)}’s reply`}>Delete</button>}
+            </li>
+          ))}
+        </ol>
+      )}
+      {replying && (
+        <form className="reply-box" onSubmit={send}>
+          <textarea className="text-field" rows={2} value={text} onChange={(e) => { setText(e.target.value); setError(''); }} placeholder={`Reply to ${n.who === ME ? 'your note' : firstName(n.who)}`} aria-label="Reply" autoFocus aria-invalid={!!error} />
+          {error && <p className="form-error" role="alert">{error}</p>}
+          <div className="form-actions"><button className="btn small" type="submit" disabled={!text.trim()}>Reply</button><button className="btn-quiet small" type="button" onClick={() => { setReplying(false); setError(''); }}>Cancel</button></div>
+        </form>
+      )}
+      {!n.deleted && (
+        <div className="note-actions">
+          {sent && <span className={`read-state${readWords(n) === 'Not read yet' ? '' : ' seen'}`}>{readWords(n)}</span>}
+          {!replying && <button type="button" className="link-btn" onClick={() => setReplying(true)}>Reply</button>}
+          {n.who !== ME && <button type="button" className="link-btn" aria-pressed={read} onClick={() => c.act({ name: 'markRead', id: n.id, read: !read })}>{read ? <><Icon name="check" size={13} />Read</> : 'Mark as read'}</button>}
+          {canDelete(n) && <button type="button" className="link-btn quiet" onClick={() => c.act({ name: 'deleteNote', id: n.id })}>Delete</button>}
+        </div>
+      )}
+    </li>
+  );
+}
 
 export function Notes(c: Ctx) {
   const { main, tasks, notes } = c;
@@ -709,7 +821,12 @@ export function Notes(c: Ctx) {
     box.current?.focus();
     box.current?.scrollIntoView({ block: 'center' });
   }, [c.compose]);
-  const lists = { you: notesForMe(notes, tasks), handoffs: notes.filter((n) => n.kind === 'handoff'), all: notes, decisions: notes.filter((n) => n.kind === 'decision') };
+  // Threads: replies hang under their note. A deleted note with no replies leaves no trace in the lists.
+  const repliesOf = (id: string) => notes.filter((r) => r.replyTo === id).sort((a, b) => b.ago - a.ago);
+  const top = notes.filter((n) => !n.replyTo && !isFolded(n, tasks, store.snap.today) && (!n.deleted || repliesOf(n.id).length));
+  // A reply for you brings its whole thread into For you.
+  const forMe = new Set(notesForMe(notes, tasks).map((n) => n.replyTo || n.id));
+  const lists = { you: top.filter((n) => forMe.has(n.id)), handoffs: top.filter((n) => n.kind === 'handoff'), all: top, decisions: top.filter((n) => n.kind === 'decision'), sent: top.filter((n) => n.who === ME && !n.deleted) };
   const post = (e: FormEvent) => {
     e.preventDefault();
     const err = c.act({ name: 'postNote', text, to, ...(about ? { about } : {}) });
@@ -718,7 +835,7 @@ export function Notes(c: Ctx) {
   };
   const list = lists[tab];
   const meta = NOTE_TABS.find((t) => t.id === tab)!;
-  const empty = { you: 'No notes for you right now.', handoffs: 'No handoffs yet.', all: 'No notes yet.', decisions: 'No decisions written down yet.' }[tab];
+  const empty = { you: 'No notes for you right now. Notes you mark as read stay in Everything.', handoffs: 'No handoffs yet.', all: 'No notes yet.', decisions: 'No decisions written down yet.', sent: 'You haven’t written a note yet.' }[tab];
   const toOptions: Option<string>[] = [{ value: 'all', label: 'Everyone', hint: 'The whole team' }, ...personOptions(c.data.team, false, main).filter((o) => o.value !== ME)];
   const aboutOptions: Option<string>[] = [
     { value: '', label: 'Nothing specific' },
@@ -730,6 +847,7 @@ export function Notes(c: Ctx) {
       <PageHead icon="notes" title="Notes" desc="Notes to each other, decisions, and the handoffs Claude leaves when a chat ends." />
       <form className="panel note-box" onSubmit={post} aria-labelledby="write-title" noValidate>
         <PanelHead id="write-title" title="Write a note" />
+        <p className="panel-note">Your team can see every note. One sent to a person also notifies them on GitHub.</p>
         <textarea ref={box} className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={3} placeholder="Leave a note for the team, a person, or a task. The first line is the title." aria-label="Note" aria-invalid={!!error} />
         <div className="note-controls">
           <div className="labelled"><span>To</span><Select label="To" value={to} options={toOptions} onChange={setTo} /></div>
@@ -753,27 +871,7 @@ export function Notes(c: Ctx) {
       <p className="list-title"><b>{meta.name}</b> · {meta.line}</p>
       {list.length ? (
         <ul className="note-list">
-          {list.map((n) => (
-            <li key={n.id} className={`note-card ${n.kind}`} style={{ ['--c' as string]: colourOf(n.who, main) }}>
-              <div className="note-top">
-                <Avatar login={n.who} main={main} size={30} />
-                <div className="note-who">
-                  <b>{n.claude ? `${firstName(n.who)}’s Claude` : nameOf(n.who)}</b>
-                  <span>{n.kind === 'handoff' ? 'Handoff' : n.kind === 'decision' ? 'Decision' : 'Note'}{n.to !== 'all' ? ` to ${n.to === ME ? 'you' : firstName(n.to)}` : ' to everyone'}{n.about ? ` · about ${n.about.replace(/^branch:/, '')}` : ''} · {n.ago ? agoWord(n.ago) : 'just now'}</span>
-                </div>
-                {n.kind === 'handoff' && <span className="kind-icon"><Icon name="handoff" size={16} /></span>}
-              </div>
-              <h3>{n.title}</h3>
-              {n.text && <p>{n.text}</p>}
-              {n.handoff && (
-                <dl className="handoff-body">
-                  <dt>Done</dt><dd>{n.handoff.done}</dd>
-                  <dt>Next</dt><dd>{n.handoff.next}</dd>
-                  <dt>Watch out</dt><dd>{n.handoff.watch}</dd>
-                </dl>
-              )}
-            </li>
-          ))}
+          {list.map((n) => <NoteCard key={n.id} n={n} c={c} replies={repliesOf(n.id)} sent={tab === 'sent'} />)}
         </ul>
       ) : <p className="empty">{empty}</p>}
     </>
@@ -799,8 +897,10 @@ export function History(c: Ctx) {
   c.tasks.forEach((t) => (t.history || []).forEach((h, i) => entries.push({ key: `t${t.number}-${i}`, when: h.when, by: h.by || null, text: historyText(h, nm), kind: 'task', task: t.number })));
   c.notes.forEach((n) => entries.push({
     key: `n${n.id}`, when: new Date(Date.parse(`${store.snap.today}T18:00:00Z`) - n.ago * 60000).toISOString(), by: n.who, kind: 'note',
-    text: `${n.kind === 'handoff' ? 'left a handoff' : n.kind === 'decision' ? 'wrote down a decision' : 'left a note'}${n.to !== 'all' ? ` for ${n.to === ME ? 'you' : firstName(n.to)}` : ''}: ${n.title}`,
+    text: n.deleted ? 'wrote a note, since deleted' : `${n.kind === 'handoff' ? 'left a handoff' : n.kind === 'decision' ? 'wrote down a decision' : n.replyTo ? 'replied to a note' : 'left a note'}${n.to !== 'all' ? ` for ${n.to === ME ? 'you' : firstName(n.to)}` : ''}: ${n.title}`,
   }));
+  // Deleting is a change too: History keeps who did it.
+  c.notes.filter((n) => n.deleted && n.deletedBy).forEach((n) => entries.push({ key: `d${n.id}`, when: new Date(Date.parse(`${store.snap.today}T18:00:00Z`) - n.ago * 60000 + 1000).toISOString(), by: n.deletedBy!, kind: 'note', text: n.deletedBy === n.who ? 'deleted a note' : `deleted ${firstName(n.who)}’s note` }));
   // Full times sort first; a line with only a date sorts as the end of that day's dated lines, in the order made.
   const sortKey = (e: Entry) => (e.when.length > 10 ? e.when : `${e.when}T00:00:00.000Z`);
   const shown = entries

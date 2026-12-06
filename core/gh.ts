@@ -1,18 +1,23 @@
 // The only way crew talks to GitHub. Writes are limited to a short list of routes on one repo: issues, comments,
-// milestones and pinning the crew board. Never code, branches, merges, settings or deletes.
+// milestones, pinning the crew board, and your own 👀 reaction on a note. Never code, branches, merges or settings.
+// The only delete is taking back your own 👀 (write.ts only ever sends the id of the signed-in person's reaction).
 
 export interface Repo { owner: string; name: string }
 export interface GitHub {
   graphql<T = any>(query: string, variables?: Record<string, unknown>): Promise<T>;
-  rest<T = any>(method: 'POST' | 'PATCH', path: string, body: unknown): Promise<T>;
+  rest<T = any>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T>;
 }
 
 const ROUTES: [string, RegExp][] = [
+  ['GET', /^issues\/\d+$/],
   ['POST', /^issues$/],
   ['PATCH', /^issues\/\d+$/],
   ['POST', /^issues\/\d+\/comments$/],
   ['POST', /^milestones$/],
   ['PATCH', /^milestones\/\d+$/],
+  ['PATCH', /^issues\/comments\/\d+$/],
+  ['POST', /^issues\/comments\/\d+\/reactions$/],
+  ['DELETE', /^issues\/comments\/\d+\/reactions\/\d+$/],
 ];
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
 export const allowed = (method: string, path: string) => ROUTES.some(([m, re]) => m === method && re.test(path));
@@ -36,7 +41,7 @@ export function github(token: string, repo: Repo, f: typeof fetch = fetch, api =
   const headers = { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'crew-dashboard', 'content-type': 'application/json' };
   const call = async (method: string, url: string, body: unknown) => {
     let res: Response;
-    try { res = await f(url, { method, headers, body: JSON.stringify(body) }); } catch { throw new GitHubError(friendly(0, '')); }
+    try { res = await f(url, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); } catch { throw new GitHubError(friendly(0, '')); }
     const text = await res.text();
     if (!res.ok) throw new GitHubError(friendly(res.status, text), res.status);
     return text ? JSON.parse(text) : null;

@@ -62,7 +62,7 @@ const section = (page, name) => page.locator('section.panel', { has: page.locato
   check('handoff: no confirm, just a request', (await page.locator('.confirm').count()) === 0);
   check('handoff: toast says asked Priya', (await toast(page)).includes('asked Priya to take #14'), await toast(page));
   check('handoff: still under Amira', (await section(page, 'Amira (you)').locator('#task-14').count()) === 1);
-  check('handoff: shows the request in place of the Who menu', (await page.locator('#task-14 .offer-wait').textContent()).includes('Asked Priya') && (await page.locator('#task-14 .editors .field-btn:not(.date)').count()) === 0);
+  check('handoff: shows the request in place of the Who menu', (await page.locator('#task-14 .offer-wait').textContent()).includes('Asked Priya') && (await page.locator('#task-14 .editors [aria-label^="Who has"]').count()) === 0);
   check('handoff: owner can cancel the request', await page.locator('#task-14 .offer-wait button:has-text("Cancel request")').isVisible());
   // Open #14 so we can check it stays open when it moves to Priya's group.
   await page.click('#task-14 .task-toggle');
@@ -88,7 +88,10 @@ const section = (page, name) => page.locator('section.panel', { has: page.locato
   check('request: Amira asked to take #22', (await page.locator('#task-22 .offer-ask').count()) === 1);
   check('request: the row shows only the request, not owner, date or Ask', (await page.locator('#task-22 .editors .locked, #task-22 .editors .due-chip, #task-22 .editors button:has-text("Ask")').count()) === 0);
   await page.click('#task-22 .offer-ask button:has-text("Decline")');
-  check('decline: toast', (await toast(page)).includes('said no'), await toast(page));
+  check('decline: asks why first, optional', (await page.locator('#task-22 .decline-box input').count()) === 1);
+  await page.fill('#task-22 .decline-box input', 'busy with #14');
+  await page.click('#task-22 .decline-box button:has-text("Say no")');
+  check('decline: toast', (await toast(page)).includes('said no') && (await toast(page)).includes('busy with #14'), await toast(page));
   await page.click('a[href="#tasks"]');
   await page.waitForTimeout(300);
   check('decline: #22 stays Priya’s', (await section(page, 'Priya').locator('#task-22').count()) === 1);
@@ -316,6 +319,73 @@ for (const w of [1440, 390, 700]) {
   await page.click('#task-19 .cmd-chip');
   await page.waitForTimeout(150);
   check('copy: a blocked clipboard says how to copy by hand', (await page.locator('#task-19 .cmd-chip').textContent()).includes('C to copy'));
+  await ctx.close();
+}
+
+// --- round B: status, checklist ticks, replies, read marks, delete, Sent ---
+{
+  const { page, ctx, errors } = await fresh('#mine?open=14');
+  await page.locator('#task-14 .task-detail').waitFor();
+  // Tick the last checklist item on her own task.
+  const box = page.locator('#task-14 .checklist .tick').nth(2);
+  await box.click();
+  check('tick: the item is ticked', await page.locator('#task-14 .checklist input').nth(2).isChecked());
+  check('tick: row count says 3/3', (await page.locator('#task-14 .row-main').textContent()).includes('3/3'));
+  // Status: owner sets Paused from the row.
+  await page.click('#task-14 [aria-label^="Status of #14"]');
+  await page.click('.listbox li:has-text("Paused")');
+  await page.waitForTimeout(200);
+  check('status: owner pauses her task', (await page.locator('#task-14 .row-main').textContent()).includes('Paused'));
+  // Done with everything ticked: no confirm, and it closes.
+  await page.click('#task-14 [aria-label^="Status of #14"]');
+  await page.click('.listbox li:has-text("Done")');
+  await page.waitForTimeout(250);
+  check('status: done needs no confirm when all ticked', (await page.locator('.confirm').count()) === 0);
+  check('status: a member can’t reopen', (await page.locator('#task-14 [aria-label^="Status of #14"]').count()) === 0);
+  // Done with items left asks first.
+  await page.click('.sidebar a[href="#tasks"]');
+  await page.waitForTimeout(250);
+  await page.click('.tabs a[href="#tasks/unassigned"]');
+  await page.waitForTimeout(250);
+  await page.click('#task-19 .take');
+  await page.waitForTimeout(200);
+  await page.click('.sidebar a[href="#mine"]');
+  await page.waitForTimeout(250);
+  await page.click('#task-19 [aria-label^="Status of #19"]');
+  await page.click('.listbox li:has-text("Done")');
+  await page.waitForTimeout(200);
+  check('status: done with items left asks first', (await page.locator('.confirm').textContent()).includes('1 checklist item is not ticked'));
+  await page.click('.confirm button:has-text("Cancel")');
+
+  // Notes: reply, mark read, Sent, delete.
+  await page.click('.sidebar a[href="#notes"]');
+  await page.waitForTimeout(300);
+  const jonNote = page.locator('.note-card', { has: page.locator('h3:text-is("Pull main before you touch the rows")') });
+  await jonNote.locator('button:has-text("Reply")').click();
+  await jonNote.locator('.reply-box textarea').fill('Pulled, thanks');
+  await jonNote.locator('.reply-box button:has-text("Reply")').click();
+  await page.waitForTimeout(200);
+  check('reply: shows under the note', (await jonNote.locator('.replies li').textContent()).includes('Pulled, thanks'));
+  await jonNote.locator('button:has-text("Mark as read")').click();
+  await page.waitForTimeout(200);
+  check('read: the note leaves For you', (await page.locator('.note-card h3:text-is("Pull main before you touch the rows")').count()) === 0);
+  await page.click('a[href="#notes/all"]');
+  await page.waitForTimeout(250);
+  check('read: still in Everything, marked Read', (await page.locator('.note-card', { has: page.locator('h3:text-is("Pull main before you touch the rows")') }).locator('[aria-pressed="true"]').count()) === 1);
+  await page.fill('.note-box textarea', 'Rows are ready for review');
+  await page.click('.note-box button[type=submit]');
+  await page.waitForTimeout(200);
+  await page.click('a[href="#notes/sent"]');
+  await page.waitForTimeout(250);
+  const mine = page.locator('.note-card', { has: page.locator('h3:text-is("Rows are ready for review")') });
+  check('sent: my note with its read state', (await mine.locator('.read-state').textContent()) === 'Not read yet');
+  await mine.locator('button:has-text("Delete")').click();
+  check('delete: asks first', (await page.locator('.confirm').textContent()).includes('Delete this note?'));
+  await page.click('.confirm button:has-text("Delete")');
+  await page.waitForTimeout(200);
+  check('delete: gone from Sent', (await page.locator('.note-card h3:text-is("Rows are ready for review")').count()) === 0);
+  check('delete: a member can’t delete Jon’s note', (await page.locator('.note-card', { has: page.locator('h3:text-is("The price API allows 50 calls a minute")') }).locator('button:has-text("Delete")').count()) === 0);
+  check('no page errors (round B)', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }
 

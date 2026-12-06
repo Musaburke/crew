@@ -425,3 +425,89 @@ test('audit 53: phases out of order are sorted and each gets a start', () => {
   assert.equal(p[1].start, '2026-12-09');
   assert.equal(p[2].start, '2026-12-09');
 });
+
+// ---- round B ----
+import { checkProfile, deleteNote, isFolded, markRead, setState, tick } from '../../core/logic.ts';
+const withList = (t: Task, done: boolean[]): Task => ({ ...t, checklist: done.map((d, i) => ({ text: `item ${i}`, done: d })) });
+
+test('setState: owner or lead; done asks when items are left; only a lead reopens', () => {
+  const ts = [withList(T(1, 'amira', 'doing'), [true, false]), T(2, 'priya'), T(3, 'amira', 'done')];
+  assert.equal(setState(ts, 2, 'doing', amira, ctx).ok, false, 'not hers');
+  const r = setState(ts, 1, 'done', amira, ctx);
+  assert.ok(!r.ok && r.confirm && /1 checklist item is not ticked/.test(r.confirm));
+  const d = setState(ts, 1, 'done', amira, ctx, true);
+  assert.ok(ok<Task[]>(d) && d.value[0].state === 'done' && d.activity === 'marked #1 done');
+  assert.equal(setState(ts, 3, 'doing', amira, ctx).ok, false);
+  assert.match((setState(ts, 3, 'doing', amira, ctx) as { error: string }).error, /Only a lead can reopen/);
+  const re = setState(ts, 3, 'todo', jon, ctx);
+  assert.ok(ok<Task[]>(re) && re.activity === 'reopened #3' && re.value[2].closedAt === undefined);
+  assert.equal(setState(ts, 1, 'blocked' as Task['state'], jon, ctx).ok, false);
+  const all = setState([withList(T(1, 'amira', 'doing'), [true])], 1, 'done', amira, ctx);
+  assert.equal(all.ok, true, 'all ticked: no confirm');
+});
+
+test('tick: one item, owner or lead, never on done tasks', () => {
+  const ts = [withList(T(1, 'amira', 'doing'), [false, false]), withList(T(2, 'priya'), [false]), withList(T(3, 'amira', 'done'), [false])];
+  const r = tick(ts, 1, 1, true, amira, ctx);
+  assert.ok(ok<Task[]>(r));
+  assert.deepEqual(r.value[0].checklist!.map((i) => i.done), [false, true]);
+  assert.equal(ts[0].checklist![1].done, false, 'input untouched');
+  assert.equal(tick(ts, 2, 0, true, amira, ctx).ok, false);
+  assert.equal(tick(ts, 2, 0, true, jon, ctx).ok, true);
+  assert.equal(tick(ts, 3, 0, true, jon, ctx).ok, false);
+  assert.equal(tick(ts, 1, 9, true, amira, ctx).ok, false);
+  assert.equal((tick(ts, 1, 0, false, amira, ctx) as { unchanged?: boolean }).unchanged, true);
+});
+
+const N = (id: string, who: string, to = 'all', o: Partial<Note> = {}): Note => ({ id, kind: 'note', who, to, title: id, text: '', ago: 5, ...o });
+
+test('replies: one level, to the author, and back to the recipient when the author replies', () => {
+  const notes = [N('1', 'jon', 'amira', { about: '#1' }), N('2', 'amira', 'jon', { replyTo: '1' })];
+  const r = postNote(notes, { text: 'ok', to: 'all', replyTo: '2' }, priya, base(), ctx);
+  assert.ok(ok<Note[]>(r));
+  assert.deepEqual([r.value[0].replyTo, r.value[0].to, r.value[0].about], ['1', 'jon', '#1'], 'a reply to a reply joins the first note');
+  const own = postNote(notes, { text: 'and', to: 'all', replyTo: '1' }, jon, base(), ctx);
+  assert.ok(ok<Note[]>(own) && own.value[0].to === 'amira');
+  assert.equal(postNote(notes, { text: 'x', to: 'all', replyTo: '9' }, jon, base(), ctx).ok, false);
+  const gone = [N('1', 'jon', 'all', { deleted: true })];
+  assert.match((postNote(gone, { text: 'x', to: 'all', replyTo: '1' }, amira, base(), ctx) as { error: string }).error, /deleted/);
+});
+
+test('deleteNote: author or lead; it stays as a placeholder', () => {
+  const notes = [N('1', 'amira'), N('2', 'priya')];
+  assert.equal(deleteNote(notes, '2', amira, ctx).ok, false);
+  const r = deleteNote(notes, '2', jon, ctx);
+  assert.ok(ok<Note[]>(r) && r.value[1].deleted && r.value[1].deletedBy === 'jon' && r.value[1].title === '' && r.activity === 'deleted Priya’s note');
+  assert.ok(ok<Note[]>(deleteNote(notes, '1', amira, ctx)));
+});
+
+test('markRead: for yourself only, never on your own note', () => {
+  const notes = [N('1', 'jon', 'amira'), N('2', 'amira')];
+  const r = markRead(notes, '1', true, amira);
+  assert.ok(ok<Note[]>(r) && r.value[0].readBy!.includes('amira'));
+  assert.ok(ok<Note[]>(markRead(r.value, '1', false, amira)) );
+  assert.equal(markRead(notes, '2', true, amira).ok, false);
+});
+
+test('respond: a decline keeps an optional reason (≤280) for the sender', () => {
+  const ts = [{ ...T(1, 'amira', 'doing'), offer: { to: 'priya', from: 'amira', when: '2026-12-04' } }];
+  const r = respondOffer(ts, 1, false, priya, ctx, '  busy with #2 ');
+  assert.ok(ok<Task[]>(r));
+  assert.deepEqual([r.value[0].declined!.reason, r.value[0].declined!.from, r.value[0].offer], ['busy with #2', 'amira', undefined]);
+  assert.equal(respondOffer(ts, 1, false, priya, ctx, 'x'.repeat(281)).ok, false);
+});
+
+test('profile: a name of 1–40 and a real colour', () => {
+  assert.ok(checkProfile({ name: ' Amira  K ', colour: '#AABBCC' }).ok);
+  assert.equal(checkProfile({ name: '', colour: null }).ok, false);
+  assert.equal(checkProfile({ name: 'x'.repeat(41), colour: null }).ok, false);
+  assert.equal(checkProfile({ name: 'A', colour: 'url(x)' }).ok, false);
+});
+
+test('notes about a task done 7+ days ago fold into it', () => {
+  const ts = [{ ...T(1, 'amira', 'done'), closedAt: '2026-11-27T10:00:00Z' }, { ...T(2, 'amira', 'done'), closedAt: '2026-12-01T10:00:00Z' }];
+  assert.equal(isFolded(N('a', 'jon', 'all', { about: '#1' }), ts, ctx.today), true);
+  assert.equal(isFolded(N('b', 'jon', 'all', { about: '#2' }), ts, ctx.today), false);
+  assert.equal(isFolded(N('c', 'jon'), ts, ctx.today), false);
+});
+

@@ -9,6 +9,7 @@ import type { GitHub, Repo } from './gh';
 export const PALETTE = ['#8fb8e8', '#9fd0b4', '#d9a6c4', '#e0c08a', '#7fd3d6', '#b8d08f', '#ee9a86', '#cfd6df'];
 export const BOARD_LABEL = 'crew:board';
 const STATE_LABELS = ['doing', 'paused', 'crew:review'];
+const COMMENT = `databaseId body createdAt author { login } editor { login } reactions(content: EYES, first: 20) { nodes { databaseId user { login } } }`;
 
 export interface CrewConfig {
   mainBranch: string;
@@ -20,11 +21,20 @@ export interface CrewConfig {
 export interface Raw {
   issues: Map<number, { body: string; labels: string[]; assignees: string[]; milestone: number | null; updatedAt: string; state: 'OPEN' | 'CLOSED'; title: string }>;
   config: CrewConfig | null;
+  /** Each note's 👀 reactions: comment id -> lower-case login -> reaction id (to take your own back). */
+  reactions: Map<string, Map<string, number>>;
+  /** Each person's crew:profile comment on the board: lower-case login -> comment id. */
+  profiles: Map<string, string>;
+  /** The people the repo makes leads: admins and maintainers. */
+  admins: Set<string>;
 }
 
 export const QUERY = `query Snapshot($owner: String!, $name: String!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
+    viewerPermission
+    collaborators(first: 50) { edges { permission node { login } } }
+    board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } } }
     defaultBranchRef { name target { ... on Commit { history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
     crew: object(expression: "HEAD:crew.json") { ... on Blob { text } }
     plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
@@ -36,8 +46,8 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!) {
       assignees(first: 5) { nodes { login } }
       labels(first: 20) { nodes { name } }
       milestone { number }
-      comments(last: 60) { nodes { databaseId body createdAt author { login } reactions(content: EYES, first: 10) { nodes { user { login } } } } }
-      timelineItems(last: 30, itemTypes: [ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT]) { nodes {
+      comments(last: 40) { nodes { ${COMMENT} } }
+      timelineItems(last: 20, itemTypes: [ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT]) { nodes {
         __typename
         ... on AssignedEvent { createdAt actor { login } assignee { ... on User { login } } }
         ... on UnassignedEvent { createdAt actor { login } assignee { ... on User { login } } }
@@ -101,10 +111,19 @@ export function parseConfig(text: string | null | undefined): CrewConfig | null 
   } catch { return null; }
 }
 
-/** Leads come from crew.json's leads list. With no list (older setups), everyone on the team is a lead. */
-export function membersOf(cfg: CrewConfig): Member[] {
+/** Leads: crew.json's leads list, plus the repo's admins and maintainers. With no list (older setups), everyone on
+ * the team is a lead. Names: a person's own profile name on the board wins over crew.json. */
+export function membersOf(cfg: CrewConfig, admins: Set<string> = new Set(), names: Map<string, string> = new Map()): Member[] {
   const leads = cfg.leads ? new Set(cfg.leads.map(lower)) : null;
-  return cfg.people.map((p) => ({ login: p.github, name: p.name, role: !leads || leads.has(lower(p.github)) ? 'lead' : 'member' }));
+  return cfg.people.map((p) => ({ login: p.github, name: names.get(lower(p.github)) || p.name, role: !leads || leads.has(lower(p.github)) || admins.has(lower(p.github)) ? 'lead' : 'member' }));
+}
+/** Repo admins and maintainers, lower-case. The viewer's own permission always counts, even when the collaborator
+ * list can't be read (it needs push access). */
+export function adminsOf(r: any, me: string): Set<string> {
+  const out = new Set<string>();
+  for (const e of r?.collaborators?.edges || []) if (['ADMIN', 'MAINTAIN'].includes(e?.permission) && e.node?.login) out.add(lower(e.node.login));
+  if (['ADMIN', 'MAINTAIN'].includes(r?.viewerPermission)) out.add(lower(me));
+  return out;
 }
 
 // ---------- the snapshot ----------
@@ -120,7 +139,20 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   const problems: string[] = [];
   const cfg = parseConfig(r.crew?.text);
   if (!cfg) problems.push('This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.');
-  const members = cfg ? membersOf(cfg) : [];
+  const inCfg = (l: string | null | undefined) => Boolean(l && cfg?.people.some((p) => lower(p.github) === lower(l)));
+  // The crew board: the open issue labelled crew:board that a teammate opened. Notes and profiles live in its comments.
+  const boardIssue = (r.board?.nodes || []).find((i: any) => inCfg(i.author?.login)) || null;
+  const boardComments: any[] = boardIssue?.comments?.nodes || [];
+  // Profiles: each person's latest crew:profile comment (written by them) sets their name and colour.
+  const profileOf = new Map<string, { id: string; name: string; colour: string }>();
+  for (const c of boardComments) {
+    const m = readMarker(c.body);
+    if (m?.kind !== 'profile' || !inCfg(c.author?.login)) continue;
+    const name = String(m.attrs.name || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 40);
+    profileOf.set(lower(c.author.login), { id: String(c.databaseId), name, colour: /^#[0-9a-f]{6}$/i.test(m.attrs.colour || '') ? m.attrs.colour.toLowerCase() : '' });
+  }
+  const admins = adminsOf(r, me);
+  const members = cfg ? membersOf(cfg, admins, new Map([...profileOf].filter(([, p]) => p.name).map(([k, p]) => [k, p.name]))) : [];
   const team = new Map(members.map((m) => [lower(m.login), m]));
   const canon = (l: string | null | undefined) => (l ? team.get(lower(l))?.login || l : null);
   const isTeam = (l: string | null | undefined) => Boolean(l && team.has(lower(l)));
@@ -135,11 +167,9 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     return { number: m.number, title: m.title, due, goal: m.description || '', ...(made && (!due || made <= due) ? { start: made } : {}) };
   });
 
-  const raw: Raw = { issues: new Map(), config: cfg };
+  const raw: Raw = { issues: new Map(), config: cfg, reactions: new Map(), profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])), admins };
   const prsRaw: any[] = r.pullRequests?.nodes || [];
   const issues: any[] = r.issues?.nodes || [];
-  // The crew board: the open issue labelled crew:board that a teammate opened. Notes live in its comments.
-  const boardIssue = issues.find((i) => i.state === 'OPEN' && i.labels.nodes.some((l: any) => l.name === BOARD_LABEL) && isTeam(i.author?.login));
   if (issues.length >= 100) problems.push('Showing the 100 most recently changed issues only.');
 
   const prFor = (n: number) => prsRaw.find((p) => issueOfBranch(p.headRefName) === n || closes(p.body) === n);
@@ -172,6 +202,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
 
     // Requests to take a task: an offer stands until the person asked answers, or the sender (or a lead) cancels.
     let offer: Offer | undefined;
+    let declined: Task['declined'];
     for (const c of i.comments?.nodes || []) {
       const m = readMarker(c.body);
       const author = canon(c.author?.login);
@@ -180,7 +211,9 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
         offer = { to: canon(bare(m.attrs.to))!, from: author!, when: String(c.createdAt).slice(0, 10) };
         history.push({ when: c.createdAt, text: `asked {to} to take #${i.number}`, by: author!, to: offer.to });
       } else if (m.kind === 'answer' && offer && lower(offer.to) === lower(author)) {
-        history.push({ when: c.createdAt, text: m.attrs.v === 'accept' ? `took over #${i.number} from {to}` : `said no to taking #${i.number} from {to}`, by: author!, to: offer.from });
+        const reason = m.attrs.v === 'accept' ? '' : String(m.attrs.reason || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 280);
+        history.push({ when: c.createdAt, text: m.attrs.v === 'accept' ? `took over #${i.number} from {to}` : `said no to taking #${i.number} from {to}${reason ? `: ${reason}` : ''}`, by: author!, to: offer.from });
+        declined = m.attrs.v === 'accept' ? undefined : { by: author!, from: offer.from, reason, when: c.createdAt };
         offer = undefined;
       } else if (m.kind === 'cancel' && offer && (lower(offer.from) === lower(author) || isLead(author))) {
         history.push({ when: c.createdAt, text: `cancelled the request for {to} to take #${i.number}`, by: author!, to: offer.to });
@@ -195,28 +228,44 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
       number: i.number, title: i.title, assignee: assignees[0] || null, due: readDue(i.body), phase: i.milestone?.number ?? 0, area, state,
       createdBy: canon(i.author?.login) || undefined, body: stripMarkers(i.body || '').replace(/^\s*[-*] \[( |x|X)\] .+$/gm, '').trim(),
       checklist: readChecklist(i.body), history, branch: pr?.headRefName, pr: pr?.number, offer, updatedAt: i.updatedAt,
+      ...(declined ? { declined } : {}), ...(state === 'done' && i.closedAt ? { closedAt: i.closedAt } : {}),
       ...(assignees.length > 1 ? { shared: assignees } : {}),
     });
   }
 
   // Notes: comments on the crew board with a crew:note marker, written by a teammate.
-  for (const c of boardIssue?.comments?.nodes || []) {
+  for (const c of boardComments) {
     const m = readMarker(c.body);
     const who = canon(c.author?.login);
     if (!m || m.kind !== 'note' || !isTeam(who)) continue;
+    const id = String(c.databaseId);
     const to = m.attrs.to === 'all' ? 'all' : canon(bare(m.attrs.to)) || 'all';
-    const [first = '', ...rest] = stripMarkers(c.body).split('\n');
+    // A reply's text starts with "@login" so GitHub notifies them; that ping isn't part of what people read.
+    const [first = '', ...rest] = stripMarkers(c.body).replace(/^@[A-Za-z0-9-]{1,39}\s+/, '').split('\n');
     const kind = m.attrs.kind === 'handoff' || m.attrs.kind === 'decision' ? m.attrs.kind : 'note';
-    notes.push({ id: String(c.databaseId), kind, who: who!, to, about: m.attrs.about || undefined, title: first.trim().slice(0, 90) || 'Note', text: rest.join('\n').trim(), ago: minutesAgo(c.createdAt, now), ...(m.attrs.by === 'claude' ? { claude: true } : {}) });
-    activity.push({ who: who!, kind: kind === 'handoff' ? 'handoff' : 'note', text: kind === 'handoff' ? 'left a handoff' : `left a note${to === 'all' ? '' : ` for ${team.get(lower(to))?.name || to}`}`, ago: minutesAgo(c.createdAt, now) });
+    const eyes = new Map<string, number>();
+    for (const r of c.reactions?.nodes || []) if (r.user?.login) eyes.set(lower(r.user.login), r.databaseId);
+    raw.reactions.set(id, eyes);
+    const readBy = [...eyes.keys()].filter((l) => isTeam(l) && l !== lower(who)).map((l) => canon(l)!);
+    const deleted = m.attrs.deleted === '1';
+    const replyTo = /^\d{1,15}$/.test(m.attrs.reply || '') ? m.attrs.reply : undefined;
+    notes.push({
+      id, kind, who: who!, to, about: m.attrs.about || undefined, title: deleted ? '' : first.trim().slice(0, 90) || 'Note', text: deleted ? '' : rest.join('\n').trim(), ago: minutesAgo(c.createdAt, now),
+      ...(m.attrs.by === 'claude' ? { claude: true } : {}), ...(replyTo ? { replyTo } : {}), ...(readBy.length ? { readBy } : {}),
+      ...(deleted ? { deleted: true, deletedBy: canon(c.editor?.login) || who! } : {}),
+    });
+    const text = deleted ? 'deleted a note' : kind === 'handoff' ? 'left a handoff' : replyTo ? 'replied to a note' : `left a note${to === 'all' ? '' : ` for ${team.get(lower(to))?.name || to}`}`;
+    activity.push({ who: deleted ? canon(c.editor?.login) || who! : who!, kind: kind === 'handoff' ? 'handoff' : 'note', text, ago: minutesAgo(c.createdAt, now) });
   }
+  // A reply whose note isn't in the last 100 comments any more shows on its own, as a plain note.
+  for (const n of notes) if (n.replyTo && !notes.some((x) => x.id === n.replyTo)) delete n.replyTo;
   notes.sort((a, b) => a.ago - b.ago);
 
   // Pull requests, each with its owner: crew's branch name first (login/12-name), else the author.
   const prs: PR[] = [];
   const detail: Record<string, Detail> = {};
   const people = new Map<string, Person>();
-  members.forEach((m, idx) => people.set(lower(m.login), { login: m.login, name: m.name, role: m.role, colour: PALETTE[idx % PALETTE.length], state: 'idle', lastPush: '', issue: null, area: [].concat((cfg!.people[idx].area as any) || []).join(', '), files: [], pr: null, lastCommit: null, avatar: `https://avatars.githubusercontent.com/${encodeURIComponent(m.login)}?size=80` }));
+  members.forEach((m, idx) => people.set(lower(m.login), { login: m.login, name: m.name, role: m.role, colour: profileOf.get(lower(m.login))?.colour || PALETTE[idx % PALETTE.length], state: 'idle', lastPush: '', issue: null, area: [].concat((cfg!.people[idx].area as any) || []).join(', '), files: [], pr: null, lastCommit: null, avatar: `https://avatars.githubusercontent.com/${encodeURIComponent(m.login)}?size=80` }));
   const staleMs = (cfg?.staleDays || 2) * 86400000;
 
   for (const p of prsRaw) {
