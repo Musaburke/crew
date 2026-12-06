@@ -63,6 +63,22 @@ test('start: a free task is claimed with a draft PR', { skip }, () => {
   assert.equal(g(r, 'ls-remote', '--heads', 'origin', 'me/5-flight-search').length > 0, true);
 });
 
+test('start: uncommitted changes on main come along to the new branch; another branch\'s never do', { skip }, () => {
+  const r = repo('start-carry');
+  fs.writeFileSync(path.join(r, 'crew.json'), JSON.stringify({ ...CREW_JSON, note: 'edited' }, null, 2));
+  fs.writeFileSync(path.join(r, 'new.txt'), 'hi');
+  const out = crew(r, ['start', '5', '--ok-clash'], [issue(), { match: 'pr list', out: [] }, { match: 'pr create', out: 'https://github.com/o/r/pull/9' }]);
+  assert.equal(out.code, 0, out.out);
+  assert.match(out.out, /came along to this branch/);
+  assert.equal(g(r, 'branch', '--show-current'), 'me/5-flight-search');
+  assert.equal(fs.readFileSync(path.join(r, 'new.txt'), 'utf8'), 'hi');
+  assert.match(g(r, 'status', '--porcelain'), /crew\.json/);
+  assert.equal(g(r, 'stash', 'list'), '');
+  const again = crew(r, ['start', '6', '--ok-clash'], [{ ...issue(), match: 'issue view 6 --json number' }]);
+  assert.notEqual(again.code, 0);
+  assert.match(again.out, /uncommitted changes on another branch/);
+});
+
 test('start: someone else\'s task is refused without --take-over', { skip }, () => {
   const r = repo('start-theirs');
   const out = crew(r, ['start', '5', '--ok-clash'], [issue(['ali']), { match: 'pr list', out: [] }]);
@@ -277,4 +293,23 @@ test('status: an issue with two assignees shows both, as shared', { skip }, asyn
   const out = crew(r, ['status', '--no-fetch'], routes);
   assert.equal(out.code, 0, out.out);
   assert.match(out.out, /Shared: Me and Ali: #5 Flight search/);
+});
+
+test('plan --doc: a lead saves the written plan to main through GitHub; a member is refused', { skip }, () => {
+  const r = repo('plan-doc');
+  g(r, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+  const doc = path.join(tmp, 'plan.md');
+  fs.writeFileSync(doc, '# Flight finder\n## Goal\nCheap flights.\n');
+  const out = crew(r, ['plan', '--doc', doc], [{ match: 'api repos/o/r/contents/docs/plan.md?ref=main', out: 'abc123' }]);
+  assert.equal(out.code, 0, out.out);
+  assert.match(out.out, /Saved the written plan to docs\/plan\.md on main/);
+  const put = out.calls.find((c) => c.includes('PUT'));
+  assert.ok(put && put.includes('repos/o/r/contents/docs/plan.md') && put.includes('branch=main') && put.includes('sha=abc123'), JSON.stringify(out.calls));
+  assert.ok(put.includes(`content=${Buffer.from('# Flight finder\n## Goal\nCheap flights.\n').toString('base64')}`));
+  const m = repo('plan-doc-member', { ...CREW_JSON, leads: ['ali'] });
+  g(m, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+  const no = crew(m, ['plan', '--doc', doc], [{ match: 'repo view', out: 'WRITE' }]);
+  assert.notEqual(no.code, 0);
+  assert.match(no.out, /Only a lead/);
+  assert.equal(no.calls.some((c) => c.includes('PUT')), false);
 });

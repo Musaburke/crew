@@ -301,11 +301,11 @@ export function nextStep(s) {
   const here = mine.find((p) => p.branch === s.branch);
   if (s.branch === main) {
     const paused = mine.find((p) => p.state === 'paused' && p.issue);
-    if (paused) return `resume your paused #${paused.issue.number} with /crew:start ${paused.issue.number}.`;
-    if (s.upNext?.length) return `pick up work with /crew:start (free now: ${s.upNext.slice(0, 3).map((i) => `#${i.number}`).join(', ')}).`;
-    return 'write an issue for the next piece of work, then /crew:start it.';
+    if (paused) return `your #${paused.issue.number} is paused: offer to carry on with it.`;
+    if (s.upNext?.length) return `free to pick up: ${s.upNext.slice(0, 3).map((i) => `#${i.number}`).join(', ')}.`;
+    return 'nothing free: when the user asks for new work, write an issue for it and start it.';
   }
-  if (here?.state === 'stale') return `this work has gone stale: /crew:finish it, or /crew:pause with a note so the team knows.`;
+  if (here?.state === 'stale') return `this work has gone stale: offer to send it for review, or to pause it with a note so the team knows.`;
   return null;
 }
 
@@ -341,7 +341,7 @@ export async function digest(root, sinceIso) {
   const day = sinceIso.slice(0, 10);
   const [merged, opened, mentions] = await Promise.all([
     gh(['pr', 'list', '--state', 'merged', '--search', `merged:>=${day}`, '--limit', '20', '--json', 'number,title,author,mergedAt'], root),
-    gh(['issue', 'list', '--state', 'open', '--search', `created:>=${day}`, '--limit', '20', '--json', 'number,title,author,createdAt'], root),
+    gh(['issue', 'list', '--state', 'open', '--search', `created:>=${day}`, '--limit', '20', '--json', 'number,title,author,createdAt,labels'], root),
     gh(['issue', 'list', '--state', 'all', '--search', `mentions:@me updated:>=${day}`, '--limit', '10', '--json', 'number,title,updatedAt'], root),
   ]);
   const since = new Date(sinceIso).getTime();
@@ -349,7 +349,8 @@ export async function digest(root, sinceIso) {
   const notes = git(['log', `--since=${sinceIso}`, '--format=- %an: %s', `origin/${cfg.mainBranch}`, '--', 'docs/decisions.md', 'docs/notes.md', 'docs/contract.md'], { cwd: root }) || '';
   const L = [`### Since you were last here (${relativeTime(sinceIso)})`];
   const m = (merged || []).filter((p) => after(p.mergedAt));
-  const o = (opened || []).filter((i) => after(i.createdAt));
+  // The crew board (the issue that holds notes) is crew's own, not a task.
+  const o = (opened || []).filter((i) => after(i.createdAt) && !(i.labels || []).some((l) => l.name === 'crew:board'));
   const at = (mentions || []).filter((i) => after(i.updatedAt));
   for (const p of m) L.push(`- Merged: PR #${p.number} ${t(p.title)}, by ${clean(nameOf(cfg, p.author?.login), 40)}`);
   // New issues only from the team: on a public repo anyone can open one.

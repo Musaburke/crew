@@ -99,7 +99,7 @@ export function PageHead({ icon, title, desc, children }: { icon: string; title:
 export function PanelHead({ id, title, count, tone, children }: { id: string; title: string; count?: number; tone?: 'accent' | 'main'; children?: ReactNode }) {
   return (
     <div className="panel-head">
-      <h2 id={id}>{title}{count !== undefined && <span className={`pill${tone ? ' ' + tone : ''}`}>{count}</span>}</h2>
+      <h2 id={id}>{title}{count !== undefined && <span className={`pill${tone && count ? ' ' + tone : ''}`}>{count}</span>}</h2>
       {children}
     </div>
   );

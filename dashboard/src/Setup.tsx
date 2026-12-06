@@ -23,7 +23,7 @@ export function Setup({ me, team, phases, tasks, repoKey, phone, coloursChosen, 
     ...(phone ? [phoneStep] : []),
   ] : [
     { key: 'colours', title: 'Pick your colours', text: 'So the team can spot you at a glance.', done: coloursChosen, action: 'Choose', run: openColours },
-    { key: 'task', title: 'Take your first task', text: 'Grab a free one here, or just ask Claude “what should I work on?”.', done: tasks.some((t) => t.assignee === me.login), action: 'Free tasks', run: () => go('tasks/unassigned') },
+    { key: 'task', title: 'Take your first task', text: tasks.some((t) => t.state !== 'done' && !t.assignee) ? 'Grab a free one here, or just ask Claude “what should I work on?”.' : 'No free tasks yet. Tell Claude what you want to build: it sets the task up for you.', done: tasks.some((t) => t.assignee === me.login), action: 'Free tasks', run: () => go('tasks/unassigned') },
     ...(phone ? [phoneStep] : []),
   ];
   const left = steps.filter((s) => !s.done).length;

@@ -7,4 +7,4 @@ description: Merge the user's own approved pull request with green checks - squa
 
 1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" merge` (optionally a PR number).
 2. If it refuses because the PR is not approved, say who it waits on. Only if the user says it truly cannot wait, explain that it will be flagged "merged without review" for everyone until someone reviews it, and on their OK run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" merge --urgent`. Checks must still pass.
-3. Tell the user it merged, that they are on main and up to date, and offer /crew:start.
+3. Tell the user it merged, that they are on main and up to date, and offer to pick up the next task.

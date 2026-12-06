@@ -17,7 +17,7 @@ const argv = process.argv.slice(2);
 const cmd = argv[0];
 const flag = (name) => argv.includes(`--${name}`);
 const opt = (name) => { const i = argv.indexOf(`--${name}`); return i > -1 ? argv[i + 1] : undefined; };
-const pos = argv.slice(1).filter((a, i, all) => !a.startsWith('--') && !(all[i - 1] || '').match(/^--(note-file|answers|title|to|about|reply|file)$/));
+const pos = argv.slice(1).filter((a, i, all) => !a.startsWith('--') && !(all[i - 1] || '').match(/^--(note-file|answers|title|to|about|reply|file|doc)$/));
 
 const say = (s = '') => process.stdout.write(`${s}\n`);
 function fail(msg, code = 1) { say(msg); process.exit(code); }
@@ -96,7 +96,10 @@ const commands = {
     if (!n) fail('Usage: crew start <issue number> [--ok-clash]');
     const me = myLogin(root) || fail("Not signed in to GitHub. Run: crew login (it prints a code to paste in the browser)");
     const dirty = git(['status', '--porcelain'], { cwd: root });
-    if (dirty) fail(`You have uncommitted changes. Commit, stash or pause them first:\n${dirty}`);
+    // Changes made on main before the task existed come along to the new branch; work on another task never does.
+    const onMainNow = git(['branch', '--show-current'], { cwd: root }) === cfg.mainBranch;
+    if (dirty && !onMainNow) fail(`You have uncommitted changes on another branch. Commit or pause that work first:\n${dirty}`);
+    let carried = false;
     const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root) || fail(`Could not read issue #${n}.`);
     if (issue.state !== 'OPEN') fail(`#${n} is ${issue.state.toLowerCase()}.`);
     // Who holds it: the owner of its open PR (crew opens one at the start), else the assignees.
@@ -128,13 +131,13 @@ const commands = {
       }
     }
     if (others.length && !flag('take-over')) fail(`#${n} is assigned to ${others.map((l) => nameOf(cfg, l)).join(', ')}. Ask them first; to take it over after they agree (or it is stale), add --take-over.`);
-    // Taking over: a lead (repo admin or maintainer) hands it over directly; anyone else asks on the issue.
+    // Taking over: a lead (crew.json leads, or a repo admin or maintainer) hands it over directly; anyone else asks on the issue.
     const lead = others.length ? isLead(root) : false;
     if (others.length && !lead) {
       const to = others[0];
       const body = `<!-- crew:offer to=@${to} from=@${me} -->\n@${to}, ${nameOf(cfg, me)} would like to take over #${n}. If that's fine, unassign yourself (or say so here and a lead will hand it over).`;
       const c = sh('gh', ['issue', 'comment', String(n), '--body', body], root);
-      fail(c.ok ? `Only a lead (repo admin or maintainer) can take over someone's task directly. Asked ${nameOf(cfg, to)} on #${n} instead. Once they unassign themselves, run start ${n} again.` : `Only a lead can take over someone's task, and asking on #${n} failed: ${c.err}`, 7);
+      fail(c.ok ? `Only a lead can take over someone's task directly. Asked ${nameOf(cfg, to)} on #${n} instead. Once they unassign themselves, run start ${n} again.` : `Only a lead can take over someone's task, and asking on #${n} failed: ${c.err}`, 7);
     }
 
     if (!flag('ok-clash')) {
@@ -144,12 +147,20 @@ const commands = {
       if (hits.length) fail(`Clash: ${hits.map((h) => `${h.p.name} is already changing ${h.files.join(', ')}`).join('; ')}.\nPick another issue, wait for their PR, or agree with them first. Re-run with --ok-clash once agreed.`, 3);
     }
 
-    let r = sh('git', ['switch', main], root); if (!r.ok) fail(r.err);
-    r = sh('git', ['pull', '--ff-only', 'origin', main], root); if (!r.ok) fail(`Could not update ${main}: ${r.err}`);
+    if (dirty) {
+      const st = sh('git', ['stash', 'push', '--include-untracked', '-m', `crew: carried to #${n}`], root);
+      if (!st.ok) fail(`You have uncommitted changes on ${main} and crew could not set them aside: ${st.err}`);
+      carried = true;
+    }
+    const putBack = () => { if (carried) { const p = sh('git', ['stash', 'pop'], root); carried = false; return p; } return null; };
+    let r = sh('git', ['switch', main], root); if (!r.ok) { putBack(); fail(r.err); }
+    r = sh('git', ['pull', '--ff-only', 'origin', main], root); if (!r.ok) { putBack(); fail(`Could not update ${main}: ${r.err}`); }
     const branch = branchFor(me, n, issue.title);
     // An earlier start that failed half way left this branch behind: reuse it rather than fail on switch -c.
     const exists = Boolean(git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: root }));
-    r = sh('git', exists ? ['switch', branch] : ['switch', '-c', branch], root); if (!r.ok) fail(r.err);
+    r = sh('git', exists ? ['switch', branch] : ['switch', '-c', branch], root); if (!r.ok) { putBack(); fail(r.err); }
+    const popped = putBack();
+    if (popped && !popped.ok) say(`Your uncommitted changes from ${main} clashed with ${branch} when crew moved them. They are safe in git stash; resolve the conflict markers, then run git stash drop.`);
     const ahead = Number(git(['rev-list', '--count', `origin/${main}..HEAD`], { cwd: root }) || 0);
     // An empty commit so the draft PR can open before any code exists: everyone sees the claim at once.
     if (!ahead) sh('git', ['commit', '--allow-empty', '-m', `Start #${n}: ${issue.title}`], root);
@@ -175,7 +186,7 @@ const commands = {
         fail(`${nameOf(cfg, lost.owner)} started #${n} a moment before you (PR #${lost.number}), so crew undid your claim: your draft PR is closed and you are unassigned. Your branch ${branch} is still on your computer. Pick another task, or talk to ${nameOf(cfg, lost.owner)}.`, 3);
       }
     }
-    say(`Started #${n} ${issue.title}\n- Branch: ${branch}${exists ? ' (reused from an earlier try)' : ''}\n- Draft PR: ${pr.ok ? pr.out : `not opened (${pr.err})`}`);
+    say(`Started #${n} ${issue.title}\n- Branch: ${branch}${exists ? ' (reused from an earlier try)' : ''}\n- Draft PR: ${pr.ok ? pr.out : `not opened (${pr.err})`}${dirty ? `\n- Your uncommitted changes from ${main} came along to this branch.` : ''}`);
     await refresh(root, { fetch: false });
   },
 
@@ -198,7 +209,7 @@ const commands = {
       sh('gh', ['issue', 'edit', String(n), '--remove-label', 'doing', '--add-label', 'paused'], root);
       if (note) sh('gh', ['issue', 'comment', String(n), '--body', `Paused.\n\n${note}`], root);
     }
-    say(`Paused${n ? ` #${n}` : ''}. Pushed ${branch}.${note ? ' Handover note posted.' : ''} Resume with /crew:start ${n || '<issue>'}.`);
+    say(`Paused${n ? ` #${n}` : ''}. Pushed ${branch}.${note ? ' Handover note posted.' : ''} To carry on later, just ask to resume${n ? ` #${n}` : ' it'}.`);
   },
 
   /** Run checks, catch up with main, push, mark the PR ready and ask for review. */
@@ -258,7 +269,7 @@ const commands = {
     const urgent = flag('urgent');
     const approval = approvalOf(pr);
     if (approval !== 'APPROVED' && !urgent) fail(`PR #${pr.number} is not approved yet${approval === 'CHANGES_REQUESTED' ? ' (changes were requested)' : ''}. Wait for the review, or merge with --urgent if it truly cannot wait.`);
-    if (pr.mergeable === 'CONFLICTING') fail(`PR #${pr.number} conflicts with ${cfg.mainBranch}. Run /crew:finish to catch up first.`);
+    if (pr.mergeable === 'CONFLICTING') fail(`PR #${pr.number} conflicts with ${cfg.mainBranch}. Catch up with it first (the finish skill does this), then merge.`);
     if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
     if (urgent && approval !== 'APPROVED') {
       sh('gh', ['label', 'create', 'crew:unreviewed', '--color', 'e8b36a', '--description', 'Merged without review: needs a look', '--force'], root);
@@ -555,8 +566,11 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
    * Safe to run twice: a phase or task with the same title is reused, never duplicated. */
   async plan() {
     const cfg = need(root);
-    const file = opt('file') || fail('Usage: crew plan --file plan.json');
+    const file = opt('file'), doc = opt('doc');
+    if (!file && !doc) fail('Usage: crew plan --file plan.json [--doc plan.md]');
     if (!isLead(root)) fail('Only a lead can change the plan (phases and other people\'s tasks). Tell a lead what you would add, or write a note: crew note "<idea>" --to all.');
+    const docLine = doc ? savePlanDoc(root, cfg.mainBranch, fs.readFileSync(doc, 'utf8')) : '';
+    if (!file) return say(docLine);
     const p = parseJson(fs.readFileSync(file, 'utf8'));
     if (!p || !Array.isArray(p.phases) || !p.phases.length) fail('The plan file needs a "phases" list.');
     const repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
@@ -599,7 +613,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
       }
     }
     void me;
-    say(`Created ${made.phases} phase${made.phases === 1 ? '' : 's'} and ${made.tasks} task${made.tasks === 1 ? '' : 's'}${made.reused ? ` (${made.reused} already there, kept)` : ''}. They show in the dashboard within 30 seconds.\n${lines.join('\n')}`);
+    say(`Created ${made.phases} phase${made.phases === 1 ? '' : 's'} and ${made.tasks} task${made.tasks === 1 ? '' : 's'}${made.reused ? ` (${made.reused} already there, kept)` : ''}. They show in the dashboard within 30 seconds.\n${lines.join('\n')}${docLine ? `\n${docLine}` : ''}`);
   },
 
   /** Leave a note on the crew board: crew note "<text>" --to <login|all> [--about #N] [--reply <id>].
@@ -729,6 +743,12 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
       const m = args.findIndex((x) => x === '-X' || x === '--method');
       const writes = (m > -1 && String(args[m + 1]).toUpperCase() !== 'GET') || (args[1] !== 'graphql' && args.some((x) => /^(-f|-F|--field|--raw-field|--input)$/.test(x))) || args.some((x) => /\bmutation\b/.test(x));
       if (writes) fail('crew gh api is for reading only. Use crew gh issue / pr / label for changes.');
+    }
+    // A member edits only their own PR: no number means the PR of the branch they are on.
+    if (root && loadConfig(root) && args[0] === 'pr' && args[1] === 'edit' && /^\d+$/.test(String(args[2] || ''))) {
+      const author = run('gh', ['pr', 'view', args[2], '--json', 'author', '-q', '.author.login'], { cwd: root, timeout: 10000 });
+      const me = myLogin(root);
+      if (author && me && author.toLowerCase() !== me.toLowerCase() && !isLead(root)) fail(`PR #${args[2]} is ${author}'s. Only they or a lead can edit it; leave a comment instead (crew gh pr comment ${args[2]} --body "...").`);
     }
     if (root && loadConfig(root) && !memberMayRun(args, myLogin(root)) && !isLead(root)) fail(`Only a lead can run "gh ${args.slice(0, 2).join(' ')}" through crew: it changes other people's work. Use crew's own commands (start, pause, finish, merge), or ask a lead.`);
     const [c, a] = resolveCmd('gh', args);
@@ -881,6 +901,19 @@ export function raceLoser(prs, n, me, cfg) {
   const first = forIssue[0];
   if (!first || same(ownerOf(cfg, first), me)) return null;
   return forIssue.some((p) => same(ownerOf(cfg, p), me)) ? { number: first.number, owner: ownerOf(cfg, first) } : null;
+}
+
+/** The written plan (docs/plan.md) saved on main as one commit through GitHub, the same way the dashboard saves it.
+ * Main protected: says so, and the plan can go in through a pull request instead. Returns one line to show. */
+function savePlanDoc(r, main, text) {
+  const repo = repoName(r);
+  if (!repo) return 'The written plan was not saved: this repo has no GitHub remote.';
+  const body = text.replace(/\r\n/g, '\n').replace(/\s+$/, '') + '\n';
+  if (body.length > 40000) return 'The written plan was not saved: keep it under 40,000 characters.';
+  const sha = run('gh', ['api', `repos/${repo}/contents/docs/plan.md?ref=${encodeURIComponent(main)}`, '--jq', '.sha'], { cwd: r, timeout: 15000 });
+  const put = sh('gh', ['api', '-X', 'PUT', `repos/${repo}/contents/docs/plan.md`, '-f', 'message=Update the project plan', '-f', `content=${Buffer.from(body).toString('base64')}`, '-f', `branch=${main}`, ...(sha ? ['-f', `sha=${sha}`] : [])], r);
+  if (put.ok) return `Saved the written plan to docs/plan.md on ${main}. Leads can edit it on the dashboard's Plan page.`;
+  return `The written plan was not saved (${(put.err || '').split('\n')[0] || 'GitHub refused'}). If ${main} is protected, a lead can save it from the dashboard's Plan page, which opens a pull request instead.`;
 }
 
 /** The newest crew release tag on GitHub, or null offline. */

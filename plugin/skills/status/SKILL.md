@@ -7,4 +7,4 @@ allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs":*)
 # Team status
 
 1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" status`.
-2. Show the output as it is. If it has a **Needs you** section, lead with that in one line, then offer the matching command (/crew:review N, /crew:merge, or talking to the person about a clash).
+2. Show the output as it is. If it has a **Needs you** section, lead with that in one line, then offer to do the matching thing yourself (review the PR, merge, or draft a word to the person about a clash). Never ask the user to type a command.

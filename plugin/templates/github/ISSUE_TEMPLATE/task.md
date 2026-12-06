@@ -1,6 +1,6 @@
 ---
 name: Task
-about: One piece of work someone can claim with /crew:start
+about: One piece of work one person can pick up
 labels: []
 ---
 

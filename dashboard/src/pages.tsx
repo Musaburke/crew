@@ -307,6 +307,7 @@ export function Overview(c: Ctx) {
     activity: (
       <section className="panel" aria-labelledby="act-title">
         <PanelHead id="act-title" title="Team activity" />
+        {!activity.length && <p className="empty">Quiet so far. Commits, pull requests and notes show up here as the team works.</p>}
         <ul className="activity">
           {activity.slice(0, 8).map((a, i) => (
             <li key={i}>
@@ -441,7 +442,7 @@ export function Mine(c: Ctx) {
           {title === 'Done' && doneAll.length > doneShown.length && <button type="button" className="link-btn more-btn" onClick={() => setOlder(true)}>Show {doneAll.length - doneShown.length} older</button>}
         </section>
       ))}
-      {!mine.some(open) && !c.tasks.some((t) => t.offer?.to === ME) && <p className="empty">Nothing assigned to you. Pick something from <a href="#tasks/unassigned">Free tasks</a>.</p>}
+      {!mine.some(open) && !c.tasks.some((t) => t.offer?.to === ME) && <p className="empty">{c.tasks.some((t) => open(t) && !t.assignee) ? <>Nothing assigned to you. Pick something from <a href="#tasks/unassigned">Free tasks</a>, or ask Claude “what should I work on?”.</> : <>Nothing assigned to you, and no free tasks yet. Tell Claude what you want to build: it sets up the task for you.</>}</p>}
     </>
   );
 }
@@ -722,11 +723,19 @@ function PlanStart({ c, onAdd }: { c: Ctx; onAdd: () => void }) {
           <p>{lead ? 'Add your first phase, then tasks from the Tasks page.' : 'A lead adds the phases. You can add tasks from the Tasks page.'}</p>
           {lead ? <button type="button" className="btn small" onClick={onAdd}>Add a phase</button> : <a className="btn-quiet small" href="#tasks">Go to Tasks</a>}
         </div>
-        <div className="start-way">
-          <h3>Tell Claude your plan</h3>
-          <p>In a Claude chat in this repo, start with this sentence, then paste or describe your plan. Claude shows you the phases and tasks before it adds anything.</p>
-          <CopyCmd text={PLAN_ASK} />
-        </div>
+        {lead ? (
+          <div className="start-way">
+            <h3>Tell Claude your plan</h3>
+            <p>In a Claude chat in this repo, start with this sentence, then paste or describe your plan. Claude shows you the phases and tasks before it adds anything.</p>
+            <CopyCmd text={PLAN_ASK} />
+          </div>
+        ) : (
+          <div className="start-way">
+            <h3>Have ideas for the plan?</h3>
+            <p>Send them to the team as a note. A lead turns them into phases.</p>
+            <a className="btn-quiet small" href="#notes">Write a note</a>
+          </div>
+        )}
       </div>
     </section>
   );
@@ -1202,7 +1211,7 @@ export function History(c: Ctx) {
             </ul>
           </section>
         );
-      }) : <p className="empty">Nothing matches. Try Everyone.</p>}
+      }) : <p className="empty">{who || kind !== 'all' ? 'Nothing matches. Try Everyone and Everything.' : 'Nothing has happened yet. Changes to tasks and notes show up here as the team works.'}</p>}
       {allDays.length > days.length && <button type="button" className="btn-quiet small more-btn" onClick={() => setPages((n) => n + 1)}>Show older days</button>}
     </>
   );

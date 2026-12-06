@@ -35,7 +35,7 @@ export function decide(input, ctx) {
         const dest = (w) => w.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '');
         const targets = words.slice(words.indexOf('push') + 1).filter((w) => w && !w.startsWith('-'));
         if (targets.some((w) => dest(w) === main))
-          return deny(`Never push to ${main}. Open a pull request instead (/crew:finish).`);
+          return deny(`Never push to ${main}. Open a pull request instead (the crew finish skill does it).`);
         // No refspec given: git pushes to @{push}, which can be main (push.default=upstream with main as upstream).
         if (targets.length <= 1 && ctx.pushDest && ctx.pushDest.replace(/^[^/]+\//, '') === main)
           return deny(`This branch pushes to ${main} by default. Push to your own branch: git push -u origin HEAD:<your-branch>.`);
@@ -67,7 +67,7 @@ export function decide(input, ctx) {
     why = `${rel} is in the ${area} area${owner ? `, which is ${owner.name}'s` : ''}.`;
   }
   if (!why) return null;
-  const tip = 'Guard mode is "ask". Switch with /crew:guard warn or /crew:guard off.';
+  const tip = 'To stop these questions, tell Claude "just warn me about other areas" or "turn the area check off".';
   if (mode === 'warn') return { warn: `${why} (guard: warn)` };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Allow this edit? ${tip}` } };
 }
