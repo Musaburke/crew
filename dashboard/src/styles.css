@@ -931,3 +931,57 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 @media (prefers-reduced-motion: reduce) { .thread-panel { animation: none; } }
 
 .msg-new { margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: var(--accent); color: #17130b; font-size: 0.72rem; font-style: normal; font-weight: 600; }
+
+/* ---------- How crew works ---------- */
+.how-hero { display: grid; grid-template-columns: 1.15fr 1fr; gap: 48px; align-items: center; padding: 36px 40px; }
+.how-words h2 { margin: 0 0 16px; font-size: 1.75rem; font-weight: 700; letter-spacing: -0.035em; line-height: 1.14; }
+.how-words h2 span { display: block; color: var(--main); }
+.how-words p { margin: 0; color: #b9bbc1; font-size: var(--step-body); line-height: 1.55; max-width: 28rem; }
+.how-words .how-promise { margin-top: 18px; color: var(--main); font-size: var(--step-body); font-weight: 500; }
+/* Two Claudes, crew between them. The update rides the line from one card to the other. */
+.relay { position: relative; display: grid; grid-template-rows: auto 84px auto; }
+.relay-card { position: relative; padding: 18px 20px 16px; border-radius: 18px; }
+.relay-card .light { position: absolute; top: 0; left: 18px; right: 18px; height: 2px; border-radius: 2px; background: var(--c); opacity: 0.85; }
+.relay-card b { display: block; font-weight: 600; margin-bottom: 8px; }
+.relay-slot { display: grid; min-height: 1.5em; }
+.relay-slot > .relay-line { grid-area: 1 / 1; }
+.relay-line { display: block; font-size: var(--step-small); opacity: 0; transform: translate3d(0, 6px, 0); transition: opacity 0.5s var(--ease), transform 0.5s var(--ease); }
+.relay-line.on { opacity: 1; transform: none; }
+.relay-line.did { color: var(--ink); }
+.relay-line.heard { color: var(--accent); }
+.relay-line.idle { color: var(--muted); }
+.side-1 { order: 3; }
+.relay-track { order: 2; position: relative; display: grid; place-items: center; }
+.relay-track::before { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; margin-left: -1px; border-radius: 2px; background: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.14) 50%, rgba(255, 255, 255, 0.04)); }
+.relay-hub { position: relative; z-index: 1; padding: 4px 12px; border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 0.8125rem; font-weight: 600; letter-spacing: 0.01em; }
+.relay-dot { position: absolute; z-index: 2; top: -5px; left: 50%; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: var(--c); opacity: 0; transition: opacity 0.4s var(--ease); }
+.from-1 .relay-dot { transform: translate3d(0, 84px, 0); }
+.is-leave .relay-dot { opacity: 1; }
+.is-travel .relay-dot { opacity: 1; transition: transform 1.4s var(--ease), opacity 0.4s var(--ease); }
+.from-0.is-travel .relay-dot { transform: translate3d(0, 84px, 0); }
+.from-1.is-travel .relay-dot { transform: translate3d(0, 0, 0); }
+.from-0.is-land .relay-dot { transform: translate3d(0, 84px, 0); }
+.from-1.is-land .relay-dot { transform: translate3d(0, 0, 0); }
+/* Reduced motion: the first update shows in full, nothing moves. */
+@media (prefers-reduced-motion: reduce) { .relay-line { transition: none; } .side-1 .relay-line.heard { opacity: 1; transform: none; } .side-1 .relay-line.idle { opacity: 0; } .relay-dot { display: none; } }
+
+.how-points { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 20px; }
+.how-point { padding: 22px 22px 20px; border-radius: var(--radius); background: var(--surface); }
+.how-point .chip { width: 44px; height: 44px; border-radius: 14px; }
+.how-point h3 { margin: 16px 0 6px; font-size: var(--step-body); font-weight: 600; }
+.how-point p { margin: 0; color: var(--muted); font-size: var(--step-small); line-height: 1.45; }
+
+.how-say h2 { margin: 0 0 8px; font-size: var(--step-lead); font-weight: 600; letter-spacing: -0.01em; }
+.say-chips { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0 6px; }
+.say-chip { border: 0; cursor: pointer; padding: 10px 16px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); color: var(--ink); font-size: var(--step-small); transition: transform 0.25s var(--ease), background-color 0.25s var(--ease); }
+.say-chip:hover { background: color-mix(in oklab, var(--main) 16%, rgba(255, 255, 255, 0.06)); transform: translate3d(0, -1px, 0); }
+.say-chip:active { transform: scale(0.97); }
+.say-chip:focus-visible { outline: 2px solid var(--main); outline-offset: 3px; }
+.how-next { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
+.how-next button { border: 0; cursor: pointer; }
+
+@media (max-width: 900px) {
+  .how-hero { grid-template-columns: 1fr; gap: 28px; padding: 24px 18px; }
+  .how-points { grid-template-columns: 1fr 1fr; gap: 12px; }
+}
+@media (max-width: 560px) { .how-points { grid-template-columns: 1fr; } }

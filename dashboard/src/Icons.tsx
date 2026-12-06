@@ -9,6 +9,7 @@ const P: Record<string, string> = {
   notes: 'M4 3h9l3 3v11H4zM13 3v3h3M7 9h6M7 12h6M7 15h3',
   more: 'M4 10h.01M10 10h.01M16 10h.01',
   history: 'M3.5 10a6.5 6.5 0 1 0 2-4.7M3 3v3.5h3.5M10 6.5V10l2.5 2',
+  how: 'M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM10 9.5v4.5M10 6.5h.01',
   plus: 'M10 4v12M4 10h12',
   copy: 'M7 7h9v9H7zM4 13V4h9',
   handoff: 'M3 10h10M9 6l4 4-4 4M16 4v12',

@@ -7,6 +7,7 @@ import { Icon } from './Icons';
 import { Members } from './Members';
 import { History, Mine, needsYou, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
 import { Tour } from './Tour';
+import { How } from './How';
 import { undoChange, voidOffers, type Change, type Ctx as LCtx, type Phase } from './logic';
 import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, type ActionInput, type Board } from '../../core/actions';
@@ -18,9 +19,9 @@ import { Profile } from './Profile';
 
 export { Logo };
 
-const PAGES = ['overview', 'mine', 'tasks', 'prs', 'plan', 'members', 'notes', 'history'] as const;
+const PAGES = ['overview', 'mine', 'tasks', 'prs', 'plan', 'members', 'notes', 'history', 'how'] as const;
 type Page = (typeof PAGES)[number];
-const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', members: 'Members', notes: 'Notes', history: 'History' };
+const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', members: 'Members', notes: 'Notes', history: 'History', how: 'How crew works' };
 const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan']], ['Team', ['members', 'notes', 'history']]];
 const TABS: Page[] = ['overview', 'mine', 'tasks', 'prs'];
 /** "/app" is the real dashboard (crew's local server, later the hosted one); "/demo" is the sample team. */
@@ -136,7 +137,9 @@ export function App() {
   const [tour, setTour] = useState(() => {
     const forced = new URLSearchParams(location.search).has('tour');
     if (forced) history.replaceState(null, '', location.pathname + location.hash); // a shared ?tour link plays once, not on every reload
-    return forced || (!localStorage.getItem('crew:tour') && !navigator.webdriver);
+    // A first visit opens on How crew works; its button starts the tour. Later visits open where they were.
+    if (!forced && !localStorage.getItem('crew:how') && !localStorage.getItem('crew:tour') && !navigator.webdriver && !location.hash) { localStorage.setItem('crew:how', 'seen'); history.replaceState(null, '', `${location.pathname}${location.search}#how`); }
+    return forced;
   });
   const [colours, setColours] = useState<{ main: string; accent: string }>(savedColours);
   const [intro] = useState(() => !sessionStorage.getItem('crew:intro'));
@@ -375,6 +378,7 @@ export function App() {
       onChange={(v) => { setViewAs(v); say({ text: `Now viewing as ${firstName(v)}.` }); }} />
   );
   const page = {
+    how: <How {...ctx} startTour={() => { localStorage.setItem('crew:how', 'seen'); setTour(true); }} copied={(t) => say({ text: `Copied “${t}”. Say it to Claude in your repo.` })} />,
     overview: <Overview {...ctx} />, mine: <Mine {...ctx} />, tasks: <Tasks {...ctx} />, prs: <PRs {...ctx} />,
     plan: <Plan {...ctx} />, history: <History {...ctx} />, members: <Members main={colours.main} tasks={tasks} go={go} sub={route.sub} />, notes: <Notes {...ctx} />,
   }[route.page];
@@ -414,6 +418,7 @@ export function App() {
             ))}
           </nav>
           <div className="side-foot">
+            <a href="#how" className="nav-item how-link" aria-current={route.page === 'how' ? 'page' : undefined}><Icon name="how" /><span>How crew works</span></a>
             <button type="button" className="tour-again" onClick={() => setTour(true)}>Take the tour</button>
             <div className="me">
               {live ? (
@@ -457,7 +462,7 @@ export function App() {
         <>
           <div className="sheet-scrim" onClick={() => setMore(false)} />
           <div ref={moreRef} className="sheet glass" role="dialog" aria-modal="true" aria-label="More sections">
-            <div role="list">{(['plan', 'members', 'notes', 'history'] as Page[]).map(navItem)}</div>
+            <div role="list">{(['plan', 'members', 'notes', 'history', 'how'] as Page[]).map(navItem)}</div>
             <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}{live && <button type="button" className="tour-again" onClick={() => { setMore(false); setProfile(true); }}>Your profile</button>}<button type="button" className="tour-again" onClick={() => { setMore(false); setTour(true); }}>Take the tour</button></div>
           </div>
         </>
