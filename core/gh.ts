@@ -1,11 +1,12 @@
 // The only way crew talks to GitHub. Writes are limited to a short list of routes on one repo: issues, comments,
-// milestones, pinning the crew board, and your own 👀 reaction on a note. Never code, branches, merges or settings.
+// milestones, pinning the crew board, your own 👀 reaction on a note, and the written plan (docs/plan.md, by a lead).
+// Never code, merges or settings. The only branch it makes is crew-plan-*, when main is locked.
 // The only delete is taking back your own 👀 (write.ts only ever sends the id of the signed-in person's reaction).
 
 export interface Repo { owner: string; name: string }
 export interface GitHub {
   graphql<T = any>(query: string, variables?: Record<string, unknown>): Promise<T>;
-  rest<T = any>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T>;
+  rest<T = any>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T>;
 }
 
 const ROUTES: [string, RegExp][] = [
@@ -18,9 +19,22 @@ const ROUTES: [string, RegExp][] = [
   ['PATCH', /^issues\/comments\/\d+$/],
   ['POST', /^issues\/comments\/\d+\/reactions$/],
   ['DELETE', /^issues\/comments\/\d+\/reactions\/\d+$/],
+  // The written plan, and nothing else in the repo: read it, save it, or (when main is locked) propose it in a PR.
+  ['GET', /^contents\/docs\/plan\.md(\?ref=[\w./-]+)?$/],
+  ['GET', /^commits\?path=docs\/plan\.md&per_page=\d{1,3}$/],
+  ['PUT', /^contents\/docs\/plan\.md$/],
+  ['GET', /^git\/ref\/heads\/[\w./-]+$/],
+  ['POST', /^git\/refs$/],
+  ['POST', /^pulls$/],
 ];
+/** A new branch or pull request is only ever the plan's own crew-plan-* branch. */
+const PLAN_BRANCH = /^crew-plan-[a-z0-9-]{1,60}$/;
+const bodyOk = (method: string, path: string, body: any) =>
+  method === 'POST' && path === 'git/refs' ? typeof body?.ref === 'string' && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, '')) && body.ref.startsWith('refs/heads/')
+    : method === 'POST' && path === 'pulls' ? typeof body?.head === 'string' && PLAN_BRANCH.test(body.head)
+      : true;
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
-export const allowed = (method: string, path: string) => ROUTES.some(([m, re]) => m === method && re.test(path));
+export const allowed = (method: string, path: string, body?: unknown) => ROUTES.some(([m, re]) => m === method && re.test(path)) && bodyOk(method, path, body);
 /** GraphQL: reads, plus the one mutation that pins the crew board. */
 export const allowedQuery = (q: string) => /^\s*query\b/.test(q) || /^\s*mutation PinBoard\(\$id: ID!\) \{ pinIssue\(input: \{issueId: \$id\}\) \{ issue \{ number \} \} \}\s*$/.test(q);
 
@@ -54,7 +68,7 @@ export function github(token: string, repo: Repo, f: typeof fetch = fetch, api =
       return out.data;
     },
     async rest(method, path, body) {
-      if (!allowed(method, path)) throw new GitHubError('crew blocked a GitHub call it does not allow.');
+      if (!allowed(method, path, body)) throw new GitHubError('crew blocked a GitHub call it does not allow.');
       return call(method, `${api}/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/${path}`, body);
     },
   };

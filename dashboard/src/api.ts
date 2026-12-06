@@ -50,6 +50,11 @@ export type Saved = { ok: boolean; error?: string; activity?: string; warning?: 
 export const sendAction = (action: ActionInput, confirmed: boolean, base?: string) =>
   call<Saved>('/api/action', { method: 'POST', body: JSON.stringify({ action, confirmed, base }) });
 
+/** Earlier versions of docs/plan.md, newest first, and one version's text. Read on demand, never polled. */
+export type PlanVersion = { sha: string; by: string; at: string; message: string };
+export const loadPlanHistory = () => call<{ versions: PlanVersion[] }>('/api/plan/history').then((r) => r.versions || []);
+export const loadPlanVersion = (sha: string) => call<{ text: string }>(`/api/plan/version?sha=${encodeURIComponent(sha)}`).then((r) => r.text || '');
+
 /** Hosted only: the repos this person can open (the crew App is installed on them), and where to install it. */
 export type Repos = { login: string; repos: { owner: string; name: string; private: boolean }[]; install: string };
 export const loadRepos = () => call<Repos>('/api/repos');

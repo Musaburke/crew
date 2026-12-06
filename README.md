@@ -13,12 +13,12 @@ When two or three people each have Claude writing code in the same repo, things 
 ## What it does
 
 - **Team status at the start of every session.** Clashes, reviews waiting for you and stale work come first, then who is on what and what is free to pick up. After time away it leads with "since you were last here".
-- **Clash check before you start.** `/crew:start` looks at everyone's open work and stops if the issue would touch files someone else is changing, with three ways forward.
+- **Clash check before you start.** Before a task starts, crew looks at everyone's open work and stops if it would touch files someone else is changing, with three ways forward.
 - **Visible from minute one.** Starting a task pushes a branch and opens a draft pull request, so the team sees the claim at once.
 - **Alerts while you work, only when something is new.** A new clash, a review request, `main` changing a file you are editing, a shared file or the contract changing, or commits left unpushed for half an hour: Claude hears about it once, on your next message. Nothing is added when nothing is new.
 - **A live clash catch.** Before Claude edits a file a teammate's open pull request is also changing, it asks once.
-- **Claude knows crew so you don't have to.** Each session gives Claude a short guide to every crew command, so it suggests the right one at the right moment (resume your paused work, finish, ask for review, catch up) without you reading this page.
-- **A guard on every edit.** No edits, commits or pushes on `main`, no force-pushes. Before Claude changes a file in someone else's area or a shared file, it asks you (or warns, or stays quiet: `/crew:guard ask|warn|off`).
+- **Claude knows crew so you don't have to.** Each session gives Claude a short guide to crew, so it does the right thing at the right moment (sets up your task, resumes paused work, sends it for review, catches you up) without you reading this page.
+- **A guard on every edit.** No edits, commits or pushes on `main`, no force-pushes. Before Claude changes a file in someone else's area or a shared file, it asks you (or warns, or stays quiet: say "just warn me" or "turn the area check off").
 - **Shared notes Claude reads.** Decisions, gotchas and agreed data shapes live in `docs/`, and Claude writes to them when it finishes a task.
 - **A pull request check.** Linked issue, area label, shared files and secrets, using the rules on your main branch.
 - **A status line** under your own: `crew · you #14 · Jon #12 · ⚠ clash types.ts · 1 review for you · guard ask`.
@@ -42,9 +42,23 @@ Say no and crew stays off in that repo and never asks again (it asks at most twi
 
 Needs git. Node 20+ is downloaded into your own folder if it's missing (no password), and the GitHub CLI is optional: crew uses it when it's signed in, else its own sign-in. Works on macOS, Linux and Windows (WSL too).
 
+### Joining a team that already uses crew
+
+1. Pull the latest `main` of the repo.
+2. Open the repo folder in Claude Code. It asks whether to install the **crew** plugin (the repo asks for it): say yes. No prompt? Type `/plugin marketplace add Musaburke/crew`, then `/plugin install crew@crew`.
+3. Open a new chat. If crew needs you signed in to GitHub, Claude shows a code: paste it on the GitHub page that opens and click **Authorize**.
+4. That's it. The team dashboard opens by itself the first time. Tell Claude what you want to work on.
+
 ## Using it
 
-You don't type crew commands: ask Claude in plain words and it runs the right one. "What should I work on?", "start #12", "I'm stopping for today", "I'm done", "review Ana's PR", "it's approved, merge it", "open the dashboard", "here's our plan".
+You don't need to know any of crew's words. Just work with Claude as usual:
+
+- Ask for something new ("add a login page") and Claude sets it up as a task, so the team sees you're on it, then gets going.
+- When the work looks done, Claude offers once to send it for review. When it's approved and the checks pass, Claude offers to merge it.
+- Your first chat opens the team dashboard by itself, with a How crew works page and a short Get set up list. A lead with no plan yet gets one offer to set it up ("tell me what you're building and by when").
+- Leads can change the plan and anyone's tasks; everyone else changes their own. The same rule holds in the dashboard and through Claude.
+
+Plain words work too: "what should I work on?", "I'm stopping for today", "review Ana's PR", "open the dashboard", "here's our plan".
 
 | Skill | What it does |
 | --- | --- |
@@ -65,10 +79,12 @@ Each is also a slash command (`/crew:status`), and teammates without Claude Code
 
 ## Dashboard
 
-Say "open the dashboard" and Claude opens it in your browser: Overview, your tasks, every task by person, pull requests, the plan as a roadmap, members and how their work overlaps, notes and history. Changes you make there (who has a task, dates, phases, new tasks, notes, accepting a handover) go straight to GitHub as you, so everyone sees the same thing.
+Say "open the dashboard" and Claude opens it in your browser: Overview, your tasks, every task by person, pull requests, the plan as a roadmap, members and how their work overlaps, notes and history. Changes you make there (who has a task, dates, phases, the written plan for leads, new tasks, notes, accepting a handover) go straight to GitHub as you, so everyone sees the same thing.
 
 - **On your computer** by default: a local server signed in as you (through gh, or crew's own sign-in). No token leaves your machine.
 - **Hosted, on any device** once a repo admin installs the [crew dashboard GitHub App](https://github.com/apps/crew-dashboard/installations/new) on the repo (once, only that repo). Then "open the dashboard" opens https://crew-dashboard.muburke07.workers.dev, everyone signs in with GitHub, and phones can add it to the Home Screen. It acts as each person with their own GitHub access, sees only repos the App is installed on, and stores nothing on the server: the sign-in lives in an encrypted cookie in your browser, and signing out revokes it.
+- The written project plan is `docs/plan.md`. Leads edit it on the Plan page (one commit to `main`, or a pull request if `main` is protected), and **History** shows every earlier version and what each save changed, with Restore for leads.
+- **Customise** on Overview moves or hides its blocks, for you only.
 - GitHub is the only store: tasks are issues, phases are milestones, notes are comments on a pinned "crew board" issue.
 - Every change is checked against the team's rules again on fresh GitHub data before it's written, so nobody overwrites someone else's change.
 - Leads (`leads` in `crew.json`) can hand out any task and change the plan; everyone else changes their own work.

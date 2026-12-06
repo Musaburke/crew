@@ -2,7 +2,7 @@
 // local server. Sign-in is the "crew dashboard" GitHub App acting as each person (user tokens), so people only ever
 // see repos they can already see on GitHub, and only where the App is installed.
 // Nothing is stored on the server: the tokens live in an encrypted, HttpOnly cookie in the person's own browser.
-import { github, readSnapshot, perform, parseAction, GitHubError } from '../../core/server';
+import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt } from '../../core/server';
 import { seal, unseal, type Session } from './session';
 import { appJwt } from './jwt';
 
@@ -153,6 +153,9 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
       const r = await cachedRead(key, gh, repo, url.searchParams.has('fresh'));
       return json(r.snap, 200, extra);
     }
+    // Earlier versions of the written plan: read only, as the person, straight from git.
+    if (url.pathname === '/api/plan/history' && req.method === 'GET') return json({ versions: await planHistory(gh) }, 200, extra);
+    if (url.pathname === '/api/plan/version' && req.method === 'GET') return json({ text: await planAt(gh, url.searchParams.get('sha') || '') }, 200, extra);
     if (url.pathname === '/api/action' && req.method === 'POST') {
       const len = Number(req.headers.get('content-length') || 0);
       if (len > 64 * 1024) return json({ ok: false, error: 'That change is too big.' }, 413, extra);

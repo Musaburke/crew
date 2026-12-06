@@ -19,6 +19,23 @@ const ALL_STATE_LABELS = ['doing', 'paused', 'crew:review'];
 const safeText = (s: string) => s.replace(/<!--/g, '&lt;!--').replace(/-->/g, '--&gt;');
 const PIN = 'mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }';
 
+const b64 = (text: string) => { const bytes = new TextEncoder().encode(text); let bin = ''; for (const x of bytes) bin += String.fromCharCode(x); return btoa(bin); };
+/** Save docs/plan.md on main as one commit. When main is protected, the same change goes on a crew-plan-* branch
+ * with a pull request instead. Returns the PR number in that case. */
+export async function savePlan(gh: GitHub, main: string, text: string, me: string, now = Date.now()): Promise<{ pr?: number }> {
+  const at = async (ref: string) => { try { return (await gh.rest('GET', `contents/docs/plan.md?ref=${ref}`))?.sha as string; } catch (e) { if (e instanceof GitHubError && e.status === 404) return undefined; throw e; } };
+  const put = async (branch: string) => { const sha = await at(branch); await gh.rest('PUT', 'contents/docs/plan.md', { message: 'Update the project plan', content: b64(text), branch, ...(sha ? { sha } : {}) }); };
+  try { await put(main); return {}; } catch (e) {
+    if (!(e instanceof GitHubError) || ![403, 409, 422].includes(e.status)) throw e;
+  }
+  const head = (await gh.rest('GET', `git/ref/heads/${main}`)).object.sha;
+  const branch = `crew-plan-${me.toLowerCase().replace(/[^a-z0-9-]/g, '')}-${now.toString(36)}`;
+  await gh.rest('POST', 'git/refs', { ref: `refs/heads/${branch}`, sha: head });
+  await put(branch);
+  const pr = await gh.rest('POST', 'pulls', { title: 'Update the project plan', head: branch, base: main, body: 'Changed in the crew dashboard. Main is protected, so this waits for a review.' });
+  return { pr: pr.number };
+}
+
 export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { base?: string; confirmed?: boolean; now?: number; cached?: Cached | null } = {}): Promise<Outcome> {
   const t0 = opts.now ?? Date.now();
   const recent = opts.cached && t0 - opts.cached.at < 10000 ? opts.cached : null;
@@ -45,7 +62,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
     if (opts.base && opts.base !== issue.updatedAt) return { ok: false, error: `#${n} changed on GitHub since you opened it. Showing the latest now.` };
   }
 
-  const r = runAction(a, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases }, actor, ctx, opts.confirmed);
+  const r = runAction(a, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases, planDoc: snap.planDoc }, actor, ctx, opts.confirmed);
   if (!r.ok) return { ok: false, error: r.error || r.confirm || 'That change isn’t allowed.' };
   if (r.unchanged) return { ok: true, activity: '' };
   const done = { ok: true as const, activity: r.activity, ...(r.warning ? { warning: r.warning } : {}) };
@@ -55,6 +72,11 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       const body = writeDue('', a.due);
       const made = await gh.rest('POST', 'issues', { title: r.value.tasks.at(-1)!.title, body, assignees: a.assignee ? [a.assignee] : [], ...(a.phase ? { milestone: a.phase } : {}) });
       return { ...done, activity: `added #${made.number} ${made.title}`, number: made.number };
+    }
+    case 'setPlan': {
+      const main = raw.config.mainBranch || 'main';
+      const out = await savePlan(gh, main, r.value.planDoc || '', snap.me);
+      return out.pr ? { ...done, activity: `proposed a plan change in PR #${out.pr}`, warning: `${main} is protected, so the change is a pull request (#${out.pr}). It shows here once it is merged.` } : done;
     }
     case 'createPhase': {
       const p = r.value.phases.at(-1)!;

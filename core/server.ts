@@ -5,7 +5,8 @@ export { perform, postOnce, type Outcome, type CliNote } from './write';
 export { parseAction } from './actions';
 // For tests and the plugin's own scripts.
 export { buildSnapshot, parseConfig, membersOf, QUERY, readHandoff } from './snapshot';
-export { issuePatch } from './write';
+export { issuePatch, savePlan } from './write';
 export { allowed, allowedQuery } from './gh';
 export { marker, readMarker, readMarkers, readDue, writeDue, writeTick, readChecklist, stripMarkers } from './markers';
 export { runAction, reverseOf } from './actions';
+export { planHistory, planAt, type PlanVersion } from './plan';

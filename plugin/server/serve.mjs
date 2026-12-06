@@ -10,8 +10,9 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { github, readSnapshot, perform, parseAction, GitHubError } from './core.mjs';
+import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt } from './core.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -20,8 +21,25 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 const CSP = "default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 /** Start the server. Resolves with { port, key, close } once it listens. */
-export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toString('hex'), onIdle = () => process.exit(0) }) {
-  const gh = github(token, repo);
+/** A fresh token from crew's own sign-in (refreshed when old) or gh: GitHub sign-ins can expire while a tab stays open. */
+function renewToken() {
+  const r = spawnSync(process.execPath, [path.join(HERE, '..', 'scripts', 'crew.mjs'), 'gh', 'auth', 'token'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toString('hex'), onIdle = () => process.exit(0), renew = renewToken }) {
+  // On a 401, get a fresh token once and try again, so a dashboard left open past the sign-in's 8 hours keeps working.
+  let inner = github(token, repo);
+  const retry = (pick) => async (...a) => {
+    try { return await pick(inner)(...a); } catch (e) {
+      if (!(e instanceof GitHubError) || e.status !== 401) throw e;
+      const t = renew();
+      if (!t || t === token) throw e;
+      token = t; inner = github(t, repo);
+      return pick(inner)(...a);
+    }
+  };
+  const gh = { graphql: retry((g) => g.graphql), rest: retry((g) => g.rest) };
   let last = Date.now();
   let cache = null; // { at, promise }: several tabs asking at once share one GitHub call
   const read = (fresh = false) => {
@@ -50,6 +68,8 @@ export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toSt
       if (given.length !== key.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(key))) return send(401, { error: 'This dashboard link has expired. Ask Claude to open the dashboard again.' });
       try {
         if (req.method === 'GET' && url.pathname === '/api/snapshot') return send(200, await snapshot(url.searchParams.has('fresh')));
+        if (req.method === 'GET' && url.pathname === '/api/plan/history') return send(200, { versions: await planHistory(gh) });
+        if (req.method === 'GET' && url.pathname === '/api/plan/version') return send(200, { text: await planAt(gh, url.searchParams.get('sha') || '') });
         if (req.method === 'POST' && url.pathname === '/api/action') {
           const body = await readBody(req);
           const action = parseAction(body?.action);

@@ -17,7 +17,7 @@ export function decide(input, ctx) {
     const cmd = String(input.tool_input?.command || '');
     if (onMain && ctx.root) {
       const hit = shellWrite(cmd, ctx.root, input.cwd || ctx.root);
-      if (hit) return deny(`You are on ${main}, and this command changes ${hit}. Start a task first (/crew:start), then change files on your own branch.`);
+      if (hit) return deny(`You are on ${main}, and this command changes ${hit}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
     }
     // Look at each simple command on its own, so "git status && echo -f" never trips the force check.
     for (const part of cmd.split(/&&|\|\||;|\||\n/)) {
@@ -35,21 +35,21 @@ export function decide(input, ctx) {
         const dest = (w) => w.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '');
         const targets = words.slice(words.indexOf('push') + 1).filter((w) => w && !w.startsWith('-'));
         if (targets.some((w) => dest(w) === main))
-          return deny(`Never push to ${main}. Open a pull request instead (/crew:finish).`);
+          return deny(`Never push to ${main}. Open a pull request instead (the crew finish skill does it).`);
         // No refspec given: git pushes to @{push}, which can be main (push.default=upstream with main as upstream).
         if (targets.length <= 1 && ctx.pushDest && ctx.pushDest.replace(/^[^/]+\//, '') === main)
           return deny(`This branch pushes to ${main} by default. Push to your own branch: git push -u origin HEAD:<your-branch>.`);
-        if (onMain) return deny(`You are on ${main}. Start a task first (/crew:start) so the work goes on its own branch.`);
+        if (onMain) return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
       }
       if (onMain && ['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am'].includes(sub) && !/--ff-only/.test(c))
-        return deny(`You are on ${main}. Start a task first (/crew:start) so the work goes on its own branch.`);
+        return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
     }
     return null;
   }
 
   // File edits.
   if (rel == null) return null; // outside this repo
-  if (onMain) return deny(`You are on ${main}. Start a task first (/crew:start), then edit on your own branch.`);
+  if (onMain) return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
   if (mode === 'off') return null;
   // A teammate's open PR changes this file too: ask once per file on this branch, before the clash grows.
   const other = ctx.others?.get(rel);
@@ -67,7 +67,7 @@ export function decide(input, ctx) {
     why = `${rel} is in the ${area} area${owner ? `, which is ${owner.name}'s` : ''}.`;
   }
   if (!why) return null;
-  const tip = 'Guard mode is "ask". Switch with /crew:guard warn or /crew:guard off.';
+  const tip = 'To stop these questions, tell Claude "just warn me about other areas" or "turn the area check off".';
   if (mode === 'warn') return { warn: `${why} (guard: warn)` };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Allow this edit? ${tip}` } };
 }

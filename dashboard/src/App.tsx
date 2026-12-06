@@ -7,6 +7,8 @@ import { Icon } from './Icons';
 import { Members } from './Members';
 import { History, Mine, needsYou, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
 import { Tour } from './Tour';
+import { How } from './How';
+import { Setup } from './Setup';
 import { undoChange, voidOffers, type Change, type Ctx as LCtx, type Phase } from './logic';
 import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, type ActionInput, type Board } from '../../core/actions';
@@ -18,9 +20,9 @@ import { Profile } from './Profile';
 
 export { Logo };
 
-const PAGES = ['overview', 'mine', 'tasks', 'prs', 'plan', 'members', 'notes', 'history'] as const;
+const PAGES = ['overview', 'mine', 'tasks', 'prs', 'plan', 'members', 'notes', 'history', 'how'] as const;
 type Page = (typeof PAGES)[number];
-const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', members: 'Members', notes: 'Notes', history: 'History' };
+const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', members: 'Members', notes: 'Notes', history: 'History', how: 'How crew works' };
 const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan']], ['Team', ['members', 'notes', 'history']]];
 const TABS: Page[] = ['overview', 'mine', 'tasks', 'prs'];
 /** "/app" is the real dashboard (crew's local server, later the hosted one); "/demo" is the sample team. */
@@ -112,8 +114,9 @@ export function App() {
   // Someone not in crew.json can look but not change anything: the rules treat them as a member of nothing.
   const actor = { login: me.login, role: me.role };
   const [phases, setPhases] = useState<Phase[]>(snap.phases);
+  const [planDoc, setPlanDoc] = useState(snap.planDoc);
   // Everything the pages show comes from here: sample data in /demo, GitHub's snapshot in the real dashboard.
-  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, clashes: snap.clashes, phases, planDoc: snap.planDoc };
+  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, clashes: snap.clashes, phases, planDoc };
   const LCTX: LCtx = { today: snap.today, team: snap.team.map((p) => ({ login: p.login, name: p.name, role: p.role })), phases, branches: live ? snap.branches : undefined };
 
   const [tasks, setTasksState] = useState<Task[]>(() => voidOffers(snap.tasks, LCTX));
@@ -136,7 +139,9 @@ export function App() {
   const [tour, setTour] = useState(() => {
     const forced = new URLSearchParams(location.search).has('tour');
     if (forced) history.replaceState(null, '', location.pathname + location.hash); // a shared ?tour link plays once, not on every reload
-    return forced || (!localStorage.getItem('crew:tour') && !navigator.webdriver);
+    // A first visit opens on How crew works; its button starts the tour. Later visits open where they were.
+    if (!forced && !localStorage.getItem('crew:how') && !localStorage.getItem('crew:tour') && !navigator.webdriver && !location.hash) { localStorage.setItem('crew:how', 'seen'); history.replaceState(null, '', `${location.pathname}${location.search}#how`); }
+    return forced;
   });
   const [colours, setColours] = useState<{ main: string; accent: string }>(savedColours);
   const [intro] = useState(() => !sessionStorage.getItem('crew:intro'));
@@ -234,7 +239,7 @@ export function App() {
   const applySnap = (s: Snapshot) => {
     setSnapshot(s);
     setTasks(voidOffers(s.tasks, { ...LCTX, phases: s.phases, team: s.team.map((p) => ({ login: p.login, name: p.name, role: p.role })) }));
-    setNotes(s.notes); setActivity(s.activity); setPhases(s.phases); setVersion((v) => v + 1);
+    setNotes(s.notes); setActivity(s.activity); setPhases(s.phases); setPlanDoc(s.planDoc); setVersion((v) => v + 1);
   };
   // Undo here is the opposite change, sent through the same rules on GitHub's current copy (reverseOf), so it is
   // refused with a reason if the task moved on. Changes with no safe opposite simply don't offer Undo.
@@ -261,7 +266,7 @@ export function App() {
 
   /** Every change from a page, by name: checked here at once, then saved to GitHub in the real dashboard. */
   const act = (a: ActionInput, n?: number, opts: ActOpts = {}): string | null => {
-    const board = (ts: Task[]) => ({ tasks: ts, notes: notesRef.current, phases });
+    const board = (ts: Task[]) => ({ tasks: ts, notes: notesRef.current, phases, planDoc });
     if (a.name === 'deleteNote' && !opts.confirmed) {
       setConfirm({ title: 'Delete this note?', message: 'Everyone sees “Message deleted” in its place, and any replies stay.', yes: 'Delete', onYes: () => act(a, n, { ...opts, confirmed: true }) });
       return null;
@@ -274,6 +279,16 @@ export function App() {
       setVersion((v) => v + 1);
       if (live) save(a, true, undefined, r);
       else say({ text: 'Profile saved.' });
+      return null;
+    }
+    if (a.name === 'setPlan') {
+      const r = runAction(a, board(tasksRef.current), actor, lctx());
+      if (!r.ok) return r.error || 'Something is missing.';
+      if (r.unchanged) return null;
+      setPlanDoc(r.value.planDoc || '');
+      log('task', r.activity);
+      if (live) save(a, true, undefined, r);
+      else say({ text: 'Plan saved. In a real repo this is a commit to docs/plan.md.' });
       return null;
     }
     if (a.name === 'createPhase') {
@@ -355,6 +370,7 @@ export function App() {
   );
   const ctx: Ctx = {
     main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, act, live, compose, data: DATA,
+    setup: <Setup me={me} team={snap.team} phases={phases} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,
     opened, toggleOpen: (n) => setOpened((s) => {
       const next = new Set(s);
       if (next.has(n)) next.delete(n); else next.add(n);
@@ -375,6 +391,7 @@ export function App() {
       onChange={(v) => { setViewAs(v); say({ text: `Now viewing as ${firstName(v)}.` }); }} />
   );
   const page = {
+    how: <How {...ctx} startTour={() => { localStorage.setItem('crew:how', 'seen'); setTour(true); }} copied={(t) => say({ text: `Copied “${t}”. Say it to Claude in your repo.` })} />,
     overview: <Overview {...ctx} />, mine: <Mine {...ctx} />, tasks: <Tasks {...ctx} />, prs: <PRs {...ctx} />,
     plan: <Plan {...ctx} />, history: <History {...ctx} />, members: <Members main={colours.main} tasks={tasks} go={go} sub={route.sub} />, notes: <Notes {...ctx} />,
   }[route.page];
@@ -414,6 +431,7 @@ export function App() {
             ))}
           </nav>
           <div className="side-foot">
+            <a href="#how" className="nav-item how-link" aria-current={route.page === 'how' ? 'page' : undefined}><Icon name="how" /><span>How crew works</span></a>
             <button type="button" className="tour-again" onClick={() => setTour(true)}>Take the tour</button>
             <div className="me">
               {live ? (
@@ -457,7 +475,7 @@ export function App() {
         <>
           <div className="sheet-scrim" onClick={() => setMore(false)} />
           <div ref={moreRef} className="sheet glass" role="dialog" aria-modal="true" aria-label="More sections">
-            <div role="list">{(['plan', 'members', 'notes', 'history'] as Page[]).map(navItem)}</div>
+            <div role="list">{(['plan', 'members', 'notes', 'history', 'how'] as Page[]).map(navItem)}</div>
             <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}{live && <button type="button" className="tour-again" onClick={() => { setMore(false); setProfile(true); }}>Your profile</button>}<button type="button" className="tour-again" onClick={() => { setMore(false); setTour(true); }}>Take the tour</button></div>
           </div>
         </>

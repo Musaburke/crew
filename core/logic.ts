@@ -437,6 +437,20 @@ export function phaseStatus(phase: Phase, tasks: Task[], today: string, start: s
   return 'On track';
 }
 
+// ---------- the written plan ----------
+export const PLAN_MAX = 40000;
+/** A lead rewrites the written project plan (docs/plan.md). Members read it. */
+export function setPlanDoc(current: string, text: unknown, actor: Actor, ctx: Ctx, base?: string): Change<string> {
+  const allowed = can(actor, 'editPlan', null, ctx);
+  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  if (typeof text !== 'string') return { ok: false, error: 'Write the plan first.' };
+  if (base !== undefined && base.trim() !== current.trim()) return { ok: false, error: 'Someone changed the plan while you were editing. Your draft is kept: copy what you need, press Cancel to see their version, then edit again.' };
+  const next = text.replace(/\r\n/g, '\n').replace(/\s+$/, '') + '\n';
+  if (next.length > PLAN_MAX) return { ok: false, error: `Keep the plan under ${PLAN_MAX.toLocaleString('en-GB')} characters.` };
+  if (next.trim() === current.trim()) return { ok: true, value: current, activity: '', unchanged: true };
+  return { ok: true, value: next, activity: 'changed the project plan' };
+}
+
 // ---------- phases ----------
 export const GOAL_MAX = 280;
 /** A lead adds a phase (a GitHub milestone): a title, a deadline and a one-line goal. */

@@ -229,7 +229,7 @@ export function render(s, { max = 9000 } = {}) {
   if (!s.me) return L.join('\n');
   const main = s.main || 'main';
   L.push(`You are ${t(s.me)}, on ${s.branch ? `\`${t(s.branch)}\`` : 'no branch'}. Guard: ${s.guard}.`);
-  if (s.branch === main) L.push(`You are on ${main}: run /crew:start before changing any file.`);
+  if (s.branch === main) L.push(`You are on ${main}: when the user asks for work, set it up as a task yourself (crew start), then change files.`);
   if (s.behind > 0) L.push(`${main} has ${s.behind} new commit${s.behind === 1 ? '' : 's'}: merge origin/${main} into your branch soon.`);
   const next = nextStep(s);
   if (next) L.push(`Suggested next step: ${next}`);
@@ -277,7 +277,8 @@ export function urgentItems(s) {
   if (s.mainChanged?.length) out.push({ key: `main:${s.mainChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**${main} changed files you are editing:** ${changed(s.mainChanged)}. Merge origin/${main} into your branch now, before building on the old version.` });
   if (s.sharedChanged?.length) out.push({ key: `shared:${s.sharedChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**Shared file changed on ${main}:** ${changed(s.sharedChanged)}. Read the change before building against it, and merge origin/${main} to get it.` });
   for (const r of s.reviewsForMe || []) out.push({ key: `review:${r.number}`, text: `**Review for you:** PR #${r.number} ${t(r.title)}, by ${clean(r.by, 40)}. Run /crew:review ${r.number}.` });
-  for (const r of s.ready || []) out.push({ key: `ready:${r.number}`, text: `**Ready to merge:** your PR #${r.number}. Run /crew:merge.` });
+  for (const r of s.ready || []) out.push({ key: `ready:${r.number}`, text: `**Ready to merge:** your PR #${r.number} is approved and its checks pass. Ask the user once: "Merge it now?" On yes, use the crew merge skill.` });
+  for (const f of looksFinished(s)) out.push({ key: `finished:${f.pr}`, text: `**#${f.issue} looks finished?** Your draft PR #${f.pr} has had no new commits for a day. Ask the user once whether to send it for review (crew finish). If not yet, leave it.` });
   for (const u of s.unreviewed || []) out.push({ key: `unreviewed:${u.number}`, text: `**Merged without review:** PR #${u.number} ${t(u.title)}, by ${clean(u.by, 40)}. Someone should review it.` });
   for (const n of (s.unread || []).slice(0, 3)) out.push({ key: `note:${n.id}`, text: `**Note from ${clean(n.from, 40)}**${n.to === 'all' ? ' to everyone' : ''}: "${clean(n.title, 90)}". Say "open the dashboard" to read or reply.` });
   if ((s.unread || []).length > 3) out.push({ key: `notes:${s.unread.map((n) => n.id).join(',')}`, text: `${s.unread.length - 3} more unread notes in the dashboard.` });
@@ -287,6 +288,12 @@ export function urgentItems(s) {
   return out;
 }
 
+/** My draft PRs with commits but no push for a day: probably done, never sent for review. */
+export function looksFinished(s, now = Date.now()) {
+  return (s.people || []).filter((p) => p.login === s.me && p.pr?.draft && p.state !== 'paused' && p.lastPush && now - new Date(p.lastPush).getTime() > 86400000)
+    .map((p) => ({ pr: p.pr.number, issue: p.issue?.number || p.pr.number }));
+}
+
 /** One suggestion for what to do next, for Claude to offer the user. */
 export function nextStep(s) {
   const main = s.main || 'main';
@@ -294,11 +301,11 @@ export function nextStep(s) {
   const here = mine.find((p) => p.branch === s.branch);
   if (s.branch === main) {
     const paused = mine.find((p) => p.state === 'paused' && p.issue);
-    if (paused) return `resume your paused #${paused.issue.number} with /crew:start ${paused.issue.number}.`;
-    if (s.upNext?.length) return `pick up work with /crew:start (free now: ${s.upNext.slice(0, 3).map((i) => `#${i.number}`).join(', ')}).`;
-    return 'write an issue for the next piece of work, then /crew:start it.';
+    if (paused) return `your #${paused.issue.number} is paused: offer to carry on with it.`;
+    if (s.upNext?.length) return `free to pick up: ${s.upNext.slice(0, 3).map((i) => `#${i.number}`).join(', ')}.`;
+    return 'nothing free: when the user asks for new work, write an issue for it and start it.';
   }
-  if (here?.state === 'stale') return `this work has gone stale: /crew:finish it, or /crew:pause with a note so the team knows.`;
+  if (here?.state === 'stale') return `this work has gone stale: offer to send it for review, or to pause it with a note so the team knows.`;
   return null;
 }
 
@@ -316,6 +323,7 @@ export function line(s) {
   if (c) bits.push(`⚠ clash ${c.files[0].split('/').pop()}${c.files.length > 1 ? ` +${c.files.length - 1}` : ''}`);
   if (s.reviewsForMe?.length) bits.push(`${s.reviewsForMe.length} review${s.reviewsForMe.length > 1 ? 's' : ''} for you`);
   if (s.ready?.length) bits.push('ready to merge');
+  if (looksFinished(s).length) bits.push(`#${looksFinished(s)[0].issue} looks finished?`);
   if (s.unreviewed?.length) bits.push(`${s.unreviewed.length} merged unreviewed`);
   if (s.mainChanged?.length) bits.push(`⚠ ${s.main || 'main'} changed ${s.mainChanged[0].file.split('/').pop()}`);
   else if (s.sharedChanged?.length) bits.push(`shared ${s.sharedChanged[0].file.split('/').pop()} changed`);
@@ -333,7 +341,7 @@ export async function digest(root, sinceIso) {
   const day = sinceIso.slice(0, 10);
   const [merged, opened, mentions] = await Promise.all([
     gh(['pr', 'list', '--state', 'merged', '--search', `merged:>=${day}`, '--limit', '20', '--json', 'number,title,author,mergedAt'], root),
-    gh(['issue', 'list', '--state', 'open', '--search', `created:>=${day}`, '--limit', '20', '--json', 'number,title,author,createdAt'], root),
+    gh(['issue', 'list', '--state', 'open', '--search', `created:>=${day}`, '--limit', '20', '--json', 'number,title,author,createdAt,labels'], root),
     gh(['issue', 'list', '--state', 'all', '--search', `mentions:@me updated:>=${day}`, '--limit', '10', '--json', 'number,title,updatedAt'], root),
   ]);
   const since = new Date(sinceIso).getTime();
@@ -341,7 +349,8 @@ export async function digest(root, sinceIso) {
   const notes = git(['log', `--since=${sinceIso}`, '--format=- %an: %s', `origin/${cfg.mainBranch}`, '--', 'docs/decisions.md', 'docs/notes.md', 'docs/contract.md'], { cwd: root }) || '';
   const L = [`### Since you were last here (${relativeTime(sinceIso)})`];
   const m = (merged || []).filter((p) => after(p.mergedAt));
-  const o = (opened || []).filter((i) => after(i.createdAt));
+  // The crew board (the issue that holds notes) is crew's own, not a task.
+  const o = (opened || []).filter((i) => after(i.createdAt) && !(i.labels || []).some((l) => l.name === 'crew:board'));
   const at = (mentions || []).filter((i) => after(i.updatedAt));
   for (const p of m) L.push(`- Merged: PR #${p.number} ${t(p.title)}, by ${clean(nameOf(cfg, p.author?.login), 40)}`);
   // New issues only from the team: on a public repo anyone can open one.

@@ -167,8 +167,8 @@ test('alerts: keys, next step, never repeated', async () => {
   assert.equal(first.out.length, 4);
   assert.equal(fresh(items, first.notified).out.length, 0); // second message: silent
   assert.equal(fresh(items, first.notified, Date.now() + 13 * 3600000).out.length, 4); // still open after 12 h: once more
-  assert.match(nextStep({ ...s, branch: 'main', upNext: [{ number: 7 }, { number: 8 }] }), /\/crew:start \(free now: #7, #8\)/);
-  assert.match(nextStep({ ...s, branch: 'main', people: [{ login: 'm', state: 'paused', issue: { number: 2 } }] }), /resume your paused #2/);
+  assert.match(nextStep({ ...s, branch: 'main', upNext: [{ number: 7 }, { number: 8 }] }), /free to pick up: #7, #8/);
+  assert.match(nextStep({ ...s, branch: 'main', people: [{ login: 'm', state: 'paused', issue: { number: 2 } }] }), /your #2 is paused: offer to carry on with it/);
   assert.equal(nextStep(s), null);
 });
 
