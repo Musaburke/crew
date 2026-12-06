@@ -1,7 +1,7 @@
 // Doing one dashboard action for real. Read GitHub fresh, check the version the person saw, run the same rule the
 // page ran, then make the smallest GitHub change that matches. Nothing is written if any check fails.
 import { runAction, taskOf, type ActionInput } from './actions';
-import type { Ctx, Task, TaskState } from './logic';
+import { recipients, type Ctx, type Task, type TaskState } from './logic';
 import { marker, writeDue, writeTick } from './markers';
 import { BOARD_LABEL, membersOf, readSnapshot, type Raw } from './snapshot';
 import type { Snapshot } from './types';
@@ -17,6 +17,7 @@ const STATE_LABEL: Partial<Record<TaskState, string>> = { doing: 'doing', paused
 const ALL_STATE_LABELS = ['doing', 'paused', 'crew:review'];
 /** People's text can't carry markers of its own: an HTML comment opener is shown, not hidden. */
 const safeText = (s: string) => s.replace(/<!--/g, '&lt;!--').replace(/-->/g, '--&gt;');
+const pings = (to: string) => recipients(to).map((l) => `@${l} `).join('');
 const PIN = 'mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }';
 
 const b64 = (text: string) => { const bytes = new TextEncoder().encode(text); let bin = ''; for (const x of bytes) bin += String.fromCharCode(x); return btoa(bin); };
@@ -97,8 +98,8 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       const board = await ensureBoard(gh, snap.board);
       const note = r.value.notes[0];
       const text = [note.title, note.text].filter(Boolean).join('\n');
-      // A note to one person starts with @login, so GitHub notifies them. Notes to everyone mention nobody.
-      const ping = note.to !== 'all' ? `@${note.to} ` : '';
+      // A note to people starts with their @logins, so GitHub notifies each one. Notes to everyone mention nobody.
+      const ping = pings(note.to);
       const made = await gh.rest('POST', `issues/${board}/comments`, { body: `${marker('note', { kind: 'note', to: note.to, about: note.about, reply: note.replyTo })}\n${ping}${safeText(text)}` });
       return { ...done, id: String(made.id) };
     }
@@ -113,6 +114,15 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       else {
         // Only ever the signed-in person's own reaction.
         const mine = raw.reactions.get(a.id)?.get(snap.me.toLowerCase());
+        if (mine) await gh.rest('DELETE', `issues/comments/${a.id}/reactions/${mine}`);
+      }
+      return done;
+    }
+    case 'react': {
+      if (a.on) await gh.rest('POST', `issues/comments/${a.id}/reactions`, { content: '+1' });
+      else {
+        // Only ever the signed-in person's own 👍.
+        const mine = raw.thumbs.get(a.id)?.get(snap.me.toLowerCase());
         if (mine) await gh.rest('DELETE', `issues/comments/${a.id}/reactions/${mine}`);
       }
       return done;
@@ -185,7 +195,7 @@ export async function postOnce(gh: GitHub, repo: Repo, n: CliNote, opts: { now?:
   if (!r.ok) return { ok: false, error: r.error || 'That note isn’t allowed.' };
   const note = r.value.notes[0];
   const board = await ensureBoard(gh, snap.board);
-  const ping = note.to !== 'all' ? `@${note.to} ` : '';
+  const ping = pings(note.to);
   const made = await gh.rest('POST', `issues/${board}/comments`, { body: `${marker('note', { kind: 'note', to: note.to, about: note.about, reply: note.replyTo, cid: n.cid })}\n${ping}${safeText([note.title, note.text].filter(Boolean).join('\n'))}` });
   return { ok: true, activity: r.activity, id: String(made.id) };
 }

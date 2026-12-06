@@ -495,6 +495,46 @@ test('round C: unread counts notes to me or everyone, not mine, handoffs, read o
   assert.deepEqual(got.map((n) => [n.id, n.to, n.title]), [['1', 'you', 'Hello there'], ['2', 'all', 'Hello there']]);
 });
 
+test('notes to several people: read back, pinged, counted unread for each', async () => {
+  const d = fixture();
+  d.repository.board.nodes[0].comments.nodes.push(
+    comment(30, 'ana', `${marker('note', { kind: 'note', to: 'ben,cy,ghost' })}\n@ben @cy Demo Friday\nAt 4.`, '2026-12-05T10:00:00Z', { thumbs: { nodes: [{ databaseId: 71, user: { login: 'cy' } }, { databaseId: 72, user: { login: 'mallory' } }] } }),
+  );
+  const { snap } = buildSnapshot(d, repo, NOW);
+  const n = snap.notes.find((x) => x.id === '30');
+  assert.equal(n.to, 'ben,cy', 'only teammates stay named');
+  assert.equal(n.title, 'Demo Friday', 'the @pings are not part of the title');
+  assert.deepEqual(n.likedBy, ['cy'], '👍 from teammates only');
+
+  const lead = fixture(); lead.viewer.login = 'ana';
+  let { gh, writes } = fakeGitHub(lead);
+  let out = await perform(gh, repo, { name: 'postNote', text: 'Standup at 10', to: 'ben,cy' }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.match(writes[0][2].body, /^<!-- crew:note kind=note to=ben%2Ccy -->\n@ben @cy Standup at 10/);
+  assert.equal(parseAction({ name: 'postNote', text: 'x', to: 'ben,cy' }).to, 'ben,cy');
+  assert.equal(parseAction({ name: 'postNote', text: 'x', to: 'ben, cy' }), null);
+  assert.equal(parseAction({ name: 'postNote', text: 'x', to: 'a,b,c,d,e,f,g,h,i' }), null, 'nine is too many');
+
+  const c = (id, attrs) => ({ databaseId: id, author: { login: 'ana' }, createdAt: '2026-12-06T10:00:00Z', body: `${marker('note', attrs)}\n@ben @cy Hello\nmore`, reactions: { nodes: [] } });
+  const team = (l) => ['ana', 'ben', 'cy'].includes(l);
+  const got = unreadFrom([c(1, { kind: 'note', to: 'ben,cy' }), c(2, { kind: 'note', to: 'cy' })], 'ben', team, Date.parse('2026-12-06T12:00:00Z'));
+  assert.deepEqual(got.map((x) => [x.id, x.to, x.title]), [['1', 'you', 'Hello']]);
+});
+
+test('👍: a teammate adds or takes back only their own', async () => {
+  const d = fixture();
+  d.repository.board.nodes[0].comments.nodes[0].thumbs = { nodes: [{ databaseId: 81, user: { login: 'ben' } }, { databaseId: 82, user: { login: 'cy' } }] };
+  let { gh, writes } = fakeGitHub(d);
+  let out = await perform(gh, repo, { name: 'react', id: '20', on: false }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.deepEqual(writes, [['DELETE', 'issues/comments/20/reactions/81', undefined]], 'ben takes back his own, never cy’s');
+  ({ gh, writes } = fakeGitHub(fixture()));
+  out = await perform(gh, repo, { name: 'react', id: '20', on: true }, { now: NOW });
+  assert.deepEqual(writes, [['POST', 'issues/comments/20/reactions', { content: '+1' }]]);
+  assert.deepEqual(reverseOf({ name: 'react', id: '20', on: true }, { tasks: [], notes: [], phases: [] }, { tasks: [], notes: [], phases: [] }), { name: 'react', id: '20', on: false });
+  assert.equal(parseAction({ name: 'react', id: 'x', on: true }), null);
+});
+
 test('round C: the outbox keeps what failed to send and drops what GitHub refused', async () => {
   const { mkdtempSync } = await import('node:fs');
   const { execFileSync } = await import('node:child_process');

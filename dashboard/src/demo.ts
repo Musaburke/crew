@@ -102,9 +102,10 @@ export const demoNotes: Note[] = [
   { id: 'r2', kind: 'note', who: 'jon', to: 'amira', about: '#14', title: 'It’s 0 for direct. I left a comment on the type so nobody guesses.', text: '', ago: 27, replyTo: 'n1', readBy: ['amira'] },
   { id: 'r3', kind: 'note', who: 'amira', to: 'jon', about: '#14', title: 'Perfect, thanks. Showing “Direct” for 0 then.', text: '', ago: 25, replyTo: 'n1', readBy: ['jon'] },
   { id: 'h1', kind: 'handoff', who: 'jon', to: 'all', about: '#12', claude: true, title: 'Handoff · Flight price API', text: '', ago: 52, handoff: { done: 'Prices are cached for 10 minutes. Cache key includes the currency.', next: 'Retry once when the API returns 429, then show a friendly error.', watch: 'types.ts is shared with Amira. The test key runs out on 31 Dec.' } },
-  { id: 'n2', kind: 'note', who: 'priya', to: 'all', title: 'Away until Monday', text: 'The airport picker is free to take if anyone wants it. My notes are on #9.', ago: 300 },
+  { id: 'n2', kind: 'note', who: 'priya', to: 'all', title: 'Away until Monday', text: 'The airport picker is free to take if anyone wants it. My notes are on #9.', ago: 300, likedBy: ['amira'] },
+  { id: 'n4', kind: 'note', who: 'amira', to: 'jon,priya', title: 'Demo on Friday at 4?', text: 'I can show search and the results rows. Say if that time is bad.', ago: 420, likedBy: ['priya'] },
   { id: 'h2', kind: 'handoff', who: 'amira', to: 'all', about: '#14', claude: true, title: 'Handoff · Results page', text: '', ago: 960, handoff: { done: 'Rows show price, airline, stops and flight time.', next: 'Empty state when nothing matches, then sort by price.', watch: 'Waiting on Jon’s stops field before the row can show it.' } },
-  { id: 'd1', kind: 'decision', who: 'jon', to: 'all', title: 'Plain Map for the price cache', text: 'A few lines of code beat adding a caching library for this.', ago: 1100 },
+  { id: 'd1', kind: 'decision', who: 'jon', to: 'all', title: 'Plain Map for the price cache', text: 'A few lines of code beat adding a caching library for this.', ago: 1100, likedBy: ['amira', 'priya'] },
   { id: 'n3', kind: 'note', who: 'jon', to: 'all', title: 'The price API allows 50 calls a minute', text: 'Searches past that return 429. The cache keeps us well under.', ago: 1150 },
   { id: 'd2', kind: 'decision', who: 'amira', to: 'all', title: 'Prices shown in the traveller’s currency', text: 'Converted once on the server, so every row agrees.', ago: 2600 },
 ];
@@ -197,9 +198,9 @@ Find cheap flights.
 export const demoActivity: Activity[] = [
   { who: 'amira', kind: 'commit', text: 'Show stops and flight time on each row', ago: 4 },
   { who: 'jon', kind: 'commit', text: 'Cache prices for 10 minutes', ago: 22 },
-  { who: 'jon', kind: 'note', text: 'left you a note on #14', ago: 38 },
+  { who: 'jon', kind: 'note', text: 'left Amira a note on #14', ago: 38 },
   { who: 'jon', kind: 'handoff', text: 'left a handoff on #12', ago: 52 },
-  { who: 'jon', kind: 'pr', text: 'asked you to review PR #16, Currency switcher', ago: 70 },
+  { who: 'jon', kind: 'pr', text: 'asked Amira to review PR #16, Currency switcher', ago: 70 },
   { who: 'amira', kind: 'task', text: 'picked up #21 Deploy to Cloudflare', ago: 180 },
   { who: 'priya', kind: 'note', text: 'is away until Monday', ago: 300 },
 ];

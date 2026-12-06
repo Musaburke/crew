@@ -144,6 +144,7 @@ export function App() {
   const [picker, setPicker] = useState<'side' | 'top' | null>(null);
   const [more, setMore] = useState(false);
   const [keys, setKeys] = useState(false);
+  const [picked, setPicked] = useState(() => localStorage.getItem('crew:colours-picked') === '1');
   const [tour, setTour] = useState(() => {
     const forced = new URLSearchParams(location.search).has('tour');
     if (forced) history.replaceState(null, '', location.pathname + location.hash); // a shared ?tour link plays once, not on every reload
@@ -280,7 +281,7 @@ export function App() {
       setConfirm({ title: 'Delete this note?', message: 'Everyone sees “Message deleted” in its place, and any replies stay.', yes: 'Delete', onYes: () => act(a, n, { ...opts, confirmed: true }) });
       return null;
     }
-    if (a.name === 'postNote' || a.name === 'deleteNote' || a.name === 'markRead') return runNotes(a, opts);
+    if (a.name === 'postNote' || a.name === 'deleteNote' || a.name === 'markRead' || a.name === 'react') return runNotes(a, opts);
     if (a.name === 'setProfile') {
       const r = runAction(a, board(tasksRef.current), actor, lctx());
       if (!r.ok) return r.error || 'Something is missing.';
@@ -323,8 +324,9 @@ export function App() {
     setNotes(r.value.notes);
     // Reading a note is yours alone: no toast. A reply sent from the thread shows up in the chat itself, so no toast
     // there either (a failure still shows).
-    const quiet = a.name === 'markRead' || (a.name === 'postNote' && Boolean(a.replyTo) && Boolean(opts.quiet));
-    if (a.name !== 'markRead') log('note', r.activity);
+    // A 👍 is yours alone too, and taking it back is one more tap: no toast, no Undo, nothing in the activity list.
+    const quiet = a.name === 'markRead' || a.name === 'react' || (a.name === 'postNote' && Boolean(a.replyTo) && Boolean(opts.quiet));
+    if (a.name !== 'markRead' && a.name !== 'react') log('note', r.activity);
     if (live) { save(a, true, undefined, r, opts.undo ? undefined : { before, after: r.value }, quiet); return null; }
     if (quiet) return null;
     if (a.name === 'postNote') {
@@ -404,7 +406,7 @@ export function App() {
   );
   const ctx: Ctx = {
     main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, act, live, compose, data: DATA,
-    setup: <Setup me={me} team={snap.team} phases={phases} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,
+    setup: <Setup me={me} team={snap.team} phases={phases} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={picked || colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,
     opened, toggleOpen: (n) => setOpened((s) => {
       const next = new Set(s);
       if (next.has(n)) next.delete(n); else next.add(n);
@@ -418,7 +420,8 @@ export function App() {
     noteAbout: (t) => writeNote(t.assignee && t.assignee !== ME ? t.assignee : 'all', `#${t.number}`),
     openTask: setSheet,
   };
-  const pickColours = (m: string, a: string) => setColours({ main: m, accent: a });
+  // Choosing any pair counts as picking your colours, the default one included.
+  const pickColours = (m: string, a: string) => { setColours({ main: m, accent: a }); localStorage.setItem('crew:colours-picked', '1'); setPicked(true); };
   const viewAsSelect = (
     <Select label="Viewing as" value={viewAs} className="view-as"
       options={demoTeam.map((p) => ({ value: p.login, label: p.name, hint: p.role === 'lead' ? 'Lead: can assign anyone' : 'Member: own tasks only', dot: colourOf(p.login, colours.main) }))}

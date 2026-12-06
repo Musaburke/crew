@@ -38,7 +38,8 @@ export function Setup({ me, team, phases, tasks, repoKey, phone, coloursChosen, 
       </div>
       <div className="bar" role="img" aria-label={`${done} of ${steps.length} steps done`}><span style={{ width: `${(done / steps.length) * 100}%` }} /></div>
       <ul className="setup-list">
-        {steps.map((s) => (
+        {/* A finished step leaves the list; the count above keeps the score. */}
+        {steps.filter((s) => !s.done).map((s) => (
           <li key={s.key} className={s.done ? 'done' : ''}>
             <span className="setup-tick" aria-hidden="true">{s.done && <Icon name="check" size={14} />}</span>
             <span className="setup-words"><b>{s.title}</b><span>{s.text}</span></span>

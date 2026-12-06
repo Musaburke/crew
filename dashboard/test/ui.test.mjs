@@ -288,6 +288,64 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- Overview: one fixed layout with the Today band; Get set up drops finished steps ---
+{
+  const { page, ctx, errors } = await fresh('#overview');
+  check('overview: no Customise', (await page.locator('text=Customise').count()) === 0);
+  check('overview: greeting', /^(Morning|Afternoon|Evening), Amira\.$/.test((await page.locator('.today-hi').textContent()) || ''));
+  check('overview: away line in the sample team', ((await page.locator('.today-away').textContent()) || '').startsWith('Since '));
+  check('overview: 3 numbers in the band', (await page.locator('.today .tile').count()) === 3);
+  const steps = async () => page.locator('.setup-list li').count();
+  const before = await steps();
+  check('setup: shows for a member with steps left', before >= 1, String(before));
+  await page.click('.me .swatch');
+  await page.locator('.pairs .pair').first().click();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  check('setup: picking colours (even the default pair) takes that step off', (await page.locator('.setup-list li:has-text("Pick your colours")').count()) === 0);
+  check('no page errors (overview)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- Notes: Team tab, Decisions only, search, several people, 👍 ---
+{
+  const { page, ctx, errors } = await fresh('#notes/team');
+  const titles = async () => (await page.locator('.note-card h3').allTextContents()).join(' | ');
+  check('team: notes to everyone, read or not', (await titles()).includes('Away until Monday') && !(await titles()).includes('Demo on Friday'));
+  await page.check('text=Decisions only');
+  check('team: Decisions only', (await page.locator('.note-card').count()) === 2 && (await page.locator('.note-card.decision').count()) === 2);
+  await page.uncheck('text=Decisions only');
+  await page.fill('.note-search input', 'cache');
+  check('search: finds by words', (await titles()).includes('Plain Map') && !(await titles()).includes('Away until Monday'));
+  check('search: kept in the address', page.url().includes('q=cache'));
+  await page.fill('.note-search input', 'zzzz');
+  check('search: says when nothing matches', ((await page.locator('.empty').textContent()) || '').includes('match'));
+  await page.fill('.note-search input', '');
+  const card = page.locator('.note-card', { has: page.locator('h3:text-is("The price API allows 50 calls a minute")') });
+  await card.locator('.like').click();
+  check('like: count goes up and it is yours', (await card.locator('.like').textContent()) === '👍1' && (await card.locator('.like').getAttribute('aria-pressed')) === 'true');
+  await card.locator('.like').click();
+  check('like: tap again takes it back', (await card.locator('.like').textContent()) === '👍');
+  await page.fill('textarea[aria-label="Note"]', 'Standup moved to 10');
+  await page.click('[aria-label^="To:"]');
+  await page.click('.listbox li:has-text("Jon")');
+  await page.click('.listbox li:has-text("Priya")');
+  await page.keyboard.press('Escape');
+  check('to: several people', (await page.locator('[aria-label^="To:"] .field-value').textContent()) === 'Jon, Priya');
+  await page.click('button:has-text("Post note")');
+  await page.click('a[href="#notes/sent"]');
+  await page.waitForTimeout(300);
+  check('to: the note says who it went to', ((await page.locator('.note-card .note-who span').first().textContent()) || '').startsWith('Note to Jon and Priya'));
+  await page.click('.sidebar .view-as .field-btn');
+  await page.click('.listbox li:has-text("Priya")');
+  await page.waitForTimeout(300);
+  await page.click('a[href="#notes"]');
+  await page.waitForTimeout(300);
+  check('to: each person gets it in For you', (await titles()).includes('Standup moved to 10') && (await titles()).includes('Demo on Friday at 4?'));
+  check('no page errors (notes)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
 // --- tour ---
 {
   const { page, ctx } = await fresh('', '?tour=1');

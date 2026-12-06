@@ -48,8 +48,10 @@ function usePlacement(open: boolean, trigger: React.RefObject<HTMLElement | null
 // ---------------- Select ----------------
 export interface Option<V> { value: V; label: string; hint?: string; dot?: string; icon?: ReactNode }
 
-export function Select<V extends string | number>({ value, options, onChange, label, className = '', placeholder = 'Choose' }: {
-  value: V; options: Option<V>[]; onChange: (v: V) => void; label: string; className?: string; placeholder?: string;
+/** multi: several values joined by commas ("amira,priya"). Picking one ticks it and keeps the list open; the value
+ * `all` (Everyone) clears the ticks, and un-ticking the last one goes back to `all`. */
+export function Select<V extends string | number>({ value, options, onChange, label, className = '', placeholder = 'Choose', multi = false }: {
+  value: V; options: Option<V>[]; onChange: (v: V) => void; label: string; className?: string; placeholder?: string; multi?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -57,12 +59,17 @@ export function Select<V extends string | number>({ value, options, onChange, la
   const list = useRef<HTMLUListElement>(null);
   const typed = useRef({ s: '', t: 0 });
   const id = useId();
-  const current = options.find((o) => o.value === value);
+  const picked = multi ? String(value).split(',') : [];
+  const isOn = (o: Option<V>) => (multi ? picked.includes(String(o.value)) : o.value === value);
+  const chosen = options.filter(isOn);
+  const current = multi
+    ? chosen.length > 1 ? { ...chosen[0], label: chosen.length === 2 ? `${chosen[0].label}, ${chosen[1].label}` : `${chosen[0].label} +${chosen.length - 1}` } : chosen[0]
+    : options.find((o) => o.value === value);
   const close = () => setOpen(false);
   useDismiss(open, close, [btn, list]);
   const placed = usePlacement(open, btn, list);
 
-  const show = (at = Math.max(0, options.findIndex((o) => o.value === value))) => {
+  const show = (at = Math.max(0, options.findIndex(isOn))) => {
     setActive(at);
     setOpen(true);
   };
@@ -78,6 +85,12 @@ export function Select<V extends string | number>({ value, options, onChange, la
   const pick = (i: number) => {
     const o = options[i];
     if (!o) return;
+    if (multi && String(o.value) !== 'all') {
+      const rest = picked.filter((v) => v !== 'all');
+      const next = rest.includes(String(o.value)) ? rest.filter((v) => v !== String(o.value)) : [...rest, String(o.value)];
+      onChange((next.length ? next.join(',') : 'all') as V);
+      return; // stays open, so several people can be ticked in a row
+    }
     setOpen(false);
     btn.current?.focus();
     if (o.value !== value) onChange(o.value);
@@ -113,16 +126,16 @@ export function Select<V extends string | number>({ value, options, onChange, la
         <svg className="field-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
       {open && createPortal(
-        <ul ref={list} className="pop glass listbox" style={placed} role="listbox" tabIndex={-1} aria-label={label}
+        <ul ref={list} className="pop glass listbox" style={placed} role="listbox" tabIndex={-1} aria-label={label} aria-multiselectable={multi || undefined}
           aria-activedescendant={`${id}-${active}`} onKeyDown={onListKey}>
           {options.map((o, i) => (
-            <li key={String(o.value)} id={`${id}-${i}`} data-i={i} role="option" aria-selected={o.value === value}
-              className={`${i === active ? 'active' : ''}${o.value === value ? ' chosen' : ''}`}
+            <li key={String(o.value)} id={`${id}-${i}`} data-i={i} role="option" aria-selected={isOn(o)}
+              className={`${i === active ? 'active' : ''}${isOn(o) ? ' chosen' : ''}`}
               onPointerMove={() => setActive(i)} onClick={() => pick(i)}>
               {o.dot && <i className="opt-dot" style={{ background: o.dot }} />}
               {o.icon}
               <span className="opt-words"><span>{o.label}</span>{o.hint && <small>{o.hint}</small>}</span>
-              {o.value === value && <svg className="opt-tick" width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+              {isOn(o) && <svg className="opt-tick" width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
             </li>
           ))}
         </ul>,

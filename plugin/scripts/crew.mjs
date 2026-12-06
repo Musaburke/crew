@@ -616,20 +616,20 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     say(`Created ${made.phases} phase${made.phases === 1 ? '' : 's'} and ${made.tasks} task${made.tasks === 1 ? '' : 's'}${made.reused ? ` (${made.reused} already there, kept)` : ''}. They show in the dashboard within 30 seconds.\n${lines.join('\n')}${docLine ? `\n${docLine}` : ''}`);
   },
 
-  /** Leave a note on the crew board: crew note "<text>" --to <login|all> [--about #N] [--reply <id>].
-   * A note to one person @mentions them, so GitHub notifies them. If GitHub can't be reached it waits in the outbox. */
+  /** Leave a note on the crew board: crew note "<text>" --to <login[,login...]|all> [--about #N] [--reply <id>].
+   * A note to people @mentions each of them, so GitHub notifies them. If GitHub can't be reached it waits in the outbox. */
   async note() {
     need(root);
     const text = pos.join(' ').trim() || (opt('file') ? fs.readFileSync(opt('file'), 'utf8') : '');
-    const to = String(opt('to') || '').replace(/^@/, '');
-    if (!text || (!to && !opt('reply'))) fail('Usage: crew note "<text>" --to <github login|all> [--about #N] [--reply <note id>]');
+    const to = String(opt('to') || '').split(',').map((l) => l.trim().replace(/^@/, '')).filter(Boolean).join(',');
+    if (!text || (!to && !opt('reply'))) fail('Usage: crew note "<text>" --to <github login, or several joined by commas, or all> [--about #N] [--reply <note id>]');
     const leaks = findSecretsInText(text);
     if (leaks.length) fail(`Not posted: the note looks like it holds a secret (${leaks.map((l) => l.kind).join(', ')}). Notes are readable by everyone with access to the repo.`, 8);
     const about = opt('about') ? `#${String(opt('about')).replace(/^#/, '')}` : undefined;
     const notes = await import('./notes.mjs');
     const entry = { cid: notes.newCid(), kind: 'note', text, to: to || 'all', ...(about ? { about } : {}), ...(opt('reply') ? { replyTo: String(opt('reply')) } : {}) };
     const r = await notes.send(root, entry);
-    if (r.ok) return say(`Posted to the crew board${to && to !== 'all' ? ` (GitHub will notify ${to})` : ''}.`);
+    if (r.ok) return say(`Posted to the crew board${to && to !== 'all' ? ` (GitHub will notify ${to.split(',').join(', ')})` : ''}.`);
     if (!r.keep) fail(`Not posted: ${r.error}`);
     notes.queue(root, entry);
     say(`GitHub couldn't be reached (${r.error}). Saved in the outbox; crew sends it at the next chat start, never twice.`);
@@ -770,7 +770,7 @@ Commands:
                     (asks before running new or changed crew.json commands: --trust-commands)
   merge [--urgent]  squash-merge your approved, green PR
   guard [mode]      ask | warn | off, for edits outside your area
-  note "<text>" --to <login|all> [--about #N] [--reply <id>]
+  note "<text>" --to <login[,login]|all> [--about #N] [--reply <id>]
                     leave a note on the crew board (one person gets a GitHub ping)
   outbox            send notes and handoffs that could not be posted yet
   dashboard [--local]  open the team dashboard (hosted if the crew App is installed)

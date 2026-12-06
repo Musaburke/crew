@@ -1,6 +1,6 @@
 // Every change a person can make in the dashboard, by name. The page runs it on what it shows (instant answer,
 // confirm boxes); the server runs the same one again on fresh GitHub data before writing anything.
-import { assign, cancelOffer, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setPhase, setPlanDoc, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
+import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setPhase, setPlanDoc, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
 
 export type ActionInput =
   | { name: 'assign'; n: number; to: string | null }
@@ -18,6 +18,7 @@ export type ActionInput =
   | { name: 'tick'; n: number; index: number; done: boolean }
   | { name: 'deleteNote'; id: string }
   | { name: 'markRead'; id: string; read: boolean }
+  | { name: 'react'; id: string; on: boolean }
   | { name: 'setProfile'; display: string; colour: string | null }
   /** base: the plan as it was when the edit started, so a teammate's change in between is never overwritten. */
   | { name: 'setPlan'; text: string; base?: string };
@@ -45,6 +46,10 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
     case 'tick': return onTasks(b, tick(b.tasks, a.n, a.index, a.done, actor, ctx));
     case 'deleteNote': return onNotes(b, deleteNote(b.notes, a.id, actor, ctx));
     case 'markRead': return onNotes(b, markRead(b.notes, a.id, a.read, actor));
+    case 'react': {
+      if (!ctx.team.some((m) => m.login === actor.login)) return { ok: false, error: 'Only people on the team can react to notes.' };
+      return onNotes(b, react(b.notes, a.id, a.on, actor));
+    }
     case 'setProfile': {
       if (!ctx.team.some((m) => m.login === actor.login)) return { ok: false, error: 'Only people on the team have a profile here.' };
       const r = checkProfile({ name: a.display, colour: a.colour });
@@ -93,7 +98,7 @@ export function parseAction(x: unknown): ActionInput | null {
       return title !== null && assignee !== undefined && due !== undefined && phase !== null ? { name: 'createTask', title, assignee, due, phase } : null;
     }
     case 'postNote': {
-      const text = str(o.text, 8000), to = str(o.to, 39), about = o.about === undefined ? undefined : str(o.about, 300);
+      const text = str(o.text, 8000), to = typeof o.to === 'string' && /^(all|[A-Za-z0-9-]{1,39}(,[A-Za-z0-9-]{1,39}){0,7})$/.test(o.to) ? o.to : null, about = o.about === undefined ? undefined : str(o.about, 300);
       const replyTo = o.replyTo === undefined ? undefined : id(o.replyTo);
       return text !== null && to !== null && about !== null && replyTo !== null ? { name: 'postNote', text, to, ...(about ? { about } : {}), ...(replyTo ? { replyTo } : {}) } : null;
     }
@@ -117,6 +122,7 @@ export function parseAction(x: unknown): ActionInput | null {
     case 'tick': { const index = num(o.index); return n !== null && index !== null && index < 500 && typeof o.done === 'boolean' ? { name: 'tick', n, index, done: o.done } : null; }
     case 'deleteNote': { const i = id(o.id); return i ? { name: 'deleteNote', id: i } : null; }
     case 'markRead': { const i = id(o.id); return i && typeof o.read === 'boolean' ? { name: 'markRead', id: i, read: o.read } : null; }
+    case 'react': { const i = id(o.id); return i && typeof o.on === 'boolean' ? { name: 'react', id: i, on: o.on } : null; }
     case 'setProfile': {
       const display = str(o.display, 200), colour = o.colour === null ? null : typeof o.colour === 'string' && /^#[0-9a-f]{6}$/i.test(o.colour) ? o.colour : undefined;
       return display !== null && colour !== undefined ? { name: 'setProfile', display, colour } : null;
@@ -145,6 +151,7 @@ export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: 
     case 'setState': return t ? { name: 'setState', n: a.n, state: t.state } : null;
     case 'tick': return { name: 'tick', n: a.n, index: a.index, done: !a.done };
     case 'markRead': return { name: 'markRead', id: a.id, read: !a.read };
+    case 'react': return { name: 'react', id: a.id, on: !a.on };
     case 'postNote': return madeId ? { name: 'deleteNote', id: madeId } : null;
     case 'editPhase': { const p = before.phases.find((x) => x.number === a.n); return p ? { name: 'editPhase', n: a.n, title: p.title, due: p.due, goal: p.goal } : null; }
     // The plan goes back to what it was, checked against what was just saved, so a teammate's later save is never lost.

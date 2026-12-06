@@ -133,11 +133,13 @@ export function unreadFrom(comments, me, isTeam, now = Date.now()) {
     const who = c.author?.login;
     if (!who || lower(who) === lower(me) || !isTeam(who)) continue;
     if (attrs.deleted === '1' || attrs.kind === 'handoff') continue;
-    const to = String(attrs.to || 'all').replace(/^@/, '');
-    if (to !== 'all' && lower(to) !== lower(me)) continue;
+    // 'all', or one or more logins joined by commas.
+    const to = String(attrs.to || 'all');
+    const named = to === 'all' ? [] : to.split(',').map((l) => lower(l.replace(/^@/, '')));
+    if (to !== 'all' && !named.includes(lower(me))) continue;
     if (now - Date.parse(c.createdAt) > 14 * 86400000) continue;
     if ((c.reactions?.nodes || []).some((r) => lower(r.user?.login) === lower(me))) continue;
-    const title = (c.body || '').replace(/<!--[\s\S]*?-->/g, '').replace(/^\s*@[A-Za-z0-9-]{1,39}\s+/, '').trim().split('\n')[0] || 'Note';
+    const title = (c.body || '').replace(/<!--[\s\S]*?-->/g, '').replace(/^\s*(?:@[A-Za-z0-9-]{1,39}\s+)+/, '').trim().split('\n')[0] || 'Note';
     out.push({ id: String(c.databaseId), from: who, to: to === 'all' ? 'all' : 'you', title });
   }
   return out;
