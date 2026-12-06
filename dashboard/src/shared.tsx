@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { Icon } from './Icons';
 import { PAIRS, type Note, type Person, type Task } from './demo';
 import { repoUrl, store } from './store';
+import { isFolded } from './logic';
 export { repoUrl };
 
 /** The signed-in person. The demo can switch it ("Viewing as"); App re-renders everything when it changes. */
@@ -35,10 +36,14 @@ export const firstName = (login: string) => person(login)?.name || login;
 export const nameOf = (login: string) => (login === ME ? 'You' : firstName(login));
 export const colourOf = (login: string | null, main: string) => (!login ? '#6b6d73' : login === ME ? main : person(login)?.colour || '#a3a5ab');
 
+/** A person's GitHub photo inside a ring of their colour. Their initial shows until it loads, or if it can't. */
 export function Avatar({ login, main, size = 30 }: { login: string | null; main: string; size?: number }) {
+  const c = colourOf(login, main);
+  const src = login ? person(login)?.avatar : undefined;
   return (
-    <span className="avatar" style={{ width: size, height: size, background: `color-mix(in oklab, ${colourOf(login, main)} 30%, #1a1a1d)` }} aria-hidden="true">
+    <span className="avatar" style={{ width: size, height: size, background: `color-mix(in oklab, ${c} 30%, #1a1a1d)`, ['--ring' as string]: c }} aria-hidden="true">
       {login ? firstName(login)[0] : '?'}
+      {src && <img src={src} alt="" width={size} height={size} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.hidden = true; }} />}
     </span>
   );
 }
@@ -67,7 +72,7 @@ export const stateWords: Record<Task['state'], string> = { todo: 'Not started', 
 /** Notes for the signed-in person: sent to them, or about an issue they own. */
 export function notesForMe(notes: Note[], tasks: Task[]) {
   const mine = new Set(tasks.filter((t) => t.assignee === ME).map((t) => `#${t.number}`));
-  return notes.filter((n) => n.who !== ME && (n.to === ME || (n.about && mine.has(n.about))));
+  return notes.filter((n) => n.who !== ME && !n.deleted && !n.readBy?.includes(ME) && !isFolded(n, tasks, store.snap.today) && (n.to === ME || (n.about && mine.has(n.about))));
 }
 
 /** Swap views smoothly where the browser can (Safari 18+, Chrome); otherwise just swap. */
@@ -200,7 +205,7 @@ export function Card({ p, main, open, onOpen, onClose, lit, onLight, index, task
       <span className="light" />
       {!open && <button className="card-hit" aria-label={`Open ${p.name}'s work`} onClick={(e) => { e.stopPropagation(); onOpen(); }} />}
       <div className="who">
-        <span className="avatar">{p.name[0]}</span>
+        <Avatar login={p.login} main={main} size={40} />
         <div>
           <b>{p.login === ME ? `${p.name} (you)` : p.name}</b>
           <span>{stateWord(p)}</span>

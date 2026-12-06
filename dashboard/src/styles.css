@@ -590,7 +590,7 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 
 /* Notes: tabs that say what they are */
 .section-title { margin: 28px 0 12px; font-size: 1.375rem; font-weight: 600; letter-spacing: -0.015em; }
-.note-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px; }
+.note-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
 .note-tabs a { min-width: 0; display: flex; align-items: flex-start; gap: 12px; padding: 16px; border-radius: 18px; background: var(--surface); color: inherit; text-decoration: none; transition: background-color 0.2s var(--ease), transform 0.2s var(--ease); }
 .note-tabs a:hover { background: #1a1a1d; }
 .note-tabs a:active { transform: scale(0.985); }
@@ -775,3 +775,57 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .start-way { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 20px; border-radius: 18px; background: rgba(255, 255, 255, 0.04); }
 .start-way h3 { margin: 0; font-size: var(--step-body); font-weight: 500; }
 .start-way p { margin: 0 0 4px; color: var(--muted); font-size: var(--step-small); }
+
+/* ---------- Round B ---------- */
+/* Avatars: the GitHub photo sits inside a ring of the person's colour. */
+.avatar { position: relative; overflow: hidden; border: 2px solid var(--ring, transparent); }
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+
+/* Decline with a reason: the request row becomes a short form in place. */
+.decline-box { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: 10px 12px; border-radius: 14px; background: color-mix(in oklab, var(--main) 10%, transparent); animation: open-in 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
+.decline-box .labelled { min-width: min(260px, 100%); }
+@keyframes open-in { from { opacity: 0; transform: translateY(-4px); } }
+
+/* Checklist ticks: the whole line is the target. */
+.checklist .tick { display: flex; align-items: center; gap: 10px; cursor: pointer; border-radius: 8px; padding: 2px 4px 2px 0; transition: color 0.2s var(--ease); }
+.checklist .tick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.checklist .tick .box svg { opacity: 0; transform: scale(0.6); transition: opacity 0.18s var(--ease), transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1); }
+.checklist .tick input:checked + .box { background: var(--ok); }
+.checklist .tick input:checked + .box svg { opacity: 1; transform: none; }
+.checklist .tick:hover .box { background: rgba(255, 255, 255, 0.16); }
+.checklist .tick:hover input:checked + .box { background: var(--ok); }
+.checklist .tick input:focus-visible + .box { outline: 2px solid var(--main); outline-offset: 2px; }
+.checklist .tick:active .box { transform: scale(0.9); }
+.checklist .box { transition: background-color 0.2s var(--ease), transform 0.15s var(--ease); }
+
+/* Notes: actions, replies, read state. */
+.note-who small { color: var(--muted); font-weight: 400; margin-left: 4px; }
+.note-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.note-actions .link-btn { margin-left: 0; display: inline-flex; align-items: center; gap: 6px; }
+.note-actions .link-btn[aria-pressed='true'] { color: var(--ok); }
+.link-btn.quiet { background: transparent; color: var(--muted); }
+.link-btn.quiet:hover { background: rgba(255, 255, 255, 0.07); color: var(--ink); }
+.read-state { margin-right: auto; font-size: var(--step-small); color: var(--muted); }
+.read-state.seen { color: var(--ok); }
+.replies { list-style: none; margin: 14px 0 0; padding: 0 0 0 16px; display: grid; gap: 12px; border-left: 2px solid color-mix(in oklab, var(--c) 35%, transparent); }
+.replies li { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: start; }
+.replies .reply-who { display: block; font-size: var(--step-small); color: var(--muted); margin-bottom: 2px; }
+.replies .reply-who b { color: var(--ink); font-weight: 600; }
+.replies p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.reply-box { display: grid; gap: 10px; margin-top: 14px; animation: open-in 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
+.note-gone { color: var(--muted) !important; font-style: italic; }
+.note-card.gone { background: transparent; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.06); }
+
+/* Profile: opened from the sidebar foot. */
+.me-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; border-radius: 12px; transition: opacity 0.2s var(--ease), transform 0.2s var(--ease); }
+.me-open:hover .me-name { color: var(--main); }
+.me-open:active { transform: scale(0.98); }
+.me-open:focus-visible { outline: 2px solid var(--main); outline-offset: 4px; }
+.profile { display: grid; gap: 18px; overflow: visible; }
+.profile-who { display: flex; align-items: center; gap: 14px; }
+.profile-who h2 { margin: 0; }
+.profile-who p { margin: 2px 0 0; color: var(--muted); font-size: var(--step-small); }
+.profile-colour { position: relative; grid-template-columns: auto 1fr; align-items: center; column-gap: 12px; }
+.profile-colour > span { grid-column: 1 / -1; }
+.profile-colour small { color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .decline-box, .reply-box { animation: none; } }

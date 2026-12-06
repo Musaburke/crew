@@ -8,11 +8,12 @@ import { History, Mine, needsYou, Notes, Overview, Plan, PRs, TaskControls, Task
 import { Tour } from './Tour';
 import { undoChange, voidOffers, type Change, type Ctx as LCtx, type Phase } from './logic';
 import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
-import { runAction, type ActionInput } from '../../core/actions';
+import { reverseOf, runAction, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
 import { loadSnapshot, sendAction } from './api';
-import { ColourPicker, colourOf, firstName, Logo, ME, notesForMe, setMe, smooth } from './shared';
+import { Avatar, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, setMe, smooth } from './shared';
+import { Profile } from './Profile';
 
 export { Logo };
 
@@ -40,6 +41,9 @@ function readRoute(): { page: Page; sub?: string } {
 
 type Toast = { id: number; text: string; tone?: 'error' | 'warn'; undo?: () => void };
 type Confirm = { title: string; message: string; yes: string; onYes: () => void };
+/** quiet: errors show by the field, not in a toast. confirmed: the person already said yes. base: the version an
+ * undo is checked against. undo: this is an undo, so it doesn't offer another. */
+type ActOpts = { quiet?: boolean; confirmed?: boolean; base?: string; undo?: boolean };
 
 /** The real dashboard: load GitHub's data first, then show the same App on it. */
 export function Live() {
@@ -80,7 +84,10 @@ export function App() {
   const tasksRef = useRef(tasks);
   const setTasks = (next: Task[]) => { tasksRef.current = next; setTasksState(next); };
   const [opened, setOpened] = useState<Set<number>>(() => new Set(new URLSearchParams(location.hash.split('?')[1] || '').getAll('open').map(Number).filter(Boolean)));
-  const [notes, setNotes] = useState<Note[]>(snap.notes);
+  const [notes, setNotesState] = useState<Note[]>(snap.notes);
+  const notesRef = useRef(notes);
+  const setNotes = (next: Note[]) => { notesRef.current = next; setNotesState(next); };
+  const [profile, setProfile] = useState(false);
   const [activity, setActivity] = useState<Activity[]>(snap.activity);
   const [toast, setToast] = useState<Toast | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -150,7 +157,7 @@ export function App() {
 
   // Every task change goes through here: confirm when asked, apply, log it, offer undo. Each op runs on the
   // tasks as they are at that moment, so a confirm or undo never works from an older copy.
-  const runTasks = (op: (current: Task[], confirmed: boolean) => Change<Task[]>, n?: number, opts: { quiet?: boolean } = {}, wire?: ActionInput): string | null => {
+  const runTasks = (op: (current: Task[], confirmed: boolean) => Change<Task[]>, n?: number, opts: ActOpts = {}, wire?: ActionInput): string | null => {
     const apply = (confirmed: boolean) => {
       const before = tasksRef.current;
       const r = op(before, confirmed);
@@ -160,7 +167,11 @@ export function App() {
       setTasks(after);
       log('task', r.activity);
       flashTask(n ?? after[after.length - 1]?.number ?? null);
-      if (live && wire) { save(wire, confirmed, n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined, r); return null; }
+      if (live && wire) {
+        const board = (ts: Task[]): Board => ({ tasks: ts, notes: notesRef.current, phases });
+        save(wire, confirmed || Boolean(opts.confirmed), opts.base ?? (n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined), r, opts.undo ? undefined : { before: board(before), after: board(after) });
+        return null;
+      }
       say({
         text: `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`, tone: r.warning ? 'warn' : undefined,
         undo: () => {
@@ -173,7 +184,7 @@ export function App() {
       });
       return null;
     };
-    const first = op(tasksRef.current, false);
+    const first = op(tasksRef.current, Boolean(opts.confirmed));
     if (!first.ok && first.confirm) {
       setConfirm({ title: first.confirmTitle || 'Are you sure?', message: first.confirm, yes: first.confirmYes || 'Yes', onYes: () => apply(true) });
       return null;
@@ -188,13 +199,20 @@ export function App() {
     setTasks(voidOffers(s.tasks, { ...LCTX, phases: s.phases, team: s.team.map((p) => ({ login: p.login, name: p.name, role: p.role })) }));
     setNotes(s.notes); setActivity(s.activity); setPhases(s.phases); setVersion((v) => v + 1);
   };
-  const save = (a: ActionInput, confirmed: boolean, base: string | undefined, r: { activity: string; warning?: string }) => {
+  // Undo here is the opposite change, sent through the same rules on GitHub's current copy (reverseOf), so it is
+  // refused with a reason if the task moved on. Changes with no safe opposite simply don't offer Undo.
+  const save = (a: ActionInput, confirmed: boolean, base: string | undefined, r: { activity: string; warning?: string }, sides?: { before: Board; after: Board }, quiet = false) => {
     saving.current++;
-    say({ text: `Saving: you ${r.activity}…` });
+    if (!quiet) say({ text: `Saving: you ${r.activity}…` });
     sendAction(a, confirmed, base).then((out) => {
       if (out.snapshot) applySnap(out.snapshot);
-      if (out.ok) say({ text: `Saved: you ${out.activity || r.activity}.${out.warning ? ' ' + out.warning : ''}`, tone: out.warning ? 'warn' : undefined });
-      else say({ text: out.error || 'GitHub didn’t take that change.', tone: 'error' });
+      if (!out.ok) { say({ text: out.error || 'GitHub didn’t take that change.', tone: 'error' }); return; }
+      if (quiet) return;
+      const back = sides ? reverseOf(a, sides.before, sides.after, out.id) : null;
+      say({
+        text: `Saved: you ${out.activity || r.activity}.${out.warning ? ' ' + out.warning : ''}`, tone: out.warning ? 'warn' : undefined,
+        ...(back ? { undo: () => { act(back, 'n' in back ? back.n : undefined, { confirmed: true, base: out.updatedAt, undo: true }); } } : {}),
+      });
     }).catch((e: Error) => { say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(); });
   };
   const refresh = useCallback(() => {
@@ -212,9 +230,22 @@ export function App() {
   }, [live, refresh]);
 
   /** Every change from a page, by name: checked here at once, then saved to GitHub in the real dashboard. */
-  const act = (a: ActionInput, n?: number, opts: { quiet?: boolean } = {}): string | null => {
-    const board = (ts: Task[]) => ({ tasks: ts, notes, phases });
-    if (a.name === 'postNote') return runNotes(() => { const r = runAction(a, board(tasksRef.current), actor, lctx()); return r.ok ? { ...r, value: r.value.notes } : r; }, a);
+  const act = (a: ActionInput, n?: number, opts: ActOpts = {}): string | null => {
+    const board = (ts: Task[]) => ({ tasks: ts, notes: notesRef.current, phases });
+    if (a.name === 'deleteNote' && !opts.confirmed) {
+      setConfirm({ title: 'Delete this note?', message: 'It shows as “deleted note”, and any replies stay under it.', yes: 'Delete', onYes: () => act(a, n, { ...opts, confirmed: true }) });
+      return null;
+    }
+    if (a.name === 'postNote' || a.name === 'deleteNote' || a.name === 'markRead') return runNotes(a, opts);
+    if (a.name === 'setProfile') {
+      const r = runAction(a, board(tasksRef.current), actor, lctx());
+      if (!r.ok) return r.error || 'Something is missing.';
+      setSnapshot({ ...store.snap, team: store.snap.team.map((p) => (p.login === actor.login ? { ...p, name: a.display.replace(/\s+/g, ' ').trim(), ...(a.colour ? { colour: a.colour } : {}) } : p)) });
+      setVersion((v) => v + 1);
+      if (live) save(a, true, undefined, r);
+      else say({ text: 'Profile saved.' });
+      return null;
+    }
     if (a.name === 'createPhase') {
       const r = runAction(a, board(tasksRef.current), actor, lctx());
       if (!r.ok) return r.error || 'Something is missing.';
@@ -227,15 +258,21 @@ export function App() {
     return runTasks((ts, ok) => { const r = runAction(a, board(ts), actor, lctx(), ok); return r.ok ? { ...r, value: r.value.tasks } : r; }, n, opts, a);
   };
 
-  const runNotes = (op: () => Change<Note[]>, wire?: ActionInput): string | null => {
-    const r = op();
+  const runNotes = (a: ActionInput, opts: ActOpts): string | null => {
+    const before: Board = { tasks: tasksRef.current, notes: notesRef.current, phases };
+    const r = runAction(a, before, actor, lctx());
     if (!r.ok) return r.error || 'Something is missing.';
-    const posted = r.value[0];
-    setNotes(r.value);
-    log('note', r.activity);
-    if (live && wire) { save(wire, true, undefined, r); return null; }
-    // Undo takes back only this note, never anything posted since.
-    say({ text: 'Note posted.', undo: () => { setNotes((list) => list.filter((x) => x.id !== posted.id)); log('note', 'took back a note'); say({ text: 'Undone.' }); } });
+    if (r.unchanged) return null;
+    setNotes(r.value.notes);
+    const quiet = a.name === 'markRead'; // reading a note is yours alone: no toast, no activity line
+    if (!quiet) log('note', r.activity);
+    if (live) { save(a, true, undefined, r, opts.undo ? undefined : { before, after: r.value }, quiet); return null; }
+    if (quiet) return null;
+    if (a.name === 'postNote') {
+      // Undo takes back only this note, never anything posted since.
+      const posted = r.value.notes[0];
+      say({ text: a.replyTo ? 'Reply posted.' : 'Note posted.', undo: () => { setNotes(notesRef.current.filter((x) => x.id !== posted.id)); log('note', 'took back a note'); say({ text: 'Undone.' }); } });
+    } else say({ text: 'Note deleted.' });
     return null;
   };
   const writeNote = (to: string, about: string) => { setSheet(null); setCompose({ to, about, key: Date.now() }); go('notes'); };
@@ -245,6 +282,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || tour) return;
       if (confirm) setConfirm(null);
+      else if (profile) setProfile(false);
       else if (sheet !== null) setSheet(null);
       else if (picker) setPicker(null);
       else if (more) setMore(false);
@@ -253,7 +291,7 @@ export function App() {
     addEventListener('popstate', onPop);
     addEventListener('keydown', onKey);
     return () => { removeEventListener('popstate', onPop); removeEventListener('keydown', onKey); };
-  }, [picker, more, route, go, confirm, sheet, tour]);
+  }, [picker, more, route, go, confirm, sheet, tour, profile]);
 
   // Plain links inside pages (href="#tasks/unassigned") go through the same router.
   useEffect(() => {
@@ -338,8 +376,12 @@ export function App() {
           <div className="side-foot">
             <button type="button" className="tour-again" onClick={() => setTour(true)}>Take the tour</button>
             <div className="me">
-              <span className="avatar" aria-hidden="true" style={{ background: `color-mix(in oklab, ${colours.main} 30%, #1a1a1d)` }}>{me.name[0]}</span>
-              {live ? <div className="me-words"><span className="me-label">Signed in as</span><b className="me-name">{me.name}</b></div> : <div className="me-words"><span className="me-label">Viewing as</span>{viewAsSelect}</div>}
+              {live ? (
+                <button type="button" className="me-open" onClick={() => setProfile(true)} aria-label={`Your profile: ${me.name}`}>
+                  <Avatar login={me.login} main={colours.main} size={30} />
+                  <span className="me-words"><span className="me-label">Signed in as</span><b className="me-name">{me.name}</b></span>
+                </button>
+              ) : <><Avatar login={me.login} main={colours.main} size={30} /><div className="me-words"><span className="me-label">Viewing as</span>{viewAsSelect}</div></>}
               <button className="swatch" aria-label="Choose your colours" aria-expanded={picker === 'side'} onClick={() => setPicker((v) => (v === 'side' ? null : 'side'))} />
               {picker === 'side' && <ColourPicker className="up" main={colours.main} accent={colours.accent} onPick={pickColours} onClose={() => setPicker(null)} />}
             </div>
@@ -376,7 +418,7 @@ export function App() {
           <div className="sheet-scrim" onClick={() => setMore(false)} />
           <div ref={moreRef} className="sheet glass" role="dialog" aria-modal="true" aria-label="More sections">
             <div role="list">{(['plan', 'members', 'notes', 'history'] as Page[]).map(navItem)}</div>
-            <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}<button type="button" className="tour-again" onClick={() => { setMore(false); setTour(true); }}>Take the tour</button></div>
+            <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}{live && <button type="button" className="tour-again" onClick={() => { setMore(false); setProfile(true); }}>Your profile</button>}<button type="button" className="tour-again" onClick={() => { setMore(false); setTour(true); }}>Take the tour</button></div>
           </div>
         </>
       )}
@@ -394,6 +436,8 @@ export function App() {
           </div>
         </>
       )}
+
+      {profile && <Profile me={me} colours={colours} onColours={pickColours} act={act} onClose={() => setProfile(false)} />}
 
       {confirm && (
         <>
