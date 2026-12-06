@@ -14,6 +14,11 @@ export function useModal<T extends HTMLElement>(open: boolean) {
     const html = document.documentElement;
     const overflow = html.style.overflow;
     html.style.overflow = 'hidden';
+    // iPhone scrolls the page behind even with overflow hidden: pin the body where it is, put it back on close.
+    const body = document.body;
+    const y = window.scrollY;
+    const was = body.getAttribute('style') || '';
+    Object.assign(body.style, { position: 'fixed', top: `-${y}px`, left: '0', right: '0', width: '100%' });
     const box = ref.current;
     if (box && !box.contains(document.activeElement)) (box.querySelector<HTMLElement>('[autofocus], button, a[href], input, textarea, [tabindex="0"]') || box).focus();
     const onKey = (e: KeyboardEvent) => {
@@ -29,6 +34,8 @@ export function useModal<T extends HTMLElement>(open: boolean) {
       document.removeEventListener('keydown', onKey);
       behind.forEach((el) => el.removeAttribute('inert'));
       html.style.overflow = overflow;
+      body.setAttribute('style', was);
+      window.scrollTo(0, y);
       if (opener && document.contains(opener)) opener.focus({ preventScroll: true });
     };
   }, [open]);
