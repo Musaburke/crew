@@ -1,7 +1,7 @@
 // The dashboard's shared core (bundled into plugin/server/core.mjs) and the local server's safety checks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSnapshot, issuePatch, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff } from '../server/core.mjs';
+import { buildSnapshot, issuePatch, savePlan, GitHubError, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff } from '../server/core.mjs';
 import { buildHandoff, readScratch, unreadFrom, flush, queue, readOutbox } from '../scripts/notes.mjs';
 import { start } from '../server/serve.mjs';
 import { opener, readiness, hostedFor } from '../scripts/crew.mjs';
@@ -105,12 +105,16 @@ test('issuePatch: only what changed, assignees as an exact list', () => {
   assert.deepEqual(issuePatch({ ...t, shared: ['ben', 'cy'] }, { ...t, shared: ['ben', 'cy'], due: '2026-12-01' }, issue), { body: '<!-- crew:due 2026-12-01 -->\nBody' }, 'a date change never touches shared assignees');
 });
 
-test('allowlist: issues, comments and milestones only', () => {
+test('allowlist: issues, comments, milestones and the plan only', () => {
   assert.ok(allowed('PATCH', 'issues/12'));
   assert.ok(allowed('POST', 'issues/12/comments'));
   assert.ok(!allowed('PUT', 'pulls/3/merge'));
   assert.ok(!allowed('PATCH', 'issues/12/../../contents/x'));
-  assert.ok(!allowed('POST', 'git/refs'));
+  assert.ok(!allowed('POST', 'git/refs', { ref: 'refs/heads/main', sha: 'x' }));
+  assert.ok(!allowed('POST', 'git/refs', { ref: 'refs/tags/crew-plan-a', sha: 'x' }));
+  assert.ok(allowed('POST', 'git/refs', { ref: 'refs/heads/crew-plan-jon-abc', sha: 'x' }));
+  assert.ok(!allowed('POST', 'pulls', { head: 'feature', base: 'main' }));
+  assert.ok(allowed('POST', 'pulls', { head: 'crew-plan-jon-abc', base: 'main' }));
   assert.ok(allowedQuery('query X { viewer { login } }'));
   assert.ok(!allowedQuery('mutation { deleteIssue(input: {issueId: "x"}) { clientMutationId } }'));
 });
@@ -481,4 +485,73 @@ test('round D: crew dashboard opens the hosted page only when the App is install
   assert.equal(await hostedFor('team/app', fake({}, false)), null);
   assert.equal(await hostedFor('team/app', async () => { throw new Error('offline'); }), null, 'offline falls back to local');
   assert.ok(!JSON.stringify(seen).match(/authorization|token/i), 'only the repo name is sent');
+});
+
+// ---- the written plan (docs/plan.md) ----
+test('GitHub routes reach docs/plan.md and nothing else in the repo', () => {
+  assert.ok(allowed('GET', 'contents/docs/plan.md'));
+  assert.ok(allowed('GET', 'contents/docs/plan.md?ref=crew-plan-jon-abc'));
+  assert.ok(allowed('PUT', 'contents/docs/plan.md'));
+  for (const p of ['contents/README.md', 'contents/docs/plan.md/../x', 'contents/.github/workflows/ci.yml', 'contents/docs/other.md']) assert.equal(allowed('PUT', p), false, p);
+  assert.equal(allowed('DELETE', 'contents/docs/plan.md'), false);
+  assert.equal(allowed('PUT', 'pulls/3/merge'), false);
+});
+
+test('parseAction takes a plan as text only, within the cap', () => {
+  assert.deepEqual(parseAction({ name: 'setPlan', text: '# Hi' }), { name: 'setPlan', text: '# Hi' });
+  assert.equal(parseAction({ name: 'setPlan', text: 7 }), null);
+  assert.equal(parseAction({ name: 'setPlan', text: 'x'.repeat(40001) }), null);
+});
+
+/** A fake GitHub that records every call. `protectedMain` refuses writes to main the way GitHub does. */
+function fake({ protectedMain = false, exists = true } = {}) {
+  const calls = [];
+  const gh = {
+    async graphql() { throw new Error('not used'); },
+    async rest(method, path, body) {
+      calls.push([method, path, body]);
+      if (!allowed(method, path, body)) throw new GitHubError('blocked', 0);
+      if (method === 'GET' && path.startsWith('contents/')) { if (!exists) throw new GitHubError('Not Found', 404); return { sha: 'old' }; }
+      if (method === 'PUT' && protectedMain && body.branch === 'main') throw new GitHubError('Protected branch', 409);
+      if (method === 'GET' && path.startsWith('git/ref/')) return { object: { sha: 'head' } };
+      if (method === 'POST' && path === 'pulls') return { number: 31 };
+      return {};
+    },
+  };
+  return { gh, calls };
+}
+
+test('savePlan writes one commit to main, with the old sha so it never overwrites blind', async () => {
+  const { gh, calls } = fake();
+  assert.deepEqual(await savePlan(gh, 'main', '# Plan ✓\n', 'jon'), {});
+  const put = calls.find(([m]) => m === 'PUT');
+  assert.equal(put[2].branch, 'main');
+  assert.equal(put[2].sha, 'old');
+  assert.equal(new TextDecoder().decode(Uint8Array.from(atob(put[2].content), (c) => c.charCodeAt(0))), '# Plan ✓\n');
+  assert.equal(calls.some(([m, p]) => p === 'pulls' || p === 'git/refs'), false);
+});
+
+test('savePlan creates the file when there is no plan yet', async () => {
+  const { gh, calls } = fake({ exists: false });
+  await savePlan(gh, 'main', '# New\n', 'jon');
+  assert.equal(calls.find(([m]) => m === 'PUT')[2].sha, undefined);
+});
+
+test('savePlan opens a PR from a crew-plan branch when main is protected', async () => {
+  const { gh, calls } = fake({ protectedMain: true });
+  const out = await savePlan(gh, 'main', '# Plan\n', 'Jon_X', 1000);
+  assert.deepEqual(out, { pr: 31 });
+  const ref = calls.find(([m, p]) => m === 'POST' && p === 'git/refs');
+  assert.equal(ref[2].ref, 'refs/heads/crew-plan-jonx-rs');
+  assert.equal(ref[2].sha, 'head');
+  const puts = calls.filter(([m]) => m === 'PUT');
+  assert.equal(puts.at(-1)[2].branch, 'crew-plan-jonx-rs');
+  const pr = calls.find(([, p]) => p === 'pulls');
+  assert.equal(pr[2].base, 'main');
+  assert.equal(pr[2].head, 'crew-plan-jonx-rs');
+});
+
+test('savePlan passes on errors that are not about protection', async () => {
+  const gh = { async graphql() {}, async rest(m) { if (m === 'PUT') throw new GitHubError('down', 500); return { sha: 'x' }; } };
+  await assert.rejects(savePlan(gh, 'main', 'x', 'jon'), /down/);
 });

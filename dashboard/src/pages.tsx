@@ -643,6 +643,33 @@ function PlanStart({ c, onAdd }: { c: Ctx; onAdd: () => void }) {
   );
 }
 
+/** The written project plan (docs/plan.md). Leads edit it here; saving commits it to main (a PR if main is locked). */
+function PlanDoc({ c }: { c: Ctx }) {
+  const lead = c.actor.role === 'lead';
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const save = () => { const e = c.act({ name: 'setPlan', text: draft || '' }); if (e) setError(e); else { setDraft(null); setError(''); } };
+  return (
+    <section className="panel plan-doc" aria-labelledby="doc-title">
+      <PanelHead id="doc-title" title="Project plan">
+        {lead ? (draft === null && <button type="button" className="link-btn" onClick={() => setDraft(c.data.planDoc)}>{c.data.planDoc ? 'Edit' : 'Write the plan'}</button>) : <span className="panel-aside">Only a lead can change the plan</span>}
+      </PanelHead>
+      {draft !== null ? (
+        <div className="plan-edit">
+          <label className="sr-only" htmlFor="plan-text">Project plan</label>
+          <textarea id="plan-text" value={draft} onChange={(e) => setDraft(e.target.value)} rows={14} autoFocus placeholder={'What you are building, for whom, and by when.\n\n## Goals\n- …'} />
+          <p className="panel-note">Markdown works: # for headings, - for lists. Saving updates docs/plan.md for the whole team.</p>
+          {error && <p className="form-error" role="alert">{error}</p>}
+          <div className="form-actions">
+            <button type="button" className="btn-quiet small" onClick={() => { setDraft(null); setError(''); }}>Cancel</button>
+            <button type="button" className="btn small" onClick={save}>Save plan</button>
+          </div>
+        </div>
+      ) : c.data.planDoc ? <Markdown text={c.data.planDoc} /> : <p className="panel-note">{lead ? 'No written plan yet. Write what you are building and by when, or tell Claude and it will draft one.' : 'No written plan yet.'}</p>}
+    </section>
+  );
+}
+
 export function Plan(c: Ctx) {
   const lead = c.actor.role === 'lead';
   const phases = planPhases(c.data.phases);
@@ -653,7 +680,7 @@ export function Plan(c: Ctx) {
       <>
         <PageHead icon="plan" title="Plan" desc="Where the project is, what each phase needs, and the plan behind it." />
         {adding ? <NewPhase c={c} onDone={() => setAdding(false)} /> : <PlanStart c={c} onAdd={() => setAdding(true)} />}
-        {c.data.planDoc && <section className="panel" aria-labelledby="doc-title"><PanelHead id="doc-title" title="Project plan" /><Markdown text={c.data.planDoc} /></section>}
+        {(c.data.planDoc || c.actor.role === 'lead') && <PlanDoc c={c} />}
       </>
     );
   }
@@ -720,12 +747,7 @@ export function Plan(c: Ctx) {
           );
         })}
       </div>
-      <section className="panel" aria-labelledby="doc-title">
-        <PanelHead id="doc-title" title="Project plan">
-          <span className="panel-aside">{lead ? 'Ask Claude to change it' : 'Only a lead can change the plan'}</span>
-        </PanelHead>
-        {c.data.planDoc ? <Markdown text={c.data.planDoc} /> : <p className="panel-note">No written plan in docs/plan.md yet.</p>}
-      </section>
+      <PlanDoc c={c} />
     </>
   );
 }

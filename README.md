@@ -72,7 +72,7 @@ Each is also a slash command (`/crew:status`), and teammates without Claude Code
 
 ## Dashboard
 
-Say "open the dashboard" and Claude opens it in your browser: Overview, your tasks, every task by person, pull requests, the plan as a roadmap, members and how their work overlaps, notes and history. Changes you make there (who has a task, dates, phases, new tasks, notes, accepting a handover) go straight to GitHub as you, so everyone sees the same thing.
+Say "open the dashboard" and Claude opens it in your browser: Overview, your tasks, every task by person, pull requests, the plan as a roadmap, members and how their work overlaps, notes and history. Changes you make there (who has a task, dates, phases, the written plan for leads, new tasks, notes, accepting a handover) go straight to GitHub as you, so everyone sees the same thing.
 
 - **On your computer** by default: a local server signed in as you (through gh, or crew's own sign-in). No token leaves your machine.
 - **Hosted, on any device** once a repo admin installs the [crew dashboard GitHub App](https://github.com/apps/crew-dashboard/installations/new) on the repo (once, only that repo). Then "open the dashboard" opens https://crew-dashboard.muburke07.workers.dev, everyone signs in with GitHub, and phones can add it to the Home Screen. It acts as each person with their own GitHub access, sees only repos the App is installed on, and stores nothing on the server: the sign-in lives in an encrypted cookie in your browser, and signing out revokes it.

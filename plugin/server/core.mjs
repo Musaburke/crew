@@ -8,10 +8,18 @@ var ROUTES = [
 	["PATCH", /^milestones\/\d+$/],
 	["PATCH", /^issues\/comments\/\d+$/],
 	["POST", /^issues\/comments\/\d+\/reactions$/],
-	["DELETE", /^issues\/comments\/\d+\/reactions\/\d+$/]
+	["DELETE", /^issues\/comments\/\d+\/reactions\/\d+$/],
+	["GET", /^contents\/docs\/plan\.md(\?ref=[\w./-]+)?$/],
+	["PUT", /^contents\/docs\/plan\.md$/],
+	["GET", /^git\/ref\/heads\/[\w./-]+$/],
+	["POST", /^git\/refs$/],
+	["POST", /^pulls$/]
 ];
+/** A new branch or pull request is only ever the plan's own crew-plan-* branch. */
+var PLAN_BRANCH = /^crew-plan-[a-z0-9-]{1,60}$/;
+var bodyOk = (method, path, body) => method === "POST" && path === "git/refs" ? typeof body?.ref === "string" && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, "")) && body.ref.startsWith("refs/heads/") : method === "POST" && path === "pulls" ? typeof body?.head === "string" && PLAN_BRANCH.test(body.head) : true;
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
-var allowed = (method, path) => ROUTES.some(([m, re]) => m === method && re.test(path));
+var allowed = (method, path, body) => ROUTES.some(([m, re]) => m === method && re.test(path)) && bodyOk(method, path, body);
 /** GraphQL: reads, plus the one mutation that pins the crew board. */
 var allowedQuery = (q) => /^\s*query\b/.test(q) || /^\s*mutation PinBoard\(\$id: ID!\) \{ pinIssue\(input: \{issueId: \$id\}\) \{ issue \{ number \} \} \}\s*$/.test(q);
 var GitHubError = class extends Error {
@@ -63,7 +71,7 @@ function github(token, repo, f = fetch, api = "https://api.github.com") {
 			return out.data;
 		},
 		async rest(method, path, body) {
-			if (!allowed(method, path)) throw new GitHubError("crew blocked a GitHub call it does not allow.");
+			if (!allowed(method, path, body)) throw new GitHubError("crew blocked a GitHub call it does not allow.");
 			return call(method, `${api}/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/${path}`, body);
 		}
 	};
@@ -736,6 +744,35 @@ function checkProfile(input) {
 			colour
 		},
 		activity: "changed their profile"
+	};
+}
+var PLAN_MAX = 4e4;
+/** A lead rewrites the written project plan (docs/plan.md). Members read it. */
+function setPlanDoc(current, text, actor, ctx) {
+	const allowed = can(actor, "editPlan", null, ctx);
+	if (!allowed.ok) return {
+		ok: false,
+		error: allowed.reason
+	};
+	if (typeof text !== "string") return {
+		ok: false,
+		error: "Write the plan first."
+	};
+	const next = text.replace(/\r\n/g, "\n").replace(/\s+$/, "") + "\n";
+	if (next.length > 4e4) return {
+		ok: false,
+		error: `Keep the plan under ${PLAN_MAX.toLocaleString("en-GB")} characters.`
+	};
+	if (next.trim() === current.trim()) return {
+		ok: true,
+		value: current,
+		activity: "",
+		unchanged: true
+	};
+	return {
+		ok: true,
+		value: next,
+		activity: "changed the project plan"
 	};
 }
 /** A lead adds a phase (a GitHub milestone): a title, a deadline and a one-line goal. */
@@ -1450,6 +1487,16 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 				}
 			} : r;
 		}
+		case "setPlan": {
+			const r = setPlanDoc(b.planDoc || "", a.text, actor, ctx);
+			return r.ok ? {
+				...r,
+				value: {
+					...b,
+					planDoc: r.value
+				}
+			} : r;
+		}
 	}
 }
 /** Only these shapes are accepted from a page: anything else is refused before any rule runs. */
@@ -1519,6 +1566,13 @@ function parseAction(x) {
 				to,
 				...about ? { about } : {},
 				...replyTo ? { replyTo } : {}
+			} : null;
+		}
+		case "setPlan": {
+			const text = str(o.text, 4e4);
+			return text !== null ? {
+				name: "setPlan",
+				text
 			} : null;
 		}
 		case "createPhase": {
@@ -1638,6 +1692,56 @@ var ALL_STATE_LABELS = [
 /** People's text can't carry markers of its own: an HTML comment opener is shown, not hidden. */
 var safeText = (s) => s.replace(/<!--/g, "&lt;!--").replace(/-->/g, "--&gt;");
 var PIN = "mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }";
+var b64 = (text) => {
+	const bytes = new TextEncoder().encode(text);
+	let bin = "";
+	for (const x of bytes) bin += String.fromCharCode(x);
+	return btoa(bin);
+};
+/** Save docs/plan.md on main as one commit. When main is protected, the same change goes on a crew-plan-* branch
+* with a pull request instead. Returns the PR number in that case. */
+async function savePlan(gh, main, text, me, now = Date.now()) {
+	const at = async (ref) => {
+		try {
+			return (await gh.rest("GET", `contents/docs/plan.md?ref=${ref}`))?.sha;
+		} catch (e) {
+			if (e instanceof GitHubError && e.status === 404) return void 0;
+			throw e;
+		}
+	};
+	const put = async (branch) => {
+		const sha = await at(branch);
+		await gh.rest("PUT", "contents/docs/plan.md", {
+			message: "Update the project plan",
+			content: b64(text),
+			branch,
+			...sha ? { sha } : {}
+		});
+	};
+	try {
+		await put(main);
+		return {};
+	} catch (e) {
+		if (!(e instanceof GitHubError) || ![
+			403,
+			409,
+			422
+		].includes(e.status)) throw e;
+	}
+	const head = (await gh.rest("GET", `git/ref/heads/${main}`)).object.sha;
+	const branch = `crew-plan-${me.toLowerCase().replace(/[^a-z0-9-]/g, "")}-${now.toString(36)}`;
+	await gh.rest("POST", "git/refs", {
+		ref: `refs/heads/${branch}`,
+		sha: head
+	});
+	await put(branch);
+	return { pr: (await gh.rest("POST", "pulls", {
+		title: "Update the project plan",
+		head: branch,
+		base: main,
+		body: "Changed in the crew dashboard. Main is protected, so this waits for a review."
+	})).number };
+}
 async function perform(gh, repo, a, opts = {}) {
 	const t0 = opts.now ?? Date.now();
 	const recent = opts.cached && t0 - opts.cached.at < 1e4 ? opts.cached : null;
@@ -1693,7 +1797,8 @@ async function perform(gh, repo, a, opts = {}) {
 	const r = runAction(a, {
 		tasks: snap.tasks,
 		notes: snap.notes,
-		phases: snap.phases
+		phases: snap.phases,
+		planDoc: snap.planDoc
 	}, actor, ctx, opts.confirmed);
 	if (!r.ok) return {
 		ok: false,
@@ -1722,6 +1827,15 @@ async function perform(gh, repo, a, opts = {}) {
 				activity: `added #${made.number} ${made.title}`,
 				number: made.number
 			};
+		}
+		case "setPlan": {
+			const main = raw.config.mainBranch || "main";
+			const out = await savePlan(gh, main, r.value.planDoc || "", snap.me);
+			return out.pr ? {
+				...done,
+				activity: `proposed a plan change in PR #${out.pr}`,
+				warning: `${main} is protected, so the change is a pull request (#${out.pr}). It shows here once it is merged.`
+			} : done;
 		}
 		case "createPhase": {
 			const p = r.value.phases.at(-1);
@@ -1962,4 +2076,4 @@ function issuePatch(before, after, issue) {
 	if (after.phase !== before.phase) patch.milestone = after.phase || null;
 	return patch;
 }
-export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, stripMarkers, writeDue, writeTick };
+export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, stripMarkers, writeDue, writeTick };

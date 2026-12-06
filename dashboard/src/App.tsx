@@ -114,8 +114,9 @@ export function App() {
   // Someone not in crew.json can look but not change anything: the rules treat them as a member of nothing.
   const actor = { login: me.login, role: me.role };
   const [phases, setPhases] = useState<Phase[]>(snap.phases);
+  const [planDoc, setPlanDoc] = useState(snap.planDoc);
   // Everything the pages show comes from here: sample data in /demo, GitHub's snapshot in the real dashboard.
-  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, clashes: snap.clashes, phases, planDoc: snap.planDoc };
+  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, clashes: snap.clashes, phases, planDoc };
   const LCTX: LCtx = { today: snap.today, team: snap.team.map((p) => ({ login: p.login, name: p.name, role: p.role })), phases, branches: live ? snap.branches : undefined };
 
   const [tasks, setTasksState] = useState<Task[]>(() => voidOffers(snap.tasks, LCTX));
@@ -238,7 +239,7 @@ export function App() {
   const applySnap = (s: Snapshot) => {
     setSnapshot(s);
     setTasks(voidOffers(s.tasks, { ...LCTX, phases: s.phases, team: s.team.map((p) => ({ login: p.login, name: p.name, role: p.role })) }));
-    setNotes(s.notes); setActivity(s.activity); setPhases(s.phases); setVersion((v) => v + 1);
+    setNotes(s.notes); setActivity(s.activity); setPhases(s.phases); setPlanDoc(s.planDoc); setVersion((v) => v + 1);
   };
   // Undo here is the opposite change, sent through the same rules on GitHub's current copy (reverseOf), so it is
   // refused with a reason if the task moved on. Changes with no safe opposite simply don't offer Undo.
@@ -265,7 +266,7 @@ export function App() {
 
   /** Every change from a page, by name: checked here at once, then saved to GitHub in the real dashboard. */
   const act = (a: ActionInput, n?: number, opts: ActOpts = {}): string | null => {
-    const board = (ts: Task[]) => ({ tasks: ts, notes: notesRef.current, phases });
+    const board = (ts: Task[]) => ({ tasks: ts, notes: notesRef.current, phases, planDoc });
     if (a.name === 'deleteNote' && !opts.confirmed) {
       setConfirm({ title: 'Delete this note?', message: 'Everyone sees “Message deleted” in its place, and any replies stay.', yes: 'Delete', onYes: () => act(a, n, { ...opts, confirmed: true }) });
       return null;
@@ -278,6 +279,16 @@ export function App() {
       setVersion((v) => v + 1);
       if (live) save(a, true, undefined, r);
       else say({ text: 'Profile saved.' });
+      return null;
+    }
+    if (a.name === 'setPlan') {
+      const r = runAction(a, board(tasksRef.current), actor, lctx());
+      if (!r.ok) return r.error || 'Something is missing.';
+      if (r.unchanged) return null;
+      setPlanDoc(r.value.planDoc || '');
+      log('task', r.activity);
+      if (live) save(a, true, undefined, r);
+      else say({ text: 'Plan saved. In a real repo this is a commit to docs/plan.md.' });
       return null;
     }
     if (a.name === 'createPhase') {

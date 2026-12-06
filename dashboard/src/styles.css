@@ -1002,3 +1002,11 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .setup-words b { font-weight: 600; }
 .setup-words span { color: var(--muted); font-size: var(--step-small); }
 .setup-list li.done .setup-words b { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(255, 255, 255, 0.25); }
+
+/* ---------- Project plan editor ---------- */
+.plan-edit textarea { width: 100%; min-height: 280px; resize: vertical; padding: 16px 18px; border: 0; border-radius: 14px; background: rgba(0, 0, 0, 0.32); color: var(--ink); font: inherit; font-size: var(--step-small); line-height: 1.6; }
+.plan-edit textarea::placeholder { color: #7c7e84; }
+.plan-edit textarea:focus-visible { outline: 2px solid var(--main); outline-offset: 1px; }
+.plan-edit .panel-note { margin: 10px 0 12px; }
+.plan-edit .form-actions { justify-content: flex-end; }
+.plan-edit .form-error { margin: 0 0 10px; }
