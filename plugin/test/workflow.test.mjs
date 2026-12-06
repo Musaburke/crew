@@ -72,7 +72,7 @@ test('start: someone else\'s task is refused without --take-over', { skip }, () 
 });
 
 test('start --take-over: a member asks the owner instead of taking it', { skip }, () => {
-  const r = repo('start-member');
+  const r = repo('start-member', { ...CREW_JSON, leads: ['ali'] });
   const out = crew(r, ['start', '5', '--ok-clash', '--take-over'], [issue(['ali']), { match: 'pr list', out: [] }, { match: 'repo view', out: 'WRITE' }]);
   assert.equal(out.code, 7, out.out);
   const comment = out.calls.find((c) => c[0] === 'issue' && c[1] === 'comment');

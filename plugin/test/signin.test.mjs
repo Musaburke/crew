@@ -182,3 +182,31 @@ test('crew pin: every crew reference in the PR check points at one version tag',
   assert.equal(pinTo(old, '1.1.0'), old.replace('#v1.0.0', '#v1.1.0').replace('#easy-setup', '#v1.1.0'));
   assert.equal(pinTo(pinned, '1.2.3'), pinned);
 });
+
+test('lead rule: crew.json leads (everyone when none listed) plus admins and maintainers, as the dashboard does', async () => {
+  const { leadIn } = await import('../scripts/crew.mjs');
+  const cfg = { people: [{ github: 'Musa' }, { github: 'sayed' }], leads: ['musa'] };
+  assert.equal(leadIn(cfg, 'musa', 'WRITE'), true);
+  assert.equal(leadIn(cfg, 'sayed', 'WRITE'), false);
+  assert.equal(leadIn(cfg, 'sayed', 'MAINTAIN'), true);
+  assert.equal(leadIn({ people: cfg.people }, 'sayed', 'WRITE'), true); // no leads list: everyone on the team
+  assert.equal(leadIn({ people: cfg.people }, 'stranger', 'WRITE'), false);
+  assert.equal(leadIn(cfg, 'sayed', () => 'ADMIN'), true);
+});
+
+test('crew gh for members: reading and their own work only', async () => {
+  const { memberMayRun } = await import('../scripts/crew.mjs');
+  const ok = (a) => memberMayRun(a, 'sayed');
+  assert.equal(ok(['pr', 'view', '9', '--json', 'title']), true);
+  assert.equal(ok(['pr', 'review', '9', '--approve', '--body', 'nice']), true);
+  assert.equal(ok(['issue', 'create', '--title', 'T', '--body', 'b']), true);
+  assert.equal(ok(['issue', 'create', '--title', 'T', '--assignee', '@me']), true);
+  assert.equal(ok(['issue', 'create', '--title', 'T', '--assignee', 'musa']), false);
+  assert.equal(ok(['issue', 'create', '--title', 'T', '--milestone', 'Launch']), false);
+  assert.equal(ok(['issue', 'edit', '5', '--add-assignee', 'sayed']), false);
+  assert.equal(ok(['issue', 'close', '5']), false);
+  assert.equal(ok(['pr', 'merge', '9']), false);
+  assert.equal(ok(['pr', 'edit', '9', '--body-file', 'x.md']), true);
+  assert.equal(ok(['pr', 'edit', '9', '--remove-reviewer', 'musa']), false);
+  assert.equal(ok(['label', 'create', 'x']), false);
+});

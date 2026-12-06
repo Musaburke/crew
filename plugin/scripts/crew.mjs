@@ -251,7 +251,7 @@ const commands = {
     if (pr.state !== 'OPEN') fail(`PR #${pr.number} is ${pr.state.toLowerCase()}.`);
     const me = myLogin(root);
     const owner = ownerOf(cfg, pr);
-    if (String(owner).toLowerCase() !== String(me).toLowerCase() && !flag('not-mine')) fail(`PR #${pr.number} is ${nameOf(cfg, owner)}'s. In crew the author merges their own PR.`);
+    if (String(owner).toLowerCase() !== String(me).toLowerCase() && !(flag('not-mine') && isLead(root))) fail(`PR #${pr.number} is ${nameOf(cfg, owner)}'s. In crew the author merges their own PR${flag('not-mine') ? ', and only a lead can merge someone else\'s' : ''}.`);
     const checks = checkState(pr.statusCheckRollup);
     if (checks === 'failing') fail(`Checks are failing on PR #${pr.number}. Fix them first: see the Checks tab on ${pr.url}`);
     if (checks === 'running') fail(`Checks are still running on PR #${pr.number}. Try again in a minute.`);
@@ -554,6 +554,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
   async plan() {
     const cfg = need(root);
     const file = opt('file') || fail('Usage: crew plan --file plan.json');
+    if (!isLead(root)) fail('Only a lead can change the plan (phases and other people\'s tasks). Tell a lead what you would add, or write a note: crew note "<idea>" --to all.');
     const p = parseJson(fs.readFileSync(file, 'utf8'));
     if (!p || !Array.isArray(p.phases) || !p.phases.length) fail('The plan file needs a "phases" list.');
     const repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
@@ -727,6 +728,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
       const writes = (m > -1 && String(args[m + 1]).toUpperCase() !== 'GET') || (args[1] !== 'graphql' && args.some((x) => /^(-f|-F|--field|--raw-field|--input)$/.test(x))) || args.some((x) => /\bmutation\b/.test(x));
       if (writes) fail('crew gh api is for reading only. Use crew gh issue / pr / label for changes.');
     }
+    if (root && loadConfig(root) && !memberMayRun(args, myLogin(root)) && !isLead(root)) fail(`Only a lead can run "gh ${args.slice(0, 2).join(' ')}" through crew: it changes other people's work. Use crew's own commands (start, pause, finish, merge), or ask a lead.`);
     const [c, a] = resolveCmd('gh', args);
     const r = spawnSync(c, a, { cwd: root || process.cwd(), stdio: 'inherit', env: { ...process.env, GH_PROMPT_DISABLED: '1' }, windowsHide: true });
     process.exit(r.status ?? 1);
@@ -838,9 +840,36 @@ export function takeLock(root) {
   return null;
 }
 
-/** A lead: the repo's admins and maintainers, from GitHub (never from crew.json, which anyone can edit). */
-function isLead(root) {
-  return ['ADMIN', 'MAINTAIN'].includes(run('gh', ['repo', 'view', '--json', 'viewerPermission', '-q', '.viewerPermission'], { cwd: root, timeout: 10000 }));
+/** Am I a lead? The same rule as the dashboard: crew.json's "leads" (none listed means everyone on the team), plus
+ * the repo's admins and maintainers. crew.json is read from main as GitHub has it, so editing it on your own
+ * computer makes nobody a lead. */
+export function isLead(r = root, { login = myLogin(r), permission } = {}) {
+  if (!login) return false;
+  const main = loadConfig(r)?.mainBranch || 'main';
+  const onMain = parseJson(git(['show', `origin/${main}:crew.json`], { cwd: r })) || parseJson(git(['show', `${main}:crew.json`], { cwd: r })) || {};
+  return leadIn(onMain, login, permission ?? (() => run('gh', ['repo', 'view', '--json', 'viewerPermission', '-q', '.viewerPermission'], { cwd: r, timeout: 10000 })));
+}
+/** The rule itself, for tests: crew.json (as on main) + the viewer's GitHub permission. */
+export function leadIn(cfg, login, permission) {
+  const me = String(login).toLowerCase();
+  const people = Array.isArray(cfg.people) ? cfg.people.map((p) => String(p.github || '').toLowerCase()) : [];
+  const listed = Array.isArray(cfg.leads) ? cfg.leads.map((l) => String(l).toLowerCase()) : null;
+  if (listed ? listed.includes(me) : people.includes(me)) return true;
+  return ['ADMIN', 'MAINTAIN'].includes(typeof permission === 'function' ? permission() : permission);
+}
+
+/** What a member's Claude may do through crew gh: its own work and reading. Changing other people's tasks,
+ * closing or merging goes through crew's own commands (which check) or a lead. Leads may run anything. */
+export function memberMayRun(args, me) {
+  const [group, verb] = args;
+  const val = (name) => { const i = args.indexOf(name); return i > -1 ? args[i + 1] : null; };
+  if (group === 'api' || group === 'auth' || args.includes('--version')) return true; // api is read-only for everyone
+  if (group === 'issue' && ['view', 'list', 'comment'].includes(verb)) return true;
+  if (group === 'issue' && verb === 'create') return [...args.keys()].filter((i) => args[i] === '--assignee').every((i) => ['@me', String(me).toLowerCase()].includes(String(args[i + 1]).toLowerCase())) && !val('--milestone');
+  if (group === 'pr' && ['view', 'list', 'diff', 'checks', 'comment', 'review', 'create'].includes(verb)) return true;
+  if (group === 'pr' && verb === 'edit') return args.filter((a) => a.startsWith('--')).every((a) => ['--body', '--body-file', '--title', '--add-label', '--add-reviewer'].includes(a));
+  if (group === 'label' && verb === 'list') return true;
+  return false;
 }
 
 /** When someone else opened a PR for this issue before me, theirs wins: { number, owner } or null. */
