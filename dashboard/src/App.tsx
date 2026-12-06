@@ -8,6 +8,7 @@ import { Members } from './Members';
 import { History, Mine, needsYou, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
 import { Tour } from './Tour';
 import { How } from './How';
+import { Setup } from './Setup';
 import { undoChange, voidOffers, type Change, type Ctx as LCtx, type Phase } from './logic';
 import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, type ActionInput, type Board } from '../../core/actions';
@@ -358,6 +359,7 @@ export function App() {
   );
   const ctx: Ctx = {
     main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, act, live, compose, data: DATA,
+    setup: <Setup me={me} team={snap.team} phases={phases} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,
     opened, toggleOpen: (n) => setOpened((s) => {
       const next = new Set(s);
       if (next.has(n)) next.delete(n); else next.add(n);

@@ -229,7 +229,7 @@ export function render(s, { max = 9000 } = {}) {
   if (!s.me) return L.join('\n');
   const main = s.main || 'main';
   L.push(`You are ${t(s.me)}, on ${s.branch ? `\`${t(s.branch)}\`` : 'no branch'}. Guard: ${s.guard}.`);
-  if (s.branch === main) L.push(`You are on ${main}: run /crew:start before changing any file.`);
+  if (s.branch === main) L.push(`You are on ${main}: when the user asks for work, set it up as a task yourself (crew start), then change files.`);
   if (s.behind > 0) L.push(`${main} has ${s.behind} new commit${s.behind === 1 ? '' : 's'}: merge origin/${main} into your branch soon.`);
   const next = nextStep(s);
   if (next) L.push(`Suggested next step: ${next}`);
@@ -277,7 +277,8 @@ export function urgentItems(s) {
   if (s.mainChanged?.length) out.push({ key: `main:${s.mainChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**${main} changed files you are editing:** ${changed(s.mainChanged)}. Merge origin/${main} into your branch now, before building on the old version.` });
   if (s.sharedChanged?.length) out.push({ key: `shared:${s.sharedChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**Shared file changed on ${main}:** ${changed(s.sharedChanged)}. Read the change before building against it, and merge origin/${main} to get it.` });
   for (const r of s.reviewsForMe || []) out.push({ key: `review:${r.number}`, text: `**Review for you:** PR #${r.number} ${t(r.title)}, by ${clean(r.by, 40)}. Run /crew:review ${r.number}.` });
-  for (const r of s.ready || []) out.push({ key: `ready:${r.number}`, text: `**Ready to merge:** your PR #${r.number}. Run /crew:merge.` });
+  for (const r of s.ready || []) out.push({ key: `ready:${r.number}`, text: `**Ready to merge:** your PR #${r.number} is approved and its checks pass. Ask the user once: "Merge it now?" On yes, use the crew merge skill.` });
+  for (const f of looksFinished(s)) out.push({ key: `finished:${f.pr}`, text: `**#${f.issue} looks finished?** Your draft PR #${f.pr} has had no new commits for a day. Ask the user once whether to send it for review (crew finish). If not yet, leave it.` });
   for (const u of s.unreviewed || []) out.push({ key: `unreviewed:${u.number}`, text: `**Merged without review:** PR #${u.number} ${t(u.title)}, by ${clean(u.by, 40)}. Someone should review it.` });
   for (const n of (s.unread || []).slice(0, 3)) out.push({ key: `note:${n.id}`, text: `**Note from ${clean(n.from, 40)}**${n.to === 'all' ? ' to everyone' : ''}: "${clean(n.title, 90)}". Say "open the dashboard" to read or reply.` });
   if ((s.unread || []).length > 3) out.push({ key: `notes:${s.unread.map((n) => n.id).join(',')}`, text: `${s.unread.length - 3} more unread notes in the dashboard.` });
@@ -285,6 +286,12 @@ export function urgentItems(s) {
   if (up?.count && up.since && Date.now() - new Date(up.since).getTime() > UNPUSHED_MIN * 60000)
     out.push({ key: `unpushed:${s.branch}:${up.since}`, text: `**Unpushed work:** ${up.count} commit${up.count > 1 ? 's' : ''} on your branch since ${relativeTime(up.since)}. Push (git push) so the team can see it.` });
   return out;
+}
+
+/** My draft PRs with commits but no push for a day: probably done, never sent for review. */
+export function looksFinished(s, now = Date.now()) {
+  return (s.people || []).filter((p) => p.login === s.me && p.pr?.draft && p.state !== 'paused' && p.lastPush && now - new Date(p.lastPush).getTime() > 86400000)
+    .map((p) => ({ pr: p.pr.number, issue: p.issue?.number || p.pr.number }));
 }
 
 /** One suggestion for what to do next, for Claude to offer the user. */
@@ -316,6 +323,7 @@ export function line(s) {
   if (c) bits.push(`⚠ clash ${c.files[0].split('/').pop()}${c.files.length > 1 ? ` +${c.files.length - 1}` : ''}`);
   if (s.reviewsForMe?.length) bits.push(`${s.reviewsForMe.length} review${s.reviewsForMe.length > 1 ? 's' : ''} for you`);
   if (s.ready?.length) bits.push('ready to merge');
+  if (looksFinished(s).length) bits.push(`#${looksFinished(s)[0].issue} looks finished?`);
   if (s.unreviewed?.length) bits.push(`${s.unreviewed.length} merged unreviewed`);
   if (s.mainChanged?.length) bits.push(`⚠ ${s.main || 'main'} changed ${s.mainChanged[0].file.split('/').pop()}`);
   else if (s.sharedChanged?.length) bits.push(`shared ${s.sharedChanged[0].file.split('/').pop()} changed`);

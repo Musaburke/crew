@@ -1,3 +1,4 @@
+import type React from 'react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
@@ -22,6 +23,8 @@ export type Ctx = {
   compose: { to: string; about: string; key: number } | null;
   askChange: (t: Task) => void; noteAbout: (t: Task) => void; openTask: (n: number) => void;
   opened: Set<number>; toggleOpen: (n: number) => void;
+  /** The Get set up list, shown on Overview until it is done. */
+  setup?: React.ReactNode;
 };
 
 const open = (t: Task) => t.state !== 'done';
@@ -280,6 +283,7 @@ export function Overview(c: Ctx) {
   return (
     <>
       <PageHead icon="overview" title="Overview" desc="What needs you, and what the team did today." />
+      {c.setup}
       <div className="tiles">
         {tiles.map((t) => (
           <a key={t.label} className={`tile ${t.tone}`} href={`#${t.to}`} onClick={(e) => { if (t.to === 'overview') { e.preventDefault(); document.getElementById('needs-title')?.scrollIntoView({ behavior: 'smooth' }); } }}>

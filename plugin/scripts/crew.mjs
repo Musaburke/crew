@@ -432,6 +432,8 @@ const commands = {
 - Shared files (edits ask first): ${cfg.shared.join(', ')}.${Object.keys(cfg.commands).length ? `\n- finish runs: ${Object.values(cfg.commands).join(', ')}.` : ''}${result.warnings.length ? `\n- Note: ${result.warnings.join(' ')}` : ''}
 Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt. Change the team, areas or commands any time: ask for crew setup.`);
     if (!installed) askInstall(repo, info, false);
+    // The owner sees the board straight away; their first crew chat then won't open it a second time.
+    if (!flag('no-open')) { openDashboardLater(root); writeCache(root, 'firsts.json', { ...(readCache(root, 'firsts.json') || {}), dashboard: Date.now() }); }
   },
 
   /** The user said no to crew here: stay fully off in this repo on this computer and never ask again. */
@@ -1004,6 +1006,11 @@ export function pinTo(text, version) {
 
 /** Every file setup can write: a retry after a failed push commits them all, even ones kept from the first try. */
 const SETUP_FILES = ['crew.json', 'docs/contract.md', 'docs/decisions.md', 'docs/notes.md', '.github/pull_request_template.md', '.github/ISSUE_TEMPLATE/task.md', '.github/workflows/crew-check.yml', 'AGENTS.md', 'CLAUDE.md', '.claude/settings.json'];
+
+/** Open the team dashboard in the background (hosted if the App is on the repo, else local), never waiting on it. */
+export function openDashboardLater(r = root) {
+  spawn(process.execPath, [path.join(HERE, 'crew.mjs'), 'dashboard'], { cwd: r, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, CLAUDE_PROJECT_DIR: r } }).unref();
+}
 
 /** owner/name of a repo's GitHub origin, or null. */
 export function repoName(r) {

@@ -44,7 +44,14 @@ Needs git. Node 20+ is downloaded into your own folder if it's missing (no passw
 
 ## Using it
 
-You don't type crew commands: ask Claude in plain words and it runs the right one. "What should I work on?", "start #12", "I'm stopping for today", "I'm done", "review Ana's PR", "it's approved, merge it", "open the dashboard", "here's our plan".
+You don't need to know any of crew's words. Just work with Claude as usual:
+
+- Ask for something new ("add a login page") and Claude sets it up as a task, so the team sees you're on it, then gets going.
+- When the work looks done, Claude offers once to send it for review. When it's approved and the checks pass, Claude offers to merge it.
+- Your first chat opens the team dashboard by itself, with a How crew works page and a short Get set up list. A lead with no plan yet gets one offer to set it up ("tell me what you're building and by when").
+- Leads can change the plan and anyone's tasks; everyone else changes their own. The same rule holds in the dashboard and through Claude.
+
+Plain words work too: "what should I work on?", "I'm stopping for today", "review Ana's PR", "open the dashboard", "here's our plan".
 
 | Skill | What it does |
 | --- | --- |
