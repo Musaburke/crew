@@ -262,7 +262,8 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   }
   // A reply whose note isn't in the last 100 comments any more shows on its own, as a plain note.
   for (const n of notes) if (n.replyTo && !notes.some((x) => x.id === n.replyTo)) delete n.replyTo;
-  notes.sort((a, b) => a.ago - b.ago);
+  // Newest first; two in the same minute go by GitHub's id, so a chat never shows a reply above the one it followed.
+  notes.sort((a, b) => a.ago - b.ago || Number(b.id) - Number(a.id));
 
   // Pull requests, each with its owner: crew's branch name first (login/12-name), else the author.
   const prs: PR[] = [];

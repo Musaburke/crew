@@ -199,7 +199,8 @@ a.repo-switch:focus-visible { outline: 2px solid var(--main); outline-offset: 2p
 .nav-item[aria-current='page']::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 3px; background: var(--main); }
 .pill { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); color: var(--ink); font-size: 0.78rem; font-weight: 600; letter-spacing: 0; }
 .nav-item .pill { margin-left: auto; }
-.pill.accent { background: color-mix(in oklab, var(--accent) 22%, transparent); color: var(--accent); }
+/* Needs you: a solid amber count, so it reads at a glance against the dark (plain counts stay grey). */
+.pill.accent { background: var(--accent); color: #17130b; }
 .me { position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 12px; border-radius: 16px; background: rgba(0, 0, 0, 0.22); }
 .me > div { flex: 1; min-width: 0; }
 .me b { display: block; font-weight: 600; font-size: var(--step-small); }
@@ -873,7 +874,7 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .thread-words b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-words span { color: var(--muted); font-size: var(--step-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-meta { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 0.8125rem; white-space: nowrap; }
-.thread-row.waiting .pill { background: color-mix(in oklab, var(--accent) 22%, transparent); color: var(--accent); }
+.thread-row.waiting .pill { background: var(--accent); color: #17130b; }
 
 .thread-panel { position: fixed; z-index: 81; top: 16px; right: 16px; bottom: 16px; width: min(520px, calc(100vw - 32px)); display: flex; flex-direction: column; border-radius: 24px; background: rgba(20, 20, 24, 0.9); animation: thread-in 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
 @keyframes thread-in { from { opacity: 0; transform: translateX(24px); } }
@@ -902,3 +903,5 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
   .thread-meta > span:first-child { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .thread-panel { animation: none; } }
+
+.msg-new { margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: var(--accent); color: #17130b; font-size: 0.72rem; font-style: normal; font-weight: 600; }

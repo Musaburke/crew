@@ -744,8 +744,9 @@ function readWords(n: Note) {
 }
 
 /** Is this message waiting for me: sent to me by someone else, and not marked read. */
-const unreadForMe = (x: Note) => !x.deleted && x.who !== ME && x.to === ME && !(x.readBy || []).includes(ME);
+const unreadForMe = (x: Note) => !x.deleted && x.who !== ME && (x.to === ME || (x.to === 'all' && x.kind !== 'handoff')) && !(x.readBy || []).includes(ME);
 /** When a thread last moved: its newest message. */
+const goneWord = (x: Note) => `Message deleted${x.deletedBy && x.deletedBy !== x.who ? ` by ${x.deletedBy === ME ? 'you' : firstName(x.deletedBy)}` : ''}`;
 const lastAgo = (n: Note, replies: Note[]) => Math.min(n.ago, ...replies.map((r) => r.ago));
 
 /** One note, its newest reply, and what you can do with it. The whole conversation opens in the thread panel. */
@@ -753,6 +754,8 @@ function NoteCard({ n, c, replies, sent, onOpen }: { n: Note; c: Ctx; replies: N
   const canDelete = (x: Note) => !x.deleted && (x.who === ME || c.actor.role === 'lead');
   const read = Boolean(n.readBy?.includes(ME));
   const last = replies.at(-1);
+  // Mark as read covers the whole thread, so a long conversation never needs reading message by message.
+  const unread = [n, ...replies].filter(unreadForMe);
   return (
     <li className={`note-card ${n.kind}${n.deleted ? ' gone' : ''}`} style={{ ['--c' as string]: colourOf(n.who, c.main) }}>
       {n.deleted ? <p className="note-gone">Deleted note{n.deletedBy && n.deletedBy !== n.who ? ` (deleted by ${nameOf(n.deletedBy)})` : ''}</p> : <>
@@ -777,7 +780,7 @@ function NoteCard({ n, c, replies, sent, onOpen }: { n: Note; c: Ctx; replies: N
       {last && (
         <button type="button" className="last-reply" onClick={() => onOpen()} aria-label={`Open the thread: ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}`}>
           <Avatar login={last.who} main={c.main} size={22} />
-          <span className="last-words"><b>{whoWrote(last)}</b> {last.deleted ? 'deleted a reply' : [last.title, last.text].filter(Boolean).join(' ')}</span>
+          <span className="last-words"><b>{whoWrote(last)}</b> {last.deleted ? <i>{goneWord(last)}</i> : [last.title, last.text].filter(Boolean).join(' ')}</span>
           <span className="last-count">{replies.length === 1 ? 'Open thread' : `All ${replies.length} replies`}</span>
         </button>
       )}
@@ -785,7 +788,8 @@ function NoteCard({ n, c, replies, sent, onOpen }: { n: Note; c: Ctx; replies: N
         <div className="note-actions">
           {sent && <span className={`read-state${readWords(n) === 'Not read yet' ? '' : ' seen'}`}>{readWords(n)}</span>}
           <button type="button" className="link-btn" onClick={() => onOpen(true)}>Reply</button>
-          {n.who !== ME && <button type="button" className="link-btn" aria-pressed={read} onClick={() => c.act({ name: 'markRead', id: n.id, read: !read })}>{read ? <><Icon name="check" size={13} />Read</> : 'Mark as read'}</button>}
+          {unread.length ? <button type="button" className="link-btn" aria-pressed={false} onClick={() => unread.forEach((m) => c.act({ name: 'markRead', id: m.id, read: true }))}>{unread.length > 1 ? `Mark ${unread.length} as read` : 'Mark as read'}</button>
+            : n.who !== ME && <button type="button" className="link-btn" aria-pressed={read} onClick={() => c.act({ name: 'markRead', id: n.id, read: !read })}>{read ? <><Icon name="check" size={13} />Read</> : 'Mark as read'}</button>}
           {canDelete(n) && <button type="button" className="link-btn quiet" onClick={() => c.act({ name: 'deleteNote', id: n.id })}>Delete</button>}
         </div>
       )}
@@ -801,6 +805,9 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
   const box = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLLIElement>(null);
   const canDelete = (x: Note) => !x.deleted && (x.who === ME || c.actor.role === 'lead');
+  // Opening a thread reads it: everything unread is marked read at once, and stays highlighted as new until you close it.
+  const [fresh] = useState(() => new Set([n, ...replies].filter(unreadForMe).map((m) => m.id)));
+  useEffect(() => { fresh.forEach((id) => c.act({ name: 'markRead', id, read: true })); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); if (reply) box.current?.focus(); }, [reply, replies.length]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -830,11 +837,11 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
         </div>
         <ol className="thread-msgs">
           {msgs.map((m, i) => (
-            <li key={m.id} ref={i === msgs.length - 1 ? end : undefined} className={`msg${m.who === ME ? ' mine' : ''}${unreadForMe(m) ? ' unread' : ''}`} style={{ ['--c' as string]: colourOf(m.who, c.main) }}>
+            <li key={m.id} ref={i === msgs.length - 1 ? end : undefined} className={`msg${m.who === ME ? ' mine' : ''}${fresh.has(m.id) ? ' unread' : ''}`} style={{ ['--c' as string]: colourOf(m.who, c.main) }}>
               <Avatar login={m.who} main={c.main} size={28} />
               <div className="msg-body">
-                <span className="msg-who"><b>{m.who === ME ? 'You' : whoWrote(m)}</b> · {m.ago ? agoWord(m.ago) : 'just now'}{i === 0 && m.to !== 'all' ? ` · to ${m.to === ME ? 'you' : firstName(m.to)}` : ''}</span>
-                {m.deleted ? <p className="note-gone">{i === 0 ? 'Deleted note' : 'Deleted reply'}</p> : <>
+                <span className="msg-who"><b>{m.who === ME ? 'You' : whoWrote(m)}</b> · {m.ago ? agoWord(m.ago) : 'just now'}{i === 0 && m.to !== 'all' ? ` · to ${m.to === ME ? 'you' : firstName(m.to)}` : ''}{fresh.has(m.id) && <em className="msg-new">New</em>}</span>
+                {m.deleted ? <p className="note-gone">{goneWord(m)}</p> : <>
                   {i === 0 ? <><p className="msg-title">{m.title}</p>{m.text && <p>{m.text}</p>}</> : <p>{[m.title, m.text].filter(Boolean).join('\n')}</p>}
                   {m.handoff && (
                     <dl className="handoff-body">
@@ -844,9 +851,8 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
                     </dl>
                   )}
                 </>}
-                {(canDelete(m) || unreadForMe(m)) && (
+                {canDelete(m) && (
                   <span className="msg-actions">
-                    {unreadForMe(m) && <button type="button" className="link-btn" onClick={() => c.act({ name: 'markRead', id: m.id, read: true })}>Mark as read</button>}
                     {canDelete(m) && <button type="button" className="link-btn quiet" onClick={() => c.act({ name: 'deleteNote', id: m.id })} aria-label={`Delete ${m.who === ME ? 'your' : `${whoWrote(m)}’s`} ${i === 0 ? 'note' : 'reply'}`}>Delete</button>}
                   </span>
                 )}
@@ -884,7 +890,8 @@ export function Notes(c: Ctx) {
     box.current?.scrollIntoView({ block: 'center' });
   }, [c.compose]);
   // Threads: replies hang under their note. A deleted note with no replies leaves no trace in the lists.
-  const repliesOf = (id: string) => notes.filter((r) => r.replyTo === id).sort((a, b) => b.ago - a.ago);
+  // Oldest first, like a chat. Two replies in the same minute share an age, so the list's own order (newest first) breaks the tie.
+  const repliesOf = (id: string) => notes.map((r, i) => ({ r, i })).filter(({ r }) => r.replyTo === id).sort((a, b) => b.r.ago - a.r.ago || b.i - a.i).map(({ r }) => r);
   const top = notes.filter((n) => !n.replyTo && !isFolded(n, tasks, store.snap.today) && (!n.deleted || repliesOf(n.id).length));
   // A reply for you brings its whole thread into For you.
   const forMe = new Set(notesForMe(notes, tasks).map((n) => n.replyTo || n.id));
@@ -948,7 +955,7 @@ export function Notes(c: Ctx) {
                   <span className="thread-faces" aria-hidden="true">{people.slice(0, 3).map((l) => <Avatar key={l} login={l} main={c.main} size={26} />)}</span>
                   <span className="thread-words">
                     <b>{n.deleted ? 'Deleted note' : n.title}</b>
-                    <span>{last.who === ME ? 'You' : whoWrote(last)}: {last.deleted ? 'deleted a reply' : [last.title, last.text].filter(Boolean).join(' ')}</span>
+                    <span>{last.who === ME ? 'You' : whoWrote(last)}: {last.deleted ? <i>{goneWord(last)}</i> : [last.title, last.text].filter(Boolean).join(' ')}</span>
                   </span>
                   <span className="thread-meta">
                     <span>{agoWord(lastAgo(n, rs)) || 'just now'}</span>

@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useModal } from './useModal';
 import { Fence } from './Fence';
@@ -262,7 +263,7 @@ export function App() {
   const act = (a: ActionInput, n?: number, opts: ActOpts = {}): string | null => {
     const board = (ts: Task[]) => ({ tasks: ts, notes: notesRef.current, phases });
     if (a.name === 'deleteNote' && !opts.confirmed) {
-      setConfirm({ title: 'Delete this note?', message: 'It shows as “deleted note”, and any replies stay under it.', yes: 'Delete', onYes: () => act(a, n, { ...opts, confirmed: true }) });
+      setConfirm({ title: 'Delete this note?', message: 'Everyone sees “Message deleted” in its place, and any replies stay.', yes: 'Delete', onYes: () => act(a, n, { ...opts, confirmed: true }) });
       return null;
     }
     if (a.name === 'postNote' || a.name === 'deleteNote' || a.name === 'markRead') return runNotes(a, opts);
@@ -476,7 +477,8 @@ export function App() {
 
       {profile && <Profile me={me} colours={colours} onColours={pickColours} act={act} onClose={() => setProfile(false)} />}
 
-      {confirm && (
+      {/* On the body, not in the page: a confirm can open over the thread panel, which also sits outside the page. */}
+      {confirm && createPortal(
         <>
           <div className="modal-scrim" onClick={() => setConfirm(null)} />
           <div ref={confirmRef} className="confirm glass" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
@@ -487,7 +489,8 @@ export function App() {
               <button type="button" className="btn small" onClick={() => { const c = confirm; setConfirm(null); c.onYes(); }}>{confirm.yes}</button>
             </div>
           </div>
-        </>
+        </>,
+        document.body,
       )}
 
       <div className="toast-wrap" aria-live="polite">

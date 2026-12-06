@@ -1224,7 +1224,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		});
 	}
 	for (const n of notes) if (n.replyTo && !notes.some((x) => x.id === n.replyTo)) delete n.replyTo;
-	notes.sort((a, b) => a.ago - b.ago);
+	notes.sort((a, b) => a.ago - b.ago || Number(b.id) - Number(a.id));
 	const prs = [];
 	const detail = {};
 	const people = /* @__PURE__ */ new Map();
