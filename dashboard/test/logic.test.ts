@@ -158,8 +158,9 @@ test('assign: unassigning in-progress work needs a confirm', () => {
   assert.ok(ok<Task[]>(r2));
   assert.equal(r2.value.find((x) => x.number === 6)!.state, 'paused');
 });
-test('assign: todo work moves without a confirm and keeps its state', () => {
-  const r = assign(base(), 2, 'amira', jon, ctx);
+test('assign: a lead moving someone’s todo task asks first, then keeps its state', () => {
+  assert.match((assign(base(), 2, 'amira', jon, ctx) as { confirmTitle: string }).confirmTitle, /^Take #2 off/);
+  const r = assign(base(), 2, 'amira', jon, ctx, true);
   assert.ok(ok<Task[]>(r));
   assert.equal(r.value.find((x) => x.number === 2)!.state, 'todo');
   assert.equal(r.activity, 'assigned #2 to Amira');
@@ -177,7 +178,7 @@ test('assign: errors for missing, done, unknown', () => {
   assert.match((assign(base(), 3, 'mallory', jon, ctx) as { error: string }).error, /isn’t on this team/);
 });
 test('assign: lead taking over someone’s todo task reads naturally', () => {
-  const r = assign(base(), 2, 'jon', jon, ctx);
+  const r = assign(base(), 2, 'jon', jon, ctx, true);
   assert.ok(ok<Task[]>(r));
   assert.match(r.activity, /^took over #2/);
 });

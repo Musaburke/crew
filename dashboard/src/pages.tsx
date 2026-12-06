@@ -1,10 +1,10 @@
 import type React from 'react';
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { addDays, andList, can, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import { andList, can, heirOf, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
-import { type Activity, type Clash, type Note, type Person, type PR, type Task } from './demo';
+import { type Activity, type Clash, type DonePR, type Note, type Person, type PR, type Task } from './demo';
 import { createPortal } from 'react-dom';
 import { PlanHistory } from './PlanHistory';
 import { Markdown } from './Markdown';
@@ -14,14 +14,16 @@ import { agoWord, Avatar, checkWord, colourOf, daysUntil, dueTone, dueWord, firs
 
 export type Go = (route: string, opts?: { replace?: boolean }) => void;
 /** The repo's data. Sample data in /demo; GitHub's in the real dashboard. Pages never read the demo file directly. */
-export type Data = { team: Person[]; prs: PR[]; clashes: Clash[]; phases: Phase[]; planDoc: string };
+export type Data = { team: Person[]; prs: PR[]; donePrs: DonePR[]; clashes: Clash[]; phases: Phase[]; planDoc: string };
 export type Ctx = {
   main: string; tasks: Task[]; notes: Note[]; activity: Activity[]; go: Go; sub?: string;
   actor: Actor; lctx: LCtx; flash: number | null; data: Data;
   /** Run one named change: checked here at once, then saved to GitHub in the real dashboard. Returns an error or null. */
   act: (a: ActionInput, n?: number, opts?: { quiet?: boolean }) => string | null;
   live: boolean;
-  compose: { to: string; about: string; key: number } | null;
+  compose: { to: string; about: string; key: number; ask?: boolean } | null;
+  /** Open the note card, addressed and about something if given. */
+  writeNote: (to: string, about: string) => void;
   askChange: (t: Task) => void; noteAbout: (t: Task) => void; openTask: (n: number) => void;
   opened: Set<number>; toggleOpen: (n: number) => void;
   /** The Get set up list, shown on Overview until it is done. */
@@ -41,7 +43,7 @@ const RECENT_DAYS = 14;
 // ---- Needs you: everything waiting on the signed-in person, each with a way to act ----
 export function needsYou(tasks: Task[], notes: Note[], d: Data) {
   const items: { key: string; text: string; tone: 'accent' | 'main' | 'late'; to: string }[] = [];
-  for (const t of tasks.filter((t) => t.assignee === ME && open(t) && t.due && daysUntil(t.due) < 0)) items.push({ key: `o${t.number}`, text: `#${t.number} ${t.title} is overdue.`, tone: 'late', to: 'mine' });
+  for (const t of tasks.filter((t) => onTask(t, ME) && open(t) && t.due && daysUntil(t.due) < 0)) items.push({ key: `o${t.number}`, text: `#${t.number} ${t.title} is overdue.`, tone: 'late', to: 'mine' });
   for (const t of tasks.filter((t) => t.offer?.to === ME)) items.push({ key: `a${t.number}`, text: `${firstName(t.offer!.from)} asked you to take #${t.number} ${t.title}.`, tone: 'main', to: 'mine' });
   // A no to your request stays here for 3 days, with their reason.
   for (const t of tasks.filter((t) => t.declined?.from === ME && !t.offer && daysBetween(t.declined.when.slice(0, 10), store.snap.today) <= 3)) {
@@ -62,6 +64,12 @@ const personOptions = (team: Person[], withNobody: boolean, main: string, only?:
     hint: asks && p.login !== ME ? 'Sends a request: stays yours until they accept' : p.role === 'lead' ? 'Lead' : undefined,
   })),
 ];
+/** "Jon", or "Jon with Amira and Priya" when others help. */
+const withWords = (t: Task, d: Data) => {
+  const nm = (l: string) => (inTeamList(d, l) ? firstName(l) : `${l} (former member)`);
+  const owner = t.assignee ? (inTeamList(d, t.assignee) ? nameOf(t.assignee) : `${t.assignee} (former member)`) : 'Nobody yet';
+  return t.helpers?.length ? `${owner} with ${andList(t.helpers.map(nm))}` : owner;
+};
 const phaseOptions = (d: Data): Option<number>[] => planPhases(d.phases).map((p) => ({ value: p.number, label: p.title, hint: dueWord(p.due).replace('Due', 'Deadline') }));
 
 /** Why something is locked, shown on tap or focus too, not only on mouse hover. */
@@ -120,6 +128,7 @@ export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
   const ph = phaseOf(c.data, t.phase);
   const owner = t.assignee === c.actor.login;
   const offer = t.offer;
+  const heir = heirOf(t, c.lctx);
   const former = !inTeamList(c.data, t.assignee);
   const who = (l: string) => (inTeamList(c.data, l) ? firstName(l) : `${l} (former member)`);
   // Asked to take it: the request is the whole row. Its owner, date and "Ask" can wait until you answer.
@@ -140,7 +149,7 @@ export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
       )}
       {offer && owner && c.actor.role !== 'lead' ? null : assignOk ? (
         <Select label={`Who has #${t.number}`} value={t.assignee || ''}
-          options={[...personOptions(c.data.team, true, c.main, undefined, owner && c.actor.role !== 'lead'), ...(former && t.assignee ? [{ value: t.assignee, label: `${t.assignee} (former member)`, hint: 'Left the team: reassign this' }] : [])]}
+          options={[...personOptions(c.data.team, true, c.main, undefined, owner && c.actor.role !== 'lead').map((o) => (o.value === '' && heir ? { ...o, hint: `Hands it to ${firstName(heir)}, who helps on it` } : o)), ...(former && t.assignee ? [{ value: t.assignee, label: `${t.assignee} (former member)`, hint: 'Left the team: reassign this' }] : [])]}
           onChange={(v) => c.act({ name: 'assign', n: t.number, to: v || null }, t.number)} />
       ) : takeOk ? (
         <button type="button" className="btn small take" onClick={() => c.act({ name: 'assign', n: t.number, to: c.actor.login }, t.number)}>Take it</button>
@@ -181,11 +190,13 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
   const about = c.notes.filter((n) => !n.deleted && !n.replyTo && (n.about === `#${t.number}` || (t.branch && n.about === `branch:${t.branch}`)));
   const ph = phaseOf(c.data, t.phase);
   const nm = (l: string) => (inTeamList(c.data, l) ? firstName(l) : `${l} (former member)`);
+  const [editing, setEditing] = useState(false);
   return (
     <div className="task-detail">
+      {editing && <EditTask c={c} t={t} onDone={() => setEditing(false)} />}
       <div className="detail-col">
         <Block icon="notes" title="What it is">
-          {t.body?.trim() ? <p className="body">{t.body}</p> : <p className="empty">No description yet. Add one on GitHub.</p>}
+          {t.body?.replace(/<!--[\s\S]*?-->/g, '').trim() ? <p className="body">{t.body.replace(/<!--[\s\S]*?-->/g, '').replace(/\n{3,}/g, '\n\n').trim()}</p> : <p className="empty">No description yet.{can(c.actor, 'editTask', t, c.lctx).ok ? ' Add one with Edit task.' : ''}</p>}
         </Block>
         {list.length > 0 && (
           <Block icon="check" title="Checklist" count={`${doneCount}/${list.length}`}>
@@ -200,7 +211,7 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
         )}
         <Block icon="tasks" title="Details">
           <dl className="facts">
-            <dt>Who</dt><dd>{t.assignee ? (inTeamList(c.data, t.assignee) ? nameOf(t.assignee) : `${t.assignee} (former member)`) : 'Nobody yet'}{t.offer ? ` · asked ${t.offer.to === ME ? 'you' : firstName(t.offer.to)} to take it` : ''}</dd>
+            <dt>Who</dt><dd>{withWords(t, c.data)}{t.offer ? ` · asked ${t.offer.to === ME ? 'you' : firstName(t.offer.to)} to take it` : ''}</dd>
             <dt>Status</dt><dd>{stateWords[t.state]}</dd>
             {t.declined && !t.offer && <><dt>Request</dt><dd>{t.declined.by === ME ? 'You' : firstName(t.declined.by)} said no to taking it{t.declined.reason ? `: ${t.declined.reason}` : ''}</dd></>}
             <dt>Due</dt><dd className={dueTone(t.due, t.state === 'done')}>{t.state === 'done' ? 'Done' : dueWord(t.due)}</dd>
@@ -210,26 +221,111 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
             {pr && <><dt>Pull request</dt><dd>#{pr.number} · <span className={`state ${checkWord[pr.checks][1]}`}>{checkWord[pr.checks][0].toLowerCase()}</span></dd></>}
           </dl>
         </Block>
+        {t.assignee && <People t={t} c={c} />}
       </div>
       <div className="detail-col">
-        <Block icon="handoff" title="Notes and handoffs" count={about.length}>
-          {about.length ? (
-            <ul className="about-notes">
-              {about.map((n) => <li key={n.id}><b>{n.claude ? `${firstName(n.who)}’s Claude` : nameOf(n.who)}</b> · {n.kind === 'handoff' ? 'handoff' : 'note'} · {n.ago ? agoWord(n.ago) : 'just now'}<span>{n.handoff ? `Next: ${n.handoff.next}` : n.title}</span></li>)}
-            </ul>
-          ) : <p className="empty">No notes yet.</p>}
-        </Block>
+        <TaskTalk c={c} t={t} about={about} />
         <Block icon="history" title="History" count={(t.history || []).length}>
           <ol className="history">
             {[...(t.history || [])].reverse().map((h, i) => <li key={i}><time dateTime={h.when}>{shortDate(h.when.slice(0, 10))}</time><span><b>{h.by ? nameOf(h.by) : 'Someone'}</b> {historyText(h, nm)}</span></li>)}
           </ol>
         </Block>
         <div className="links">
+          {t.state !== 'done' && can(c.actor, 'editTask', t, c.lctx).ok && <button type="button" className="btn-quiet small" onClick={() => setEditing(true)}>Edit task</button>}
           {t.state !== 'done' && <button type="button" className="btn-quiet small" onClick={() => c.noteAbout(t)}>Leave a note about this</button>}
           <a className="btn-quiet small" href={`${repoUrl()}/issues/${t.number}`}><Icon name="github" size={16} />Open on GitHub</a>
         </div>
       </div>
     </div>
+  );
+}
+
+/** Talk on a task. Every message is an ordinary note about the task, so it also shows in Notes (one inbox, no second
+ * place to check). The task's talk is one thread: the first message starts it, the rest are replies to it. */
+function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
+  const [text, setText] = useState('');
+  const [all, setAll] = useState(false);
+  const [error, setError] = useState('');
+  const roots = about.filter((n) => n.kind !== 'handoff');
+  const rootIds = new Set(roots.map((n) => n.id));
+  const msgs = [...roots, ...c.notes.filter((n) => n.replyTo && rootIds.has(n.replyTo) && !n.deleted)].sort((a, b) => b.ago - a.ago);
+  const handoff = about.filter((n) => n.kind === 'handoff').sort((a, b) => a.ago - b.ago)[0];
+  const shown = all ? msgs : msgs.slice(-5);
+  const root = [...roots].sort((a, b) => a.ago - b.ago)[0];
+  const others = [t.assignee, ...(t.helpers || [])].filter((l): l is string => Boolean(l) && l !== ME && inTeamList(c.data, l));
+  const send = (e: FormEvent) => {
+    e.preventDefault();
+    if (!text.trim()) return;
+    const err = c.act({ name: 'postNote', text, to: others.length ? others.join(',') : 'all', about: `#${t.number}`, ...(root ? { replyTo: root.id } : {}) });
+    if (err) setError(err);
+    else { setText(''); setError(''); }
+  };
+  return (
+    <Block icon="notes" title="Talk" count={msgs.length || undefined}>
+      {handoff?.handoff && <p className="talk-handoff"><b>{handoff.claude ? `${firstName(handoff.who)}’s Claude` : nameOf(handoff.who)}</b> left a handoff {handoff.ago ? agoWord(handoff.ago) : 'just now'}. Next: {handoff.handoff.next}</p>}
+      {msgs.length > 5 && !all && <button type="button" className="link-btn" onClick={() => setAll(true)}>Show {msgs.length - 5} earlier</button>}
+      {shown.length ? (
+        <ul className="talk">
+          {shown.map((n) => (
+            <li key={n.id} className={n.who === ME ? 'mine' : ''} style={{ ['--c' as string]: colourOf(n.who, c.main) }}>
+              <span className="talk-who"><b>{n.who === ME ? 'You' : firstName(n.who)}</b> · {n.ago ? agoWord(n.ago) : 'just now'}</span>
+              <span className="talk-text">{[n.title, n.text].filter(Boolean).join('\n')}</span>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="empty">Nothing said here yet.</p>}
+      {t.state !== 'done' && (
+        <form className="talk-box" onSubmit={send}>
+          <label className="sr-only" htmlFor={`talk-${t.number}`}>Message about #{t.number}</label>
+          <textarea id={`talk-${t.number}`} className="text-field" rows={2} value={text} maxLength={4000} onChange={(e) => { setText(e.target.value); setError(''); }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); }}
+            placeholder={others.length ? `Message ${andList(others.map(firstName))}` : 'Message the team about this task'} />
+          <button className="btn small" type="submit" disabled={!text.trim()}>Send</button>
+        </form>
+      )}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <p className="talk-note">Also shows in Notes, so there’s one place to catch up.</p>
+    </Block>
+  );
+}
+
+/** Who works on a task with its owner. Helpers see it in their My tasks; an equal helper can also change the
+ * status, date, checklist and helpers. Only the owner or a lead hands the task itself on. */
+function People({ t, c }: { t: Task; c: Ctx }) {
+  const helpers = t.helpers || [], equal = t.equal || [];
+  const edit = t.state !== 'done' && can(c.actor, 'setHelpers', t, c.lctx).ok; // owner, equal helpers, leads
+  const iHelp = helpers.includes(c.actor.login);
+  const others = c.data.team.filter((p) => p.login !== t.assignee && !helpers.includes(p.login));
+  const save = (h: string[], e: string[]) => c.act({ name: 'setHelpers', n: t.number, helpers: h, equal: e.filter((x) => h.includes(x)) }, t.number);
+  const who = (l: string) => { const p = c.data.team.find((x) => x.login === l); return p ? `${p.name}${l === ME ? ' (you)' : ''}` : `${l} (former member)`; };
+  return (
+    <Block icon="members" title="Working on it" count={1 + helpers.length}>
+      <ul className="people-list">
+        <li className="owner">
+          <Avatar login={t.assignee} main={c.main} size={28} />
+          <span className="people-name">{who(t.assignee!)}</span>
+          <span className="people-role">Owner</span>
+        </li>
+        {helpers.map((h) => (
+          <li key={h}>
+            <Avatar login={h} main={c.main} size={28} />
+            <span className="people-name">{who(h)}</span>
+            {edit && inTeamList(c.data, h) ? (
+              <label className="people-eq" title="Can change the status, date, checklist and helpers. Only the owner or a lead hands the task on.">
+                <input type="checkbox" checked={equal.includes(h)} onChange={(e) => save(helpers, e.target.checked ? [...equal, h] : equal.filter((x) => x !== h))} />Same rights as the owner
+              </label>
+            ) : <span className="people-role">{equal.includes(h) ? 'Helper, same rights as the owner' : 'Helper'}</span>}
+            {edit && <button type="button" className="icon-btn" aria-label={`Take ${who(h)} off #${t.number}`} onClick={() => save(helpers.filter((x) => x !== h), equal)}>×</button>}
+          </li>
+        ))}
+      </ul>
+      {edit && others.length > 0 && helpers.length < HELPERS_MAX && (
+        <Select label={`Add a helper to #${t.number}`} value="" placeholder="Add a helper" className="add-helper"
+          options={personOptions(others, false, c.main)} onChange={(v) => { if (v) save([...helpers, v], equal); }} />
+      )}
+      {!edit && iHelp && t.state !== 'done' && <button type="button" className="btn-quiet small" onClick={() => save(helpers.filter((x) => x !== c.actor.login), equal.filter((x) => x !== c.actor.login))}>Leave this task</button>}
+      <p className="people-line">Helpers see this task in their My tasks. {equal.length ? 'Same rights means they can change its status, date, checklist and helpers.' : ''} Only the owner or a lead hands it on.</p>
+    </Block>
   );
 }
 
@@ -252,7 +348,7 @@ function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c
             <b>#{t.number} {t.title}</b>
             <span>
               {[
-                showWho && (t.assignee ? (inTeamList(c.data, t.assignee) ? nameOf(t.assignee) : `${t.assignee} (former member)`) : 'Nobody yet'),
+                showWho ? withWords(t, c.data) : t.assignee && t.assignee !== ME && t.helpers?.includes(ME) ? `Helping ${firstName(t.assignee)}` : !!t.helpers?.length && `with ${andList(t.helpers.map((h) => (h === ME ? 'you' : firstName(h))))}`,
                 !stateShown && !(t.state === 'done' && !controls) && stateWords[t.state],
                 !phaseShown && (ph?.title || 'No phase'),
                 list.length > 0 && t.state !== 'done' && `${list.filter((i) => i.done).length}/${list.length} done`,
@@ -300,7 +396,7 @@ export function Overview(c: Ctx) {
   const { main, tasks, notes, go, activity } = c;
   const items = needsYou(tasks, notes, c.data);
   const week = tasks.filter((t) => open(t) && t.due && daysUntil(t.due) <= 7);
-  const mineWeek = week.filter((t) => t.assignee === ME).length;
+  const mineWeek = week.filter((t) => onTask(t, ME)).length;
   const unassigned = tasks.filter((t) => open(t) && !t.assignee);
   const phases = planPhases(c.data.phases);
   const current = phases.find((p) => daysUntil(p.due) >= 0) || phases[phases.length - 1];
@@ -364,7 +460,7 @@ export function Overview(c: Ctx) {
   return (
     <>
       <h1 className="sr-only">Overview</h1>
-      <section className="today" aria-label="Today">
+      <section className="today-band" aria-label="Today">
         <p className="today-hi">{greeting()}, {firstName(ME)}.</p>
         <p className="today-line">
           {items.length ? `${items.length} ${items.length === 1 ? 'thing needs' : 'things need'} you` : 'Nothing needs you right now'}
@@ -384,7 +480,7 @@ export function Overview(c: Ctx) {
 // ---------------- My tasks ----------------
 export function Mine(c: Ctx) {
   const [older, setOlder] = useState(false);
-  const mine = c.tasks.filter((t) => t.assignee === ME);
+  const mine = c.tasks.filter((t) => onTask(t, ME));
   const doneAll = mine.filter((t) => !open(t)).sort((a, b) => doneOn(b).localeCompare(doneOn(a)));
   const doneShown = older ? doneAll : doneAll.filter((t) => daysBetween(doneOn(t), store.snap.today) <= RECENT_DAYS);
   const groups: [string, Task[], string][] = [
@@ -412,34 +508,135 @@ export function Mine(c: Ctx) {
 }
 
 // ---------------- Tasks ----------------
-function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
+/** The big card in the middle of the screen, the page behind blurred: for adding and changing things.
+ * Escape closes an open menu or calendar first, then the card. */
+function ModalCard({ id, title, onClose, onSubmit, children, actions, wide = false, required = true, className = '' }: { id: string; title: string; onClose: () => void; onSubmit: (e: FormEvent) => void; children: ReactNode; actions: ReactNode; wide?: boolean; required?: boolean; className?: string }) {
+  const ref = useModal<HTMLFormElement>(true);
+  // Typed something? A stray click outside or Escape asks before throwing it away. Cancel and Save stay direct.
+  const [dirty, setDirty] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const leave = useCallback(() => { if (dirty) setAsking(true); else onClose(); }, [dirty, onClose]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('.pop')) return;
+      e.stopPropagation();
+      if (asking) setAsking(false); else leave();
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [leave, asking]);
+  return createPortal(
+    <>
+      <div className="modal-scrim blur" onClick={leave} />
+      <form ref={ref} className={`confirm task-card glass${wide ? ' wide' : ''}${className ? ' ' + className : ''}`} role="dialog" aria-modal="true" aria-labelledby={id} onSubmit={onSubmit} onInput={() => setDirty(true)} noValidate>
+        <div className="task-card-head">
+          <h2 id={id}>{title}</h2>
+          {required && <p><b className="req" aria-hidden="true">*</b> required</p>}
+        </div>
+        {children}
+        {asking
+          ? <div key="discard" className="form-actions discard" role="alert">
+              <p>Close without saving? What you typed is lost.</p>
+              <button type="button" className="btn-quiet small" onClick={() => setAsking(false)} autoFocus>Keep editing</button>
+              <button type="button" className="btn small" onClick={onClose}>Discard</button>
+            </div>
+          : <div key="actions" className="form-actions">{actions}</div>}
+      </form>
+    </>,
+    document.body,
+  );
+}
+const Req = () => <b className="req" aria-hidden="true">*</b>;
+const Opt = () => <em className="opt">optional</em>;
+
+/** Edit a task in the same card: title, description, checklist, and (for a lead) its phase. Owner and helpers stay
+ * on the task itself, where requests and confirms already work. */
+function EditTask({ c, t, onDone }: { c: Ctx; t: Task; onDone: () => void }) {
   const lead = c.actor.role === 'lead';
+  const [title, setTitle] = useState(t.title);
+  const [body, setBody] = useState(t.body || '');
+  const [items, setItems] = useState(() => (t.checklist || []).map((i, k) => ({ ...i, k })));
+  const [phase, setPhaseV] = useState(t.phase);
+  const [error, setError] = useState('');
+  const next = useRef(items.length);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const err = c.act({ name: 'editTask', n: t.number, title, body, checklist: items.filter((i) => i.text.trim()).map(({ text, done }) => ({ text, done })) }, t.number, { quiet: phase !== t.phase });
+    if (err) { setError(err); return; }
+    if (lead && phase !== t.phase) { const e2 = c.act({ name: 'setPhase', n: t.number, phase }, t.number); if (e2) { setError(e2); return; } }
+    onDone();
+  };
+  const set = (k: number, v: Partial<{ text: string; done: boolean }>) => setItems((l) => l.map((i) => (i.k === k ? { ...i, ...v } : i)));
+  return (
+    <ModalCard id="edit-task-title" title={`Edit #${t.number}`} onClose={onDone} onSubmit={submit}
+      actions={<><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">Save</button></>}>
+      <label className="labelled"><span>Title <Req /></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} autoFocus required aria-required="true" /></label>
+      {lead && c.data.phases.length > 0 && <div className="labelled"><span>Phase <Req /></span><Select label="Phase" value={phase} options={phaseOptions(c.data)} onChange={setPhaseV} /></div>}
+      <label className="labelled"><span>Description <Opt /></span><textarea className="text-field" rows={4} value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} placeholder="What it is, and how you'll know it's done" /></label>
+      <div className="labelled"><span>Checklist <Opt /></span>
+        <ul className="check-edit">
+          {items.map((i, idx) => (
+            <li key={i.k}>
+              <label className="tick-only"><input type="checkbox" checked={i.done} onChange={(e) => set(i.k, { done: e.target.checked })} aria-label={`Step ${idx + 1} done`} /></label>
+              <input className="text-field" value={i.text} maxLength={200} onChange={(e) => set(i.k, { text: e.target.value })} aria-label={`Step ${idx + 1}`}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); const k = next.current++; setItems((l) => [...l.slice(0, idx + 1), { text: '', done: false, k }, ...l.slice(idx + 1)]); requestAnimationFrame(() => (document.querySelector<HTMLInputElement>(`.check-edit li:nth-child(${idx + 2}) .text-field`))?.focus()); } }} />
+              <button type="button" className="icon-btn" aria-label={`Remove step ${idx + 1}`} onClick={() => setItems((l) => l.filter((x) => x.k !== i.k))}>×</button>
+            </li>
+          ))}
+        </ul>
+        <button type="button" className="link-btn add-step" onClick={() => { const k = next.current++; setItems((l) => [...l, { text: '', done: false, k }]); requestAnimationFrame(() => (document.querySelector<HTMLInputElement>('.check-edit li:last-child .text-field'))?.focus()); }}>+ Add a step</button>
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </ModalCard>
+  );
+}
+
+/** Add a task: a big card in the middle, the page behind blurred. Required fields carry a *, the rest say optional. */
+export function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
+  const lead = c.actor.role === 'lead';
+  const hasPhases = c.data.phases.length > 0;
   const [title, setTitle] = useState('');
   const [who, setWho] = useState('');
+  const [helpers, setHelpers] = useState('');
   const [due, setDueV] = useState<string | null>(null);
   const [phase, setPhaseV] = useState(planPhases(c.data.phases).find((p) => p.due && daysUntil(p.due) >= 0)?.number || c.data.phases[0]?.number || 0);
+  const [body, setBody] = useState('');
+  const [checks, setChecks] = useState('');
   const [error, setError] = useState('');
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    // The error shows once, here by the field, not in a toast as well.
-    const err = c.act({ name: 'createTask', title, assignee: who || null, due, phase }, undefined, { quiet: true });
+    const helperList = who ? helpers.split(',').filter(Boolean).filter((h) => h !== who) : [];
+    const checklist = checks.split('\n').map((x) => x.trim()).filter(Boolean);
+    // The error shows once, here in the card, not in a toast as well.
+    const err = c.act({ name: 'createTask', title, assignee: who || null, due, phase, body: body.trim() || undefined, checklist: checklist.length ? checklist : undefined, helpers: helperList.length ? helperList : undefined }, undefined, { quiet: true });
     if (err) setError(err);
     else onDone();
   };
   const ph = phaseOf(c.data, phase);
   return (
-    <form className="panel new-task" onSubmit={submit} aria-labelledby="new-title" noValidate>
-      <PanelHead id="new-title" title="New task" />
-      <div className="new-grid">
-        <label className="labelled grow"><span>Title <small className="count" aria-live="polite">{title.length > TITLE_MAX - 30 ? `${title.length} / ${TITLE_MAX}` : ''}</small></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="What needs doing?" autoFocus aria-invalid={!!error} aria-describedby={error ? 'new-err' : undefined} /></label>
-        <div className="labelled"><span>Who</span><Select label="Who" value={who} options={personOptions(c.data.team, true, c.main, lead ? undefined : [c.actor.login])} onChange={setWho} /></div>
-        <div className="labelled"><span>Due</span><DatePicker label="Due date" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'No date')} onChange={setDueV} mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined} /></div>
-        {c.data.phases.length > 0 && <div className="labelled"><span>Phase</span><Select label="Phase" value={phase} options={phaseOptions(c.data)} onChange={setPhaseV} /></div>}
-      </div>
-      {!lead && <p className="panel-note">As a member you can add tasks for yourself or leave them free. A lead can assign them to others.</p>}
-      {error && <p className="form-error" id="new-err" role="alert">{error}</p>}
-      <div className="form-actions"><button className="btn small" type="submit">Add task</button><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button></div>
-    </form>
+    <ModalCard id="new-title" title="New task" onClose={onDone} onSubmit={submit}
+      actions={<><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">Add task</button></>}>
+        <label className="labelled"><span>Title <Req /> <small className="count" aria-live="polite">{title.length > TITLE_MAX - 30 ? `${title.length} / ${TITLE_MAX}` : ''}</small></span>
+          <input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="What needs doing?" autoFocus required aria-required="true" aria-invalid={!!error && !title.trim()} /></label>
+        <div className="task-card-row">
+          {hasPhases
+            ? <div className="labelled"><span>Phase <Req /></span><Select label="Phase" value={phase} options={phaseOptions(c.data)} onChange={setPhaseV} /></div>
+            : <div className="labelled"><span>Phase</span><p className="task-card-note">No phases yet. A lead adds them on the Plan page.</p></div>}
+          <div className="labelled"><span>Due date <Opt /></span><DatePicker label="Due date" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'No date')} onChange={setDueV} mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined} /></div>
+        </div>
+        <div className="task-card-row">
+          <div className="labelled"><span>Owner <Opt /></span><Select label="Owner" value={who} options={personOptions(c.data.team, true, c.main, lead ? undefined : [c.actor.login])} onChange={(v) => { setWho(v); if (!v) setHelpers(''); }} /></div>
+          <div className="labelled"><span>Helpers <Opt /></span>
+            {who
+              ? <Select multi none="" label="Helpers" value={helpers.split(',').filter((h) => h && h !== who).join(',')} placeholder="Nobody" options={personOptions(c.data.team.filter((p) => p.login !== who), false, c.main)} onChange={(v) => setHelpers(String(v))} />
+              : <p className="task-card-note">Pick an owner first.</p>}
+          </div>
+        </div>
+        <label className="labelled"><span>Description <Opt /></span><textarea className="text-field" rows={3} value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} placeholder="What it is, and how you'll know it's done" /></label>
+        <label className="labelled"><span>Checklist <Opt /></span><textarea className="text-field" rows={3} value={checks} onChange={(e) => setChecks(e.target.value)} placeholder={'One step per line'} /></label>
+        {!lead && <p className="panel-note">As a member you can own a task yourself or leave it free. A lead can give it to someone else.</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
+    </ModalCard>
   );
 }
 
@@ -561,7 +758,8 @@ export function Tasks(c: Ctx) {
 }
 
 // ---------------- Pull requests ----------------
-export function PRs({ main, data }: Ctx) {
+export function PRs({ main, data, sub }: Ctx) {
+  const history = sub === 'history';
   // Every PR lands in exactly one group (prGroup), so none can fall between them.
   const GROUPS: [PrGroup, string, string][] = [
     ['review', 'Needs your review', 'Nothing to review.'],
@@ -578,7 +776,11 @@ export function PRs({ main, data }: Ctx) {
       <PageHead icon="prs" title="Pull requests" desc="Reviews, checks, and what is ready to merge.">
         <a className="btn-quiet small" href={`${repoUrl()}/pulls`}><Icon name="github" size={16} />On GitHub</a>
       </PageHead>
-      {groups.map(([title, list, empty], i) => (
+      <nav className="tabs" aria-label="Which pull requests">
+        <a href="#prs" aria-current={history ? undefined : 'page'}>Open <span className="pill">{data.prs.length}</span></a>
+        <a href="#prs/history" aria-current={history ? 'page' : undefined}>History <span className="pill">{data.donePrs.length}</span></a>
+      </nav>
+      {history ? <PrHistory main={main} list={data.donePrs} /> : groups.map(([title, list, empty], i) => (
         <section key={title} className="panel" aria-labelledby={`pr-${i}`}>
           <PanelHead id={`pr-${i}`} title={title} count={list.length} tone={i === 0 && list.length ? 'accent' : undefined} />
           {list.length ? (
@@ -602,45 +804,64 @@ export function PRs({ main, data }: Ctx) {
   );
 }
 
+/** Finished pull requests, newest first: who made it, and when it was merged (or closed without merging). */
+function PrHistory({ main, list }: { main: string; list: DonePR[] }) {
+  return (
+    <section className="panel" aria-labelledby="pr-history">
+      <PanelHead id="pr-history" title="Merged and closed" />
+      {list.length ? (
+        <ul className="rows">
+          {list.map((pr) => (
+            <li key={pr.number}>
+              <Avatar login={pr.by} main={main} size={26} />
+              <div className="row-main">
+                <b>#{pr.number} {pr.title}</b>
+                <span>{nameOf(pr.by)} · {pr.merged ? `merged ${agoWord(Math.max(0, Math.round((Date.now() - Date.parse(pr.when)) / 60000)))}${pr.mergedBy && pr.mergedBy !== pr.by ? ` by ${pr.mergedBy === ME ? 'you' : firstName(pr.mergedBy)}` : ''}` : `closed without merging, ${agoWord(Math.max(0, Math.round((Date.now() - Date.parse(pr.when)) / 60000)))}`}</span>
+              </div>
+              <span className={`state${pr.merged ? ' ok' : ''}`}>{pr.merged ? 'Merged' : 'Closed'}</span>
+              <a className="row-go" href={`${repoUrl()}/pull/${pr.number}`} aria-label={`Open PR #${pr.number} on GitHub`}>›</a>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="empty">Nothing merged yet. Finished pull requests show here.</p>}
+    </section>
+  );
+}
+
 // ---------------- Plan: timeline with a Today line, then a column per phase ----------------
-const short = (iso: string) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const stateIcon = (t: Task) => (t.state === 'done' ? '✓' : t.due && daysUntil(t.due) < 0 ? '!' : t.state === 'todo' ? '' : '•');
 
-function Timeline({ tasks, phases: raw }: { tasks: Task[]; phases: Phase[] }) {
-  const phases = planPhases(raw.filter((p) => p.due)); // a milestone with no due date has no place on a timeline
+/** The roadmap: the phases in order as equal steps, never a calendar, so 2 phases or 10 read the same.
+ * Phases come one after another; the work that runs side by side is the tasks inside a phase. */
+function PhaseSteps({ tasks, phases: raw }: { tasks: Task[]; phases: Phase[] }) {
+  const phases = planPhases(raw);
   if (!phases.length) return null;
-  const start = phases[0].start;
-  const lastDue = phases[phases.length - 1].due;
-  const end = addDays(lastDue, 1);
-  const span = Math.max(1, daysBetween(start, end));
-  const pos = (iso: string) => Math.min(100, Math.max(0, (daysBetween(start, iso) / span) * 100));
-  const MIN = 4; // a 0-day phase still gets a visible bar
-  // Today outside the plan is said in words, so the line never sits on a phase it isn't in.
-  const before = daysBetween(store.snap.today, start) > 0;
-  const after = daysBetween(lastDue, store.snap.today) > 0;
+  const today = store.snap.today;
+  const stat = phases.map((p) => phaseStatus(p, tasks, today, p.start));
+  // You are here: the first phase that isn't finished (all done, or its deadline passed with nothing in it).
+  let here = phases.findIndex((p, i) => stat[i] !== 'Done' && !(stat[i] === 'No tasks' && p.due && daysUntil(p.due) < 0));
+  if (here < 0) here = phases.length - 1;
   return (
-    <div className="timeline" role="img" aria-label={`Timeline. Today is ${short(store.snap.today)}. ` + phases.map((p) => `${p.title}: ${phaseStatus(p, tasks, store.snap.today, p.start)}, deadline ${short(p.due)}`).join('. ')}>
-      {(before || after) && <p className="tl-outside">{before ? `The plan starts ${short(start)}, in ${daysBetween(store.snap.today, start)} days.` : `The plan ended ${short(lastDue)}, ${daysBetween(lastDue, store.snap.today)} days ago.`}</p>}
-      <div className="tl-track">
-        {phases.map((p, i) => {
-          const from = pos(p.start);
-          const width = Math.max(MIN, pos(p.due) - from);
-          const list = tasks.filter((t) => t.phase === p.number);
-          const done = list.filter((t) => t.state === 'done').length;
-          const st = phaseStatus(p, tasks, store.snap.today, p.start);
-          return (
-            <div key={p.number} className={`tl-seg ${STATUS_TONE[st]}`} style={{ left: `${Math.min(from, 100 - width)}%`, width: `${width}%` }}>
-              <span className="tl-bar"><span className="tl-fill" style={{ width: `${(done / Math.max(1, list.length)) * 100}%` }} /></span>
-              <span className="tl-label"><b>{i + 1}. {p.title}</b><span><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {done} of {list.length} done</span></span>
-            </div>
-          );
-        })}
-        {!before && !after && <div className="tl-today" style={{ left: `${pos(store.snap.today)}%` }}><span>Today</span></div>}
-      </div>
-      <div className="tl-axis" aria-hidden="true">
-        {[...new Set([start, ...phases.map((p) => p.due)])].map((d, i) => <span key={d} style={{ left: `${pos(d)}%` }}>{i === 0 ? `Start · ${short(d)}` : short(d)}</span>)}
-      </div>
-    </div>
+    <ol className="steps" aria-label="Phases in order">
+      {phases.map((p, i) => {
+        const list = tasks.filter((t) => t.phase === p.number);
+        const done = list.filter((t) => t.state === 'done').length;
+        const st = stat[i];
+        const past = i < here;
+        return (
+          <li key={p.number} className={`step ${STATUS_TONE[st]}${i === here ? ' here' : ''}${past ? ' past' : ''}`} aria-current={i === here ? 'step' : undefined}>
+            <span className="step-dot" aria-hidden="true">{st === 'Done' ? <Icon name="check" size={14} /> : i + 1}</span>
+            <span className="step-words">
+              {i === here && <span className="step-here">You are here</span>}
+              <b>{p.title}</b>
+              <span><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {p.due ? dueWord(p.due).replace('Due', 'Deadline') : 'No deadline'}</span>
+              <span className={`bar ${STATUS_TONE[st]}`} role="img" aria-label={`${done} of ${list.length} done`}><span style={{ width: `${(done / Math.max(1, list.length)) * 100}%` }} /></span>
+              <span className="step-count">{list.length ? `${done} of ${list.length} done` : 'No tasks yet'}</span>
+            </span>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -653,9 +874,9 @@ function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => 
   const [due, setDueV] = useState<string | null>(phase?.due || null);
   const [goal, setGoal] = useState(phase?.goal || '');
   const [error, setError] = useState('');
-  const id = phase ? `edit-phase-${phase.number}` : 'new-phase-title';
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (!title.trim()) { setError('Give the phase a name.'); return; }
     if (!due) { setError('Pick a deadline.'); return; }
     const err = phase
       ? c.act({ name: 'editPhase', n: phase.number, title, due, goal }, undefined, { quiet: true })
@@ -664,20 +885,19 @@ function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => 
     else onDone();
   };
   return (
-    <form className={phase ? 'phase-edit' : 'panel new-task'} onSubmit={submit} aria-labelledby={id} noValidate>
-      {phase ? <h3 id={id} className="sr-only">Change {phase.title}</h3> : <PanelHead id={id} title="New phase" />}
-      <div className="new-grid">
-        <label className="labelled grow"><span>Name</span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="For example: First working version" autoFocus aria-invalid={!!error} /></label>
-        <div className="labelled"><span>Deadline</span><DatePicker label="Deadline" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v).replace('Due', 'Deadline') : 'Pick a date')} onChange={(v) => { setDueV(v); setError(''); }} /></div>
-        <label className="labelled grow"><span>Goal</span><input className="text-field" value={goal} onChange={(e) => setGoal(e.target.value)} maxLength={GOAL_MAX} placeholder="What is true when this phase is done?" /></label>
-      </div>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="form-actions">
-        <button className="btn small" type="submit">{phase ? 'Save' : 'Add phase'}</button>
+    <ModalCard id="phase-card-title" title={phase ? `Change “${phase.title}”` : 'New phase'} onClose={onDone} onSubmit={submit}
+      actions={<>
+        {phase && <button className="link-btn danger" type="button" onClick={() => { onDone(); c.act({ name: 'removePhase', n: phase.number }); }}>Remove phase</button>}
+        <span className="spacer" />
         <button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button>
-        {phase && <button className="link-btn danger" type="button" onClick={() => c.act({ name: 'removePhase', n: phase.number })}>Remove phase</button>}
-      </div>
-    </form>
+        <button className="btn small" type="submit">{phase ? 'Save' : 'Add phase'}</button>
+      </>}>
+      <label className="labelled"><span>Name <Req /></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="For example: First working version" autoFocus required aria-required="true" /></label>
+      <div className="labelled"><span>Deadline <Req /></span><DatePicker label="Deadline" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v).replace('Due', 'Deadline') : 'Pick a date')} onChange={(v) => { setDueV(v); setError(''); }} /></div>
+      <label className="labelled"><span>Goal <Opt /></span><textarea className="text-field" rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} maxLength={GOAL_MAX} placeholder="What is true when this phase is done?" /></label>
+      <p className="task-card-note">Phases run one after another. Each one starts when the one before it ends.</p>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </ModalCard>
   );
 }
 
@@ -742,20 +962,47 @@ function PlanDoc({ c }: { c: Ctx }) {
           </span>
         )}
       </PanelHead>
-      {draft !== null ? (
-        <div className="plan-edit">
-          <label className="sr-only" htmlFor="plan-text">Project plan</label>
-          {restored && <p className="panel-note">Picked up your unsaved draft from last time.</p>}
-          <textarea id="plan-text" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }} rows={14} autoFocus placeholder={'What you are building, for whom, and by when.\n\n## Goals\n- …'} />
-          <p className="panel-note">Markdown works: # for headings, - for lists. Saving updates docs/plan.md for the whole team.</p>
-          {error && <p className="form-error" role="alert">{error}</p>}
-          <div className="form-actions">
+      {draft !== null && (
+        <ModalCard id="plan-card-title" title="Project plan" wide required={false} onClose={cancel} onSubmit={(e) => { e.preventDefault(); save(); }}
+          actions={<>
             <button type="button" className="btn-quiet small" onClick={cancel}>{discard ? 'Throw away changes?' : 'Cancel'}</button>
-            <button type="button" className="btn small" onClick={save} title="Save (⌘ Enter)">Save plan</button>
-          </div>
-        </div>
-      ) : c.data.planDoc ? <Markdown text={c.data.planDoc} /> : <p className="panel-note">{lead ? 'No written plan yet. Write what you are building and by when, or tell Claude and it will draft one.' : 'No written plan yet.'}</p>}
+            <button type="submit" className="btn small" title="Save (⌘ Enter)">Save plan</button>
+          </>}>
+          <label className="sr-only" htmlFor="plan-text">Project plan</label>
+          {restored && <p className="task-card-note">Picked up your unsaved draft from last time.</p>}
+          <textarea id="plan-text" className="text-field plan-text" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }} rows={18} autoFocus placeholder={'What you are building, for whom, and by when.\n\n## Goals\n- …'} />
+          <p className="task-card-note">Markdown works: # for headings, - for lists. Saving updates docs/plan.md for the whole team.</p>
+          {error && <p className="form-error" role="alert">{error}</p>}
+        </ModalCard>
+      )}
+      {c.data.planDoc ? <Markdown text={c.data.planDoc} /> : <p className="panel-note">{lead ? 'No written plan yet. Write what you are building and by when, or tell Claude and it will draft one.' : 'No written plan yet.'}</p>}
       {history && <PlanHistory live={c.live} main={c.main} lead={lead} current={c.data.planDoc} onRestore={(text) => c.act({ name: 'setPlan', text, base: c.data.planDoc })} onClose={() => setHistory(false)} />}
+    </section>
+  );
+}
+
+/** One task as a small card on the Plan page. */
+function MiniCard({ c, t }: { c: Ctx; t: Task }) {
+  // Leads drag open tasks between phases. The phase menu on each task does the same with a keyboard or on a phone.
+  const drag = c.actor.role === 'lead' && t.state !== 'done';
+  return (
+    <button type="button" draggable={drag || undefined} onDragStart={drag ? (e) => { e.dataTransfer.setData('text/x-crew-task', String(t.number)); e.dataTransfer.effectAllowed = 'move'; } : undefined} className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} onClick={() => c.openTask(t.number)} aria-label={`#${t.number} ${t.title}, ${t.assignee ? nameOf(t.assignee) : 'nobody yet'}, ${t.state === 'done' ? 'done' : dueWord(t.due)}. Open details.`}>
+      <span className="mini-state" aria-hidden="true">{stateIcon(t)}</span>
+      <span className="mini-words"><b>#{t.number} {t.title}</b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
+    </button>
+  );
+}
+
+/** Open tasks that aren't in a phase (made before any phase, by Claude, or left when a phase was removed).
+ * Done ones aren't here: they're in Tasks › Done. */
+function Unphased({ c, list }: { c: Ctx; list: Task[] }) {
+  const openOnes = list.filter((t) => t.state !== 'done').sort(byDue);
+  if (!openOnes.length) return null;
+  return (
+    <section className="panel unphased" aria-labelledby="unphased-title">
+      <PanelHead id="unphased-title" title="Not in a phase yet" count={openOnes.length} />
+      <p className="unphased-line">{c.actor.role === 'lead' ? 'Drag a task into a phase, or open it and pick one.' : 'A lead puts these into phases.'}</p>
+      <ul className="mini-cards unphased-list">{openOnes.map((t) => <li key={t.number}><MiniCard c={c} t={t} /></li>)}</ul>
     </section>
   );
 }
@@ -766,11 +1013,13 @@ export function Plan(c: Ctx) {
   const lost = phaseless(c.tasks, c.data.phases);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
+  const [dropOn, setDropOn] = useState<number | null>(null);
   if (!c.data.phases.length) {
     return (
       <>
         <PageHead icon="plan" title="Plan" desc="Where the project is, what each phase needs, and the plan behind it." />
-        {adding ? <PhaseForm c={c} onDone={() => setAdding(false)} /> : <PlanStart c={c} onAdd={() => setAdding(true)} />}
+        <PlanStart c={c} onAdd={() => setAdding(true)} />
+        {adding && <PhaseForm c={c} onDone={() => setAdding(false)} />}
         {(c.data.planDoc || c.actor.role === 'lead') && <PlanDoc c={c} />}
       </>
     );
@@ -788,57 +1037,36 @@ export function Plan(c: Ctx) {
             <li className="done">Done</li><li className="track">On track</li><li className="risk">At risk</li><li className="late">Late</li>
           </ul>
         </PanelHead>
-        <Timeline tasks={c.tasks} phases={c.data.phases} />
-        <ol className="tl-list">
-          {phases.map((p, i) => {
-            const st = phaseStatus(p, c.tasks, store.snap.today, p.start);
-            const list = c.tasks.filter((t) => t.phase === p.number);
-            const todayHere = daysUntil(p.due) >= 0 && (i === 0 || daysUntil(phases[i - 1].due) < 0);
-            return (
-              <li key={p.number} className={STATUS_TONE[st]}>
-                {todayHere && <span className="tl-list-today">Today · {short(store.snap.today)}</span>}
-                <span className="tl-dot" />
-                <b>{i + 1}. {p.title}</b>
-                <span><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {list.filter((t) => t.state === 'done').length} of {list.length} done · deadline {short(p.due)}</span>
-              </li>
-            );
-          })}
-        </ol>
+        <PhaseSteps tasks={c.tasks} phases={c.data.phases} />
       </section>
       <div className="phase-cols">
-        {[...phases, ...(lost.length ? [{ number: -1, title: 'No phase', due: '', goal: 'Tasks not in a phase yet. A lead can move each one into a phase.', start: '' }] : [])].map((p, i) => {
-          const noPhase = p.number === -1;
-          const list = (noPhase ? lost : c.tasks.filter((t) => t.phase === p.number)).sort((a, b) => Number(a.state === 'done') - Number(b.state === 'done') || byDue(a, b));
+        {phases.map((p, i) => {
+          const list = c.tasks.filter((t) => t.phase === p.number).sort((a, b) => Number(a.state === 'done') - Number(b.state === 'done') || byDue(a, b));
           const done = list.filter((t) => t.state === 'done').length;
-          const st: PhaseStatus = noPhase ? 'No tasks' : phaseStatus(p, c.tasks, store.snap.today, p.start);
-          void i;
+          const st: PhaseStatus = phaseStatus(p, c.tasks, store.snap.today, p.start);
           return (
-            <section key={p.number} className={`panel phase-col ${STATUS_TONE[st]}`} aria-labelledby={`ph-${p.number}`}>
+            <section key={p.number} className={`panel phase-col ${STATUS_TONE[st]}${dropOn === p.number ? ' drop' : ''}`} aria-labelledby={`ph-${p.number}`}
+              onDragOver={lead ? (e) => { if (e.dataTransfer.types.includes('text/x-crew-task')) { e.preventDefault(); setDropOn(p.number); } } : undefined}
+              onDragLeave={lead ? (e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropOn(null); } : undefined}
+              onDrop={lead ? (e) => { e.preventDefault(); setDropOn(null); const n = Number(e.dataTransfer.getData('text/x-crew-task')); const t = c.tasks.find((x) => x.number === n); if (t && t.phase !== p.number) c.act({ name: 'setPhase', n, phase: p.number }, n); } : undefined}>
               <div className="phase-col-head">
-                <span className="phase-num">{noPhase ? '?' : phases.indexOf(p as (typeof phases)[number]) + 1}</span>
+                <span className="phase-num">{i + 1}</span>
                 <div>
                   <h2 id={`ph-${p.number}`}>{p.title}</h2>
-                  {noPhase ? <p>{list.length} task{list.length === 1 ? '' : 's'}</p> : <p><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {dueWord(p.due).replace('Due', 'Deadline')}</p>}
+                  <p><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {dueWord(p.due).replace('Due', 'Deadline')}</p>
                 </div>
-                {lead && !noPhase && editing !== p.number && <button type="button" className="link-btn phase-edit-btn" onClick={() => setEditing(p.number)} aria-label={`Change ${p.title}`}>Edit</button>}
+                {lead && <button type="button" className="link-btn phase-edit-btn" onClick={() => setEditing(p.number)} aria-label={`Change ${p.title}`}>Edit</button>}
               </div>
-              {editing === p.number ? <PhaseForm c={c} phase={p} onDone={() => setEditing(null)} /> : p.goal && <p className="phase-goal">{p.goal}</p>}
+              {editing === p.number && <PhaseForm c={c} phase={p} onDone={() => setEditing(null)} />}
+              {p.goal && <p className="phase-goal">{p.goal}</p>}
               <div className={`bar ${STATUS_TONE[st]}`} role="img" aria-label={`${done} of ${list.length} done`}><span style={{ width: `${(done / Math.max(1, list.length)) * 100}%` }} /></div>
-              <p className="bar-words">{done} of {list.length} done</p>
-              <ul className="mini-cards">
-                {list.map((t) => (
-                  <li key={t.number}>
-                    <button type="button" className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} onClick={() => c.openTask(t.number)} aria-label={`#${t.number} ${t.title}, ${t.assignee ? nameOf(t.assignee) : 'nobody yet'}, ${t.state === 'done' ? 'done' : dueWord(t.due)}. Open details.`}>
-                      <span className="mini-state" aria-hidden="true">{stateIcon(t)}</span>
-                      <span className="mini-words"><b>#{t.number} {t.title}</b><span>{t.assignee ? nameOf(t.assignee) : 'Nobody yet'} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <p className="bar-words">{list.length ? `${done} of ${list.length} done` : 'No tasks in this phase yet.'}</p>
+              <ul className="mini-cards">{list.map((t) => <li key={t.number}><MiniCard c={c} t={t} /></li>)}</ul>
             </section>
           );
         })}
       </div>
+      {lost.length > 0 && <Unphased c={c} list={lost} />}
       <PlanDoc c={c} />
     </>
   );
@@ -854,6 +1082,13 @@ const NOTE_TABS = [
   { id: 'sent', href: '#notes/sent', icon: 'sent', name: 'Sent', line: 'Yours, and who read them.' },
 ] as const;
 
+/** What a thread is about, as a heading: the task or branch it's about, else what the first note said. */
+const threadSubject = (n: Note, tasks: Task[]) => {
+  const t = n.about?.startsWith('#') ? tasks.find((x) => `#${x.number}` === n.about) : null;
+  return t ? `#${t.number} ${t.title}` : n.about?.startsWith('branch:') ? `Branch ${n.about.slice(7)}` : n.deleted ? 'Deleted note' : n.title;
+};
+/** Who is in a thread: "Jon, Amira and you". */
+const threadPeople = (people: string[]) => andList([...people.filter((l) => l !== ME).map(firstName), ...(people.includes(ME) ? ['you'] : [])]);
 const whoWrote = (n: Note) => (n.claude ? `${firstName(n.who)}’s Claude` : nameOf(n.who));
 /** "Read by Priya" / "Not read yet": for the person it went to, or anyone when it went to everyone. */
 function readWords(n: Note) {
@@ -995,8 +1230,8 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
       <div ref={ref} className="thread-panel glass" role="dialog" aria-modal="true" aria-labelledby="thread-title" style={{ ['--c' as string]: colourOf(n.who, c.main) }}>
         <div className="thread-head">
           <div>
-            <h2 id="thread-title">{n.deleted ? 'Deleted note' : n.title}</h2>
-            <p>{people.map((l) => (l === ME ? 'You' : firstName(l))).join(', ')} · {replies.length} {replies.length === 1 ? 'reply' : 'replies'}{n.about ? ` · about ${n.about.replace(/^branch:/, '')}` : ''}</p>
+            <h2 id="thread-title">{threadSubject(n, c.tasks)}</h2>
+            <p>{n.about && !n.deleted ? `Started with “${n.title}” · ` : ''}{threadPeople(people)} · {replies.length} {replies.length === 1 ? 'reply' : 'replies'}</p>
           </div>
           <button type="button" className="close" onClick={onClose}>Close</button>
         </div>
@@ -1037,8 +1272,50 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
   );
 }
 
+/** Write a note, from anywhere: Notes, "Leave a note about this", or asking someone to change their task. */
+export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<Ctx['compose']>; onClose: () => void }) {
+  const [text, setText] = useState('');
+  const [to, setTo] = useState(start.to || 'all');
+  const [about, setAbout] = useState(start.about || '');
+  const [error, setError] = useState('');
+  const task = c.tasks.find((t) => `#${t.number}` === about);
+  const post = (e: FormEvent) => {
+    e.preventDefault();
+    if (!text.trim()) { setError('Write the note first.'); return; }
+    const err = c.act({ name: 'postNote', text, to, ...(about ? { about } : {}) });
+    if (err) setError(err);
+    else onClose();
+  };
+  const toOptions: Option<string>[] = [{ value: 'all', label: 'Everyone', hint: 'The whole team' }, ...personOptions(c.data.team, false, c.main).filter((o) => o.value !== ME)];
+  const aboutOptions: Option<string>[] = [
+    { value: '', label: 'Nothing specific' },
+    ...c.tasks.filter(open).map((t) => ({ value: `#${t.number}`, label: `#${t.number} ${t.title}`, hint: t.assignee ? nameOf(t.assignee) : 'Free' })),
+    ...[...new Set(c.tasks.filter(open).map((t) => t.branch).filter((b): b is string => Boolean(b)))].map((b) => ({ value: `branch:${b}`, label: b, hint: 'Branch' })),
+  ];
+  const title = start.ask && task?.assignee ? `Ask ${firstName(task.assignee)} about #${task.number}` : 'Write a note';
+  return (
+    <ModalCard id="note-card-title" title={title} className="note-box" onClose={onClose} onSubmit={post}
+      actions={<>
+        <span className={`count${text.length > 4000 ? ' over' : ''}`}>{text.length ? `${text.length} / 4000` : ''}</span>
+        <span className="spacer" />
+        <button className="btn-quiet small" type="button" onClick={onClose}>Cancel</button>
+        <button className="btn small" type="submit" disabled={!text.trim()}>{start.ask ? 'Send' : 'Post note'}</button>
+      </>}>
+      <div className="note-controls task-card-row">
+        <div className="labelled"><span>To <Req /></span><Select label="To" value={to} options={toOptions} onChange={setTo} multi /></div>
+        <div className="labelled"><span>About <Opt /></span><Select label="About" value={about} options={aboutOptions} onChange={setAbout} /></div>
+      </div>
+      <label className="labelled"><span>Note <Req /></span>
+        <textarea className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={5} autoFocus aria-label="Note" aria-invalid={!!error}
+          placeholder={start.ask ? 'What should change, and why? The first line is the title.' : 'The first line is the title.'} /></label>
+      <p className="task-card-note">The whole team can see every note. People in To also get a GitHub notification.</p>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </ModalCard>
+  );
+}
+
 export function Notes(c: Ctx) {
-  const { main, tasks, notes } = c;
+  const { tasks, notes } = c;
   // Old links to #notes/decisions open Team with Decisions only on.
   const tab = c.sub === 'decisions' ? 'team' : (NOTE_TABS.find((t) => t.id === c.sub)?.id) || 'you';
   const [decisionsOnly, setDecisionsOnly] = useState(c.sub === 'decisions');
@@ -1049,17 +1326,6 @@ export function Notes(c: Ctx) {
     const [path] = location.hash.split('?');
     history.replaceState(null, '', `${path || '#notes'}${v ? `?q=${encodeURIComponent(v)}` : ''}`);
   };
-  const [text, setText] = useState('');
-  const [to, setTo] = useState('all');
-  const [about, setAbout] = useState('');
-  const [error, setError] = useState('');
-  const box = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    if (!c.compose) return;
-    setTo(c.compose.to); setAbout(c.compose.about); setError('');
-    box.current?.focus();
-    box.current?.scrollIntoView({ block: 'center' });
-  }, [c.compose]);
   // Threads: replies hang under their note. A deleted note with no replies leaves no trace in the lists.
   // Oldest first, like a chat. Two replies in the same minute share an age, so the list's own order (newest first) breaks the tie.
   const repliesOf = (id: string) => notes.map((r, i) => ({ r, i })).filter(({ r }) => r.replyTo === id).sort((a, b) => b.r.ago - a.r.ago || b.i - a.i).map(({ r }) => r);
@@ -1077,38 +1343,14 @@ export function Notes(c: Ctx) {
   // Search looks through a note, its replies and who wrote them.
   const words = q.trim().toLowerCase();
   const hit = (n: Note) => [n, ...repliesOf(n.id)].some((m) => `${m.title}\n${m.text}\n${nameOf(m.who)}\n${m.who}`.toLowerCase().includes(words));
-  const post = (e: FormEvent) => {
-    e.preventDefault();
-    const err = c.act({ name: 'postNote', text, to, ...(about ? { about } : {}) });
-    if (err) setError(err);
-    else { setText(''); setAbout(''); setError(''); }
-  };
   const list = words ? lists[tab].filter(hit) : lists[tab];
   const meta = NOTE_TABS.find((t) => t.id === tab)!;
   const empty = words ? `No notes here match “${q.trim()}”.` : { you: 'No notes for you right now. Notes you mark as read stay in Team or Everything.', team: decisionsOnly ? 'No decisions written down yet.' : 'Nothing has been said to the whole team yet.', threads: 'No conversations yet. Reply to a note to start one.', handoffs: 'No handoffs yet.', all: 'No notes yet.', sent: 'You haven’t written a note yet.' }[tab];
-  const toOptions: Option<string>[] = [{ value: 'all', label: 'Everyone', hint: 'The whole team' }, ...personOptions(c.data.team, false, main).filter((o) => o.value !== ME)];
-  const aboutOptions: Option<string>[] = [
-    { value: '', label: 'Nothing specific' },
-    ...tasks.filter(open).map((t) => ({ value: `#${t.number}`, label: `#${t.number} ${t.title}`, hint: t.assignee ? nameOf(t.assignee) : 'Free' })),
-    ...[...new Set(tasks.filter(open).map((t) => t.branch).filter((b): b is string => Boolean(b)))].map((b) => ({ value: `branch:${b}`, label: b, hint: 'Branch' })),
-  ];
   return (
     <>
-      <PageHead icon="notes" title="Notes" desc="Notes to each other, decisions, and the handoffs Claude leaves when a chat ends." />
-      <form className="panel note-box" onSubmit={post} aria-labelledby="write-title" noValidate>
-        <PanelHead id="write-title" title="Write a note" />
-        <p className="panel-note">Your team can see every note. People you pick in To also get a GitHub notification.</p>
-        <textarea ref={box} className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={3} placeholder="Leave a note for the team, a person, or a task. The first line is the title." aria-label="Note" aria-invalid={!!error} />
-        <div className="note-controls">
-          <div className="labelled"><span>To</span><Select label="To" value={to} options={toOptions} onChange={setTo} multi /></div>
-          <div className="labelled"><span>About</span><Select label="About" value={about} options={aboutOptions} onChange={setAbout} /></div>
-          <span className="spacer" />
-          <span className={`count${text.length > 4000 ? ' over' : ''}`}>{text.length ? `${text.length} / 4000` : ''}</span>
-          <button className="btn small" type="submit" disabled={!text.trim()}>Post note</button>
-        </div>
-        {error && <p className="form-error" role="alert">{error}</p>}
-      </form>
-      <h2 className="section-title">Read notes</h2>
+      <PageHead icon="notes" title="Notes" desc="Notes to each other, decisions, and the handoffs Claude leaves when a chat ends.">
+        <button type="button" className="btn small" onClick={() => c.writeNote('all', '')}>Write a note</button>
+      </PageHead>
       <nav className="tabs note-tabs" aria-label="Which notes">
         {NOTE_TABS.map((t) => (
           <a key={t.id} href={t.href} aria-current={tab === t.id ? 'page' : undefined}>
@@ -1134,8 +1376,9 @@ export function Notes(c: Ctx) {
                 <button type="button" className={`thread-row${waiting ? ' waiting' : ''}`} onClick={() => setThread({ id: n.id, reply: false })} style={{ ['--c' as string]: colourOf(last.who, c.main) }}>
                   <span className="thread-faces" aria-hidden="true">{people.slice(0, 3).map((l) => <Avatar key={l} login={l} main={c.main} size={26} />)}</span>
                   <span className="thread-words">
-                    <b>{n.deleted ? 'Deleted note' : n.title}</b>
-                    <span>{last.who === ME ? 'You' : whoWrote(last)}: {last.deleted ? <i>{goneWord(last)}</i> : [last.title, last.text].filter(Boolean).join(' ')}</span>
+                    <b>{threadSubject(n, tasks)}</b>
+                    <span className="thread-context">{n.about?.startsWith('#') && !n.deleted ? `“${n.title}” · ` : ''}{n.who === ME ? 'You' : firstName(n.who)} started it · {threadPeople(people)}</span>
+                    <span>Latest, {last.who === ME ? 'you' : whoWrote(last)}: {last.deleted ? <i>{goneWord(last)}</i> : [last.title, last.text].filter(Boolean).join(' ')}</span>
                   </span>
                   <span className="thread-meta">
                     <span>{agoWord(lastAgo(n, rs)) || 'just now'}</span>

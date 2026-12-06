@@ -5,7 +5,7 @@ import { Fence } from './Fence';
 import { Select } from './fields';
 import { Icon } from './Icons';
 import { Members } from './Members';
-import { History, Mine, needsYou, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
+import { History, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
 import { Tour } from './Tour';
 import { How } from './How';
 import { Setup } from './Setup';
@@ -123,7 +123,7 @@ export function App() {
   const setPhases = (next: Phase[]) => { phasesRef.current = next; setPhasesState(next); };
   const setPlanDoc = (next: string) => { planRef.current = next; setPlanDocState(next); };
   // Everything the pages show comes from here: sample data in /demo, GitHub's snapshot in the real dashboard.
-  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, clashes: snap.clashes, phases, planDoc };
+  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, donePrs: snap.donePrs || [], clashes: snap.clashes, phases, planDoc };
   const LCTX: LCtx = { today: snap.today, team: snap.team.map((p) => ({ login: p.login, name: p.name, role: p.role })), phases, branches: live ? snap.branches : undefined };
 
   const [tasks, setTasksState] = useState<Task[]>(() => voidOffers(snap.tasks, LCTX));
@@ -140,6 +140,7 @@ export function App() {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [flash, setFlash] = useState<number | null>(null);
   const [compose, setCompose] = useState<Ctx['compose']>(null);
+  const [newTask, setNewTask] = useState(false);
   const [sheet, setSheet] = useState<number | null>(null);
   const [picker, setPicker] = useState<'side' | 'top' | null>(null);
   const [more, setMore] = useState(false);
@@ -223,15 +224,17 @@ export function App() {
         save(wire, confirmed || Boolean(opts.confirmed), opts.base ?? (n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined), r, opts.undo ? undefined : { before: board(before), after: board(after) });
         return null;
       }
+      // The sample team offers Undo only where the real dashboard can (reverseOf), so both behave the same.
+      const canUndo = !wire || Boolean(reverseOf(wire, { tasks: before, notes: notesRef.current, phases: phasesRef.current }, { tasks: after, notes: notesRef.current, phases: phasesRef.current }));
       say({
         text: `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`, tone: r.warning ? 'warn' : undefined,
-        undo: () => {
+        ...(canUndo ? { undo: () => {
           const u = undoChange(tasksRef.current, before, after, actor, lctx(), r.activity);
           if (!u.ok) { say({ text: u.error || 'This can’t be undone.', tone: 'error' }); return; }
           setTasks(u.value);
           log('task', u.activity);
           say({ text: 'Undone.' });
-        },
+        } } : {}),
       });
       return null;
     };
@@ -336,7 +339,7 @@ export function App() {
     } else say({ text: 'Note deleted.' });
     return null;
   };
-  const writeNote = (to: string, about: string) => { setSheet(null); setCompose({ to, about, key: Date.now() }); go('notes'); };
+  const writeNote = (to: string, about: string, ask = false) => { setSheet(null); setCompose({ to, about, key: Date.now(), ...(ask ? { ask } : {}) }); };
 
   useEffect(() => {
     const onPop = () => smooth(() => setRoute(readRoute()));
@@ -366,6 +369,7 @@ export function App() {
       if (keys) return;
       const n = Number(e.key);
       if (Number.isInteger(n) && n >= 1 && n <= KEY_PAGES.length) { e.preventDefault(); go(KEY_PAGES[n - 1]); return; }
+      if (e.key === 'n' || e.key === 'N') { e.preventDefault(); setNewTask(true); return; }
       if (e.key === '/') {
         e.preventDefault();
         if (route.page !== 'tasks') go('tasks');
@@ -391,7 +395,7 @@ export function App() {
 
   const counts: Partial<Record<Page, { n: number; tone?: 'accent' }>> = {
     overview: { n: needsYou(tasks, notes, DATA).length, tone: 'accent' },
-    mine: { n: tasks.filter((t) => t.assignee === ME && t.state !== 'done').length },
+    mine: { n: tasks.filter((t) => (t.assignee === ME || t.helpers?.includes(ME)) && t.state !== 'done').length },
     tasks: { n: tasks.filter((t) => t.state !== 'done').length },
     prs: { n: DATA.prs.length },
     members: { n: DATA.team.length },
@@ -406,7 +410,7 @@ export function App() {
   );
   const ctx: Ctx = {
     main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, act, live, compose, data: DATA,
-    setup: <Setup me={me} team={snap.team} phases={phases} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={picked || colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,
+    setup: <Setup me={me} team={snap.team} phases={phases} planWritten={Boolean(planDoc?.trim())} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={picked || colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,
     opened, toggleOpen: (n) => setOpened((s) => {
       const next = new Set(s);
       if (next.has(n)) next.delete(n); else next.add(n);
@@ -416,8 +420,9 @@ export function App() {
       history.replaceState(null, '', `${path || '#overview'}${q ? `?${q}` : ''}`);
       return next;
     }),
-    askChange: (t) => writeNote(t.assignee || 'all', `#${t.number}`),
-    noteAbout: (t) => writeNote(t.assignee && t.assignee !== ME ? t.assignee : 'all', `#${t.number}`),
+    askChange: (t) => writeNote(t.assignee || 'all', `#${t.number}`, true),
+    writeNote: (to, about) => writeNote(to, about),
+    noteAbout: (t) => { const on = [t.assignee, ...(t.helpers || [])].filter((l): l is string => Boolean(l) && l !== ME); writeNote(on.length ? on.join(',') : 'all', `#${t.number}`); },
     openTask: setSheet,
   };
   // Choosing any pair counts as picking your colours, the default one included.
@@ -428,7 +433,7 @@ export function App() {
       onChange={(v) => { setViewAs(v); say({ text: `Now viewing as ${firstName(v)}.` }); }} />
   );
   const page = {
-    how: <How {...ctx} startTour={() => { localStorage.setItem('crew:how', 'seen'); setTour(true); }} copied={(t) => say({ text: `Copied “${t}”. Say it to Claude in your repo.` })} />,
+    how: <How {...ctx} startTour={() => { localStorage.setItem('crew:how', 'seen'); if (live) { sessionStorage.setItem('crew:tourBack', location.href); location.href = '/demo?tour'; } else setTour(true); }} copied={(t) => say({ text: `Copied “${t}”. Say it to Claude in your repo.` })} />,
     overview: <Overview {...ctx} />, mine: <Mine {...ctx} />, tasks: <Tasks {...ctx} />, prs: <PRs {...ctx} />,
     plan: <Plan {...ctx} />, history: <History {...ctx} />, members: <Members main={colours.main} tasks={tasks} go={go} sub={route.sub} />, notes: <Notes {...ctx} />,
   }[route.page];
@@ -557,6 +562,7 @@ export function App() {
             <h2 id="keys-title">Keyboard shortcuts</h2>
             <dl className="key-list">
               {KEY_PAGES.map((p, i) => <div key={p}><dt><kbd>{i + 1}</kbd></dt><dd>{TITLES[p]}</dd></div>)}
+              <div><dt><kbd>N</kbd></dt><dd>New task</dd></div>
               <div><dt><kbd>/</kbd></dt><dd>Search tasks</dd></div>
               <div><dt><kbd>Esc</kbd></dt><dd>Close what’s open</dd></div>
               <div><dt><kbd>?</kbd></dt><dd>Show or hide this list</dd></div>
@@ -576,6 +582,8 @@ export function App() {
         )}
       </div>
 
+      {newTask && <NewTask c={ctx} onDone={() => setNewTask(false)} />}
+      {compose && <NoteWriter c={ctx} start={compose} key={compose.key} onClose={() => setCompose(null)} />}
       {tour && settled && <Tour go={go} onClose={() => setTour(false)} />}
     </>
   );

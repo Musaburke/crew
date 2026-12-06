@@ -1,11 +1,11 @@
 // The data every screen reads. Sample data in /demo; in the real dashboard App replaces it with GitHub's snapshot
 // before each render, so helpers outside React (names, colours, "today") read the same thing the pages do.
 import type { Snapshot } from '../../core/types';
-import { DEMO_TODAY, demoActivity, demoClashes, demoDetail, demoNotes, demoPhases, demoPlanDoc, demoPRs, demoRepo, demoTasks, demoTeam } from './demo';
+import { DEMO_TODAY, demoActivity, demoClashes, demoDetail, demoNotes, demoPhases, demoPlanDoc, demoDonePRs, demoPRs, demoRepo, demoTasks, demoTeam } from './demo';
 
 export const demoSnapshot = (): Snapshot => ({
   repo: demoRepo, me: 'amira', today: DEMO_TODAY, team: demoTeam, tasks: demoTasks, notes: demoNotes, phases: demoPhases,
-  prs: demoPRs, clashes: demoClashes, detail: demoDetail, activity: demoActivity, planDoc: demoPlanDoc, branches: [], board: null, problems: [],
+  prs: demoPRs, donePrs: demoDonePRs, clashes: demoClashes, detail: demoDetail, activity: demoActivity, planDoc: demoPlanDoc, branches: [], board: null, problems: [],
 });
 
 export const store: { live: boolean; snap: Snapshot } = { live: false, snap: demoSnapshot() };

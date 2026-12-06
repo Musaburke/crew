@@ -102,7 +102,16 @@ test('issuePatch: only what changed, assignees as an exact list', () => {
   assert.deepEqual(issuePatch(t, { ...t, assignee: 'cy', state: 'paused' }, issue), { assignees: ['cy'], labels: ['area:site', 'paused'] });
   assert.deepEqual(issuePatch(t, { ...t, phase: 2 }, issue), { milestone: 2 });
   assert.deepEqual(issuePatch(t, { ...t, phase: 0, assignee: null }, { ...issue }), { assignees: [] });
-  assert.deepEqual(issuePatch({ ...t, shared: ['ben', 'cy'] }, { ...t, shared: ['ben', 'cy'], due: '2026-12-01' }, issue), { body: '<!-- crew:due 2026-12-01 -->\nBody' }, 'a date change never touches shared assignees');
+  assert.deepEqual(issuePatch({ ...t, helpers: ['cy'] }, { ...t, helpers: ['cy'], due: '2026-12-01' }, issue), { body: '<!-- crew:due 2026-12-01 -->\nBody' }, 'a date change never touches helpers');
+});
+
+test('issuePatch: helpers are assignees after the owner, and the owner line says who owns it', () => {
+  const t = { number: 1, title: 'x', assignee: 'ben', due: null, phase: 0, area: '', state: 'todo' };
+  const issue = { body: 'Body', labels: [] };
+  assert.deepEqual(issuePatch(t, { ...t, helpers: ['cy'], equal: ['cy'] }, issue), { assignees: ['ben', 'cy'], body: '<!-- crew:with owner=ben equal=cy -->\nBody' });
+  const w = { body: '<!-- crew:with owner=ben equal=cy -->\nBody', labels: [] };
+  assert.deepEqual(issuePatch({ ...t, helpers: ['cy'], equal: ['cy'] }, { ...t, helpers: ['cy'] }, w), { body: '<!-- crew:with owner=ben -->\nBody' }, 'only the equal list changed');
+  assert.deepEqual(issuePatch({ ...t, helpers: ['cy'] }, t, w), { assignees: ['ben'], body: 'Body' }, 'no helpers, no line');
 });
 
 test('allowlist: issues, comments, milestones and the plan only', () => {
@@ -117,6 +126,15 @@ test('allowlist: issues, comments, milestones and the plan only', () => {
   assert.ok(allowed('POST', 'pulls', { head: 'crew-plan-jon-abc', base: 'main' }));
   assert.ok(allowedQuery('query X { viewer { login } }'));
   assert.ok(!allowedQuery('mutation { deleteIssue(input: {issueId: "x"}) { clientMutationId } }'));
+});
+
+test('parseAction: a new task’s optional extras must have the right shape', () => {
+  const base = { name: 'createTask', title: 'x', assignee: null, due: null, phase: 0 };
+  assert.deepEqual(parseAction({ ...base, body: 'b', checklist: ['a'], helpers: ['cy'] }), { ...base, body: 'b', checklist: ['a'], helpers: ['cy'] });
+  assert.deepEqual(parseAction(base), base);
+  assert.equal(parseAction({ ...base, helpers: ['not a login'] }), null);
+  assert.equal(parseAction({ ...base, checklist: 'a' }), null);
+  assert.equal(parseAction({ ...base, body: 5 }), null);
 });
 
 test('parseAction: refuses anything but the known shapes', () => {
@@ -176,6 +194,31 @@ test('perform: runs the rules on fresh data, then writes the smallest change', a
   ({ gh, writes } = fakeGitHub());
   out = await perform(gh, repo, { name: 'createPhase', title: 'Two', due: '2026-12-30', goal: '' }, { now: NOW });
   assert.equal(out.ok, false, 'only a lead adds phases');
+});
+
+test('perform: a new task with helpers, a description and a checklist is one issue', async () => {
+  let { gh, writes } = fakeGitHub();
+  let out = await perform(gh, repo, { name: 'createTask', title: 'Footer', assignee: 'ana', due: null, phase: 1 }, { now: NOW });
+  assert.equal(out.ok, false, 'ben, a member, can’t give a task to ana');
+  out = await perform(gh, repo, { name: 'createTask', title: 'Footer', assignee: 'ben', due: '2026-12-12', phase: 1, body: 'Links <!-- crew:due 2030-01-01 -->', checklist: ['One', 'Two'], helpers: ['ana'] }, { now: NOW });
+  assert.equal(out.ok, true, out.error);
+  const [method, path, body] = writes.at(-1);
+  assert.equal(`${method} ${path}`, 'POST issues');
+  assert.deepEqual(body.assignees, ['ben', 'ana']);
+  assert.equal(body.body, '<!-- crew:with owner=ben -->\n<!-- crew:due 2026-12-12 -->\nLinks &lt;!-- crew:due 2030-01-01 -->\n\n- [ ] One\n- [ ] Two', 'a typed crew marker can’t pose as a real one');
+});
+
+test('perform: editing a task rewrites its words and keeps crew’s lines', async () => {
+  const data = fixture();
+  const i = data.repository.issues.nodes.find((x) => x.number === 1);
+  const { gh, writes } = fakeGitHub(data);
+  const t = await perform(gh, repo, { name: 'editTask', n: 1, title: i.title + ' v2', body: 'New words', checklist: [{ text: 'One', done: true }] }, { now: NOW });
+  assert.equal(t.ok, true, t.error);
+  const [method, path, body] = writes.at(-1);
+  assert.equal(`${method} ${path}`, 'PATCH issues/1');
+  assert.equal(body.title, i.title + ' v2');
+  assert.ok(body.body.endsWith('New words\n\n- [x] One'), body.body);
+  for (const line of (i.body || '').split('\n').filter((l) => l.startsWith('<!-- crew:'))) assert.ok(body.body.includes(line), 'keeps ' + line);
 });
 
 test('perform: a lead renames or removes a phase; a member can’t', async () => {
@@ -519,6 +562,17 @@ test('notes to several people: read back, pinged, counted unread for each', asyn
   const team = (l) => ['ana', 'ben', 'cy'].includes(l);
   const got = unreadFrom([c(1, { kind: 'note', to: 'ben,cy' }), c(2, { kind: 'note', to: 'cy' })], 'ben', team, Date.parse('2026-12-06T12:00:00Z'));
   assert.deepEqual(got.map((x) => [x.id, x.to, x.title]), [['1', 'you', 'Hello']]);
+});
+
+test('activity: commits on main read as a sentence after the name', () => {
+  const d = fixture();
+  d.repository.defaultBranchRef.target.history.nodes = [
+    { messageHeadline: 'Merge pull request #10 from ana/9-x', committedDate: '2026-12-05T09:00:00Z', author: { user: { login: 'ana' } } },
+    { messageHeadline: "Merge branch 'main' into ana/9-x", committedDate: '2026-12-05T08:00:00Z', author: { user: { login: 'ana' } } },
+    { messageHeadline: 'Add search', committedDate: '2026-12-05T07:00:00Z', author: { user: { login: 'ben' } } },
+  ];
+  const texts = buildSnapshot(d, repo, NOW).snap.activity.filter((a) => a.kind === 'commit').map((a) => a.text);
+  assert.deepEqual(texts, ['merged PR #10', 'committed “Add search”']);
 });
 
 test('👍: a teammate adds or takes back only their own', async () => {

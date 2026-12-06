@@ -1,6 +1,6 @@
 // Every change a person can make in the dashboard, by name. The page runs it on what it shows (instant answer,
 // confirm boxes); the server runs the same one again on fresh GitHub data before writing anything.
-import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setPhase, setPlanDoc, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
+import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
 
 export type ActionInput =
   | { name: 'assign'; n: number; to: string | null }
@@ -8,7 +8,7 @@ export type ActionInput =
   | { name: 'cancelOffer'; n: number }
   | { name: 'setDue'; n: number; due: string | null }
   | { name: 'setPhase'; n: number; phase: number }
-  | { name: 'createTask'; title: string; assignee: string | null; due: string | null; phase: number }
+  | { name: 'createTask'; title: string; assignee: string | null; due: string | null; phase: number; body?: string; checklist?: string[]; helpers?: string[] }
   | { name: 'postNote'; text: string; to: string; about?: string; replyTo?: string }
   | { name: 'createPhase'; title: string; due: string; goal: string }
   /** n is the phase's milestone number. */
@@ -16,6 +16,9 @@ export type ActionInput =
   | { name: 'removePhase'; n: number }
   | { name: 'setState'; n: number; state: TaskState }
   | { name: 'tick'; n: number; index: number; done: boolean }
+  | { name: 'editTask'; n: number; title: string; body: string; checklist: { text: string; done: boolean }[] }
+  /** Everyone working on the task besides its owner, and which of them are equal to the owner. */
+  | { name: 'setHelpers'; n: number; helpers: string[]; equal: string[] }
   | { name: 'deleteNote'; id: string }
   | { name: 'markRead'; id: string; read: boolean }
   | { name: 'react'; id: string; on: boolean }
@@ -40,10 +43,12 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
     case 'cancelOffer': return onTasks(b, cancelOffer(b.tasks, a.n, actor, ctx));
     case 'setDue': return onTasks(b, setDue(b.tasks, a.n, a.due, actor, ctx));
     case 'setPhase': return onTasks(b, setPhase(b.tasks, a.n, a.phase, actor, ctx));
-    case 'createTask': return onTasks(b, createTask(b.tasks, { title: a.title, assignee: a.assignee, due: a.due, phase: a.phase }, actor, ctx));
+    case 'createTask': return onTasks(b, createTask(b.tasks, { title: a.title, assignee: a.assignee, due: a.due, phase: a.phase, body: a.body, checklist: a.checklist, helpers: a.helpers }, actor, ctx));
     case 'postNote': return onNotes(b, postNote(b.notes, { text: a.text, to: a.to, about: a.about, replyTo: a.replyTo }, actor, b.tasks, ctx));
     case 'setState': return onTasks(b, setState(b.tasks, a.n, a.state, actor, ctx, confirmed));
     case 'tick': return onTasks(b, tick(b.tasks, a.n, a.index, a.done, actor, ctx));
+    case 'editTask': return onTasks(b, editTask(b.tasks, a.n, { title: a.title, body: a.body, checklist: a.checklist }, actor, ctx));
+    case 'setHelpers': return onTasks(b, setHelpers(b.tasks, a.n, { helpers: a.helpers, equal: a.equal }, actor, ctx, confirmed));
     case 'deleteNote': return onNotes(b, deleteNote(b.notes, a.id, actor, ctx));
     case 'markRead': return onNotes(b, markRead(b.notes, a.id, a.read, actor));
     case 'react': {
@@ -95,7 +100,13 @@ export function parseAction(x: unknown): ActionInput | null {
     case 'setPhase': { const phase = num(o.phase); return n !== null && phase !== null ? { name: 'setPhase', n, phase } : null; }
     case 'createTask': {
       const title = str(o.title, 400), assignee = who(o.assignee), due = date(o.due), phase = num(o.phase);
-      return title !== null && assignee !== undefined && due !== undefined && phase !== null ? { name: 'createTask', title, assignee, due, phase } : null;
+      // Optional extras: missing is fine, the wrong shape refuses the whole action.
+      const body = o.body === undefined ? undefined : str(o.body, 4000);
+      const strings = (v: unknown, max: number, len: number, re?: RegExp) => (v === undefined ? undefined : Array.isArray(v) && v.length <= max && v.every((x) => typeof x === 'string' && x.length <= len && (!re || re.test(x))) ? (v as string[]) : null);
+      const checklist = strings(o.checklist, 30, 200), helpers = strings(o.helpers, 8, 39, /^[A-Za-z0-9-]{1,39}$/);
+      if (body === null || checklist === null || helpers === null) return null;
+      return title !== null && assignee !== undefined && due !== undefined && phase !== null
+        ? { name: 'createTask', title, assignee, due, phase, ...(body ? { body } : {}), ...(checklist?.length ? { checklist } : {}), ...(helpers?.length ? { helpers } : {}) } : null;
     }
     case 'postNote': {
       const text = str(o.text, 8000), to = typeof o.to === 'string' && /^(all|[A-Za-z0-9-]{1,39}(,[A-Za-z0-9-]{1,39}){0,7})$/.test(o.to) ? o.to : null, about = o.about === undefined ? undefined : str(o.about, 300);
@@ -122,6 +133,16 @@ export function parseAction(x: unknown): ActionInput | null {
     case 'tick': { const index = num(o.index); return n !== null && index !== null && index < 500 && typeof o.done === 'boolean' ? { name: 'tick', n, index, done: o.done } : null; }
     case 'deleteNote': { const i = id(o.id); return i ? { name: 'deleteNote', id: i } : null; }
     case 'markRead': { const i = id(o.id); return i && typeof o.read === 'boolean' ? { name: 'markRead', id: i, read: o.read } : null; }
+    case 'editTask': {
+      const title = str(o.title, 400), body = str(o.body, 4000);
+      const ok = Array.isArray(o.checklist) && o.checklist.length <= 30 && o.checklist.every((i: any) => i && typeof i.text === 'string' && i.text.length <= 200 && typeof i.done === 'boolean');
+      return n !== null && title !== null && body !== null && ok ? { name: 'editTask', n, title, body, checklist: (o.checklist as any[]).map((i) => ({ text: i.text, done: i.done })) } : null;
+    }
+    case 'setHelpers': {
+      const list = (v: unknown) => (Array.isArray(v) && v.length <= 8 && v.every((x) => typeof x === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(x)) ? (v as string[]) : null);
+      const helpers = list(o.helpers), equal = list(o.equal);
+      return n !== null && helpers && equal ? { name: 'setHelpers', n, helpers, equal } : null;
+    }
     case 'react': { const i = id(o.id); return i && typeof o.on === 'boolean' ? { name: 'react', id: i, on: o.on } : null; }
     case 'setProfile': {
       const display = str(o.display, 200), colour = o.colour === null ? null : typeof o.colour === 'string' && /^#[0-9a-f]{6}$/i.test(o.colour) ? o.colour : undefined;
@@ -145,11 +166,15 @@ export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: 
     case 'assign':
       if (!t || !now) return null;
       if (now.offer && !t.offer) return { name: 'cancelOffer', n: a.n }; // it only sent a request: take the request back
+      // A change that also moved helpers (a helper took over) can't be put back with one step, so it offers no Undo.
+      if ((t.helpers || []).join() !== (now.helpers || []).join() || (t.equal || []).join() !== (now.equal || []).join()) return null;
       return t.offer || t.assignee === now.assignee ? null : { name: 'assign', n: a.n, to: t.assignee };
     case 'setDue': return t ? { name: 'setDue', n: a.n, due: t.due } : null;
     case 'setPhase': return t && t.phase ? { name: 'setPhase', n: a.n, phase: t.phase } : null;
     case 'setState': return t ? { name: 'setState', n: a.n, state: t.state } : null;
     case 'tick': return { name: 'tick', n: a.n, index: a.index, done: !a.done };
+    case 'editTask': return t ? { name: 'editTask', n: a.n, title: t.title, body: t.body || '', checklist: (t.checklist || []).map((i) => ({ text: i.text, done: i.done })) } : null;
+    case 'setHelpers': return t ? { name: 'setHelpers', n: a.n, helpers: t.helpers || [], equal: t.equal || [] } : null;
     case 'markRead': return { name: 'markRead', id: a.id, read: !a.read };
     case 'react': return { name: 'react', id: a.id, on: !a.on };
     case 'postNote': return madeId ? { name: 'deleteNote', id: madeId } : null;

@@ -2,7 +2,7 @@
 // page ran, then make the smallest GitHub change that matches. Nothing is written if any check fails.
 import { runAction, taskOf, type ActionInput } from './actions';
 import { recipients, type Ctx, type Task, type TaskState } from './logic';
-import { marker, writeDue, writeTick } from './markers';
+import { marker, writeContent, writeDue, writeTick, writeWith } from './markers';
 import { BOARD_LABEL, membersOf, readSnapshot, type Raw } from './snapshot';
 import type { Snapshot } from './types';
 import { GitHubError, type GitHub, type Repo } from './gh';
@@ -16,6 +16,8 @@ export interface Cached { snap: Snapshot; raw: Raw; at: number }
 const STATE_LABEL: Partial<Record<TaskState, string>> = { doing: 'doing', paused: 'paused', review: 'crew:review' };
 const ALL_STATE_LABELS = ['doing', 'paused', 'crew:review'];
 /** People's text can't carry markers of its own: an HTML comment opener is shown, not hidden. */
+/** Typed text can't pose as one of crew's hidden markers; other HTML comments (issue templates) are left alone. */
+const noMarkers = (s: string) => s.replace(/<!--(\s*crew:)/gi, '&lt;!--$1');
 const safeText = (s: string) => s.replace(/<!--/g, '&lt;!--').replace(/-->/g, '--&gt;');
 const pings = (to: string) => recipients(to).map((l) => `@${l} `).join('');
 const PIN = 'mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }';
@@ -70,8 +72,10 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
 
   switch (a.name) {
     case 'createTask': {
-      const body = writeDue('', a.due);
-      const made = await gh.rest('POST', 'issues', { title: r.value.tasks.at(-1)!.title, body, assignees: a.assignee ? [a.assignee] : [], ...(a.phase ? { milestone: a.phase } : {}) });
+      const t = r.value.tasks.at(-1)!;
+      const text = [noMarkers(t.body || ''), (t.checklist || []).map((i) => `- [ ] ${noMarkers(i.text)}`).join('\n')].filter(Boolean).join('\n\n');
+      const body = writeWith(writeDue(text, a.due), t.assignee, t.helpers || [], []);
+      const made = await gh.rest('POST', 'issues', { title: t.title, body, assignees: t.assignee ? [t.assignee, ...(t.helpers || [])] : [], ...(a.phase ? { milestone: a.phase } : {}) });
       return { ...done, activity: `added #${made.number} ${made.title}`, number: made.number };
     }
     case 'setPlan': {
@@ -155,6 +159,10 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
         if (body === null) return { ok: false, error: `#${n}’s checklist changed on GitHub since you opened it. Showing the latest now.` };
         patch.body = body;
       }
+      if (a.name === 'editTask') {
+        if (after.title !== before.title) patch.title = after.title;
+        patch.body = writeContent(issue.body, before.body || '', noMarkers(after.body || ''), (after.checklist || []).map((i) => ({ text: noMarkers(i.text), done: i.done })));
+      }
       if (!Object.keys(patch).length) return done;
       const saved = await gh.rest('PATCH', `issues/${n}`, patch);
       return { ...done, ...(saved?.updated_at ? { updatedAt: saved.updated_at } : {}) };
@@ -229,7 +237,9 @@ async function ensureBoard(gh: GitHub, board: number | null): Promise<number> {
 /** The fields of one issue that a change touched, and nothing else. Assignees are an exact list, never added to. */
 export function issuePatch(before: Task, after: Task, issue: { body: string; labels: string[] }): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
-  if (after.assignee !== before.assignee) patch.assignees = after.assignee ? [after.assignee] : [];
+  const same = (a: string[] = [], b: string[] = []) => a.length === b.length && a.every((x) => b.includes(x));
+  const peopleChanged = after.assignee !== before.assignee || !same(after.helpers, before.helpers) || !same(after.equal, before.equal);
+  if (after.assignee !== before.assignee || !same(after.helpers, before.helpers)) patch.assignees = after.assignee ? [after.assignee, ...(after.helpers || [])] : [];
   if (after.state !== before.state) {
     const keep = issue.labels.filter((l) => !ALL_STATE_LABELS.includes(l));
     const add = STATE_LABEL[after.state];
@@ -237,7 +247,10 @@ export function issuePatch(before: Task, after: Task, issue: { body: string; lab
     if (after.state === 'done') patch.state = 'closed';
     if (before.state === 'done') patch.state = 'open';
   }
-  if (after.due !== before.due) patch.body = writeDue(issue.body, after.due);
+  let body = issue.body;
+  if (after.due !== before.due) body = writeDue(body, after.due);
+  if (peopleChanged) body = writeWith(body, after.assignee, after.helpers || [], after.equal || []);
+  if (body !== issue.body) patch.body = body;
   if (after.phase !== before.phase) patch.milestone = after.phase || null;
   return patch;
 }

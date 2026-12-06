@@ -140,17 +140,22 @@ const section = (page, name) => page.locator('section.panel', { has: page.locato
 
   // New task: empty title errors; member can only pick Nobody / themselves.
   await page.click('button:has-text("New task")');
-  await page.click('form.new-task button:has-text("Add task")');
+  await page.click('form.task-card button:has-text("Add task")');
   check('new task: empty title error', (await page.locator('.form-error').textContent()).includes('title'));
   check('new task: the error shows once (no error toast too)', (await page.locator('.toast.error').count()) === 0);
-  check('new task: title stops at 120 characters', (await page.getAttribute('form.new-task input', 'maxlength')) === '120');
-  await page.click('form.new-task .labelled:has-text("Who") .field-btn');
+  check('new task: a card in the middle, page behind blurred', (await page.locator('.modal-scrim.blur').count()) === 1 && (await page.locator('form.task-card[role="dialog"]').count()) === 1);
+  check('new task: title and phase marked required, the rest optional', (await page.locator('form.task-card .req').count()) === 3 && (await page.locator('form.task-card .opt').count()) === 5);
+  check('new task: helpers wait for an owner', (await page.locator('form.task-card').textContent()).includes('Pick an owner first'));
+  check('new task: title stops at 120 characters', (await page.getAttribute('form.task-card input', 'maxlength')) === '120');
+  await page.click('form.task-card .labelled:has-text("Owner") .field-btn');
   const opts = await page.locator('.listbox li').allTextContents();
   check('new task: member sees only Nobody + self', opts.length === 2 && opts.join().includes('Amira'), opts.join('|'));
   await page.keyboard.press('Escape');
-  await page.fill('form.new-task input', '   Fix the footer   ');
-  await page.click('form.new-task button:has-text("Add task")');
+  await page.fill('form.task-card input', '   Fix the footer   ');
+  await page.fill('form.task-card textarea >> nth=1', 'Links work\nLooks right on phones');
+  await page.click('form.task-card button:has-text("Add task")');
   check('new task: added with clean title', (await toast(page)).includes('added #23 Fix the footer'), await toast(page));
+  check('new task: card closed after adding', (await page.locator('form.task-card').count()) === 0);
 
   // Expand a task.
   await page.click('#task-21 .task-toggle');
@@ -161,13 +166,18 @@ const section = (page, name) => page.locator('section.panel', { has: page.locato
   // Ask Priya opens the note box, addressed to her, about #9.
   await page.click('#task-9 button:has-text("Ask Priya")');
   await page.waitForTimeout(400);
-  check('ask: went to notes', page.url().includes('#notes'));
+  check('ask: opens the note card', (await page.locator('form.note-box h2').textContent()) === 'Ask Priya about #9');
   check('ask: addressed to Priya', (await page.locator('.note-controls .labelled:has-text("To") .field-value').textContent()) === 'Priya');
   check('ask: about #9', (await page.locator('.note-controls .labelled:has-text("About") .field-value').textContent()).startsWith('#9'));
-  check('notes: empty post disabled', await page.locator('button:has-text("Post note")').isDisabled());
+  check('notes: empty post disabled', await page.locator('.note-box button[type=submit]').isDisabled());
+  check('ask: the button says Send', (await page.locator('.note-box button[type=submit]').textContent()) === 'Send');
   await page.fill('.note-box textarea', 'Can you move the date?\nI need the picker for the results page.');
-  await page.click('button:has-text("Post note")');
+  await page.click('.note-box button[type=submit]');
   check('notes: posted', (await toast(page)).includes('Note posted'));
+  check('notes: the card closes after posting', (await page.locator('form.note-box').count()) === 0);
+  await page.click('.sidebar a[href="#notes"]');
+  await page.waitForTimeout(250);
+  await page.click('.page-head button:has-text("Write a note")');
   await page.fill('.note-box textarea', 'Three lines\nsecond line\nthird line');
   await page.click('button:has-text("Post note")');
   await page.click('a[href="#notes/all"]');
@@ -250,19 +260,61 @@ for (const w of [1440, 390, 700]) {
   await page.click('.listbox li:has-text("Jon")');
   await page.waitForTimeout(300);
   await page.click('button[aria-label="Change Search works"]');
-  await page.locator('.phase-edit input').first().fill('Search is live');
-  await page.click('.phase-edit button:has-text("Save")');
+  check('phases: edit opens the card', (await page.locator('form.task-card h2').textContent()).startsWith('Change'));
+  await page.locator('form.task-card input').first().fill('Search is live');
+  await page.click('form.task-card button:has-text("Save")');
   check('phases: rename toast', (await toast(page)).includes('renamed the phase Search works to Search is live'));
   check('phases: renamed', (await page.locator('#ph-1').textContent()) === 'Search is live');
   await page.click('.toast button:has-text("Undo")');
   await page.waitForTimeout(200);
   check('phases: undo puts the name back', (await page.locator('#ph-1').textContent()) === 'Search works');
   await page.click('button[aria-label="Change Launch beta"]');
-  await page.click('.phase-edit button:has-text("Remove phase")');
+  await page.click('form.task-card button:has-text("Remove phase")');
   check('phases: remove asks first', (await page.locator('.confirm').textContent()).includes('tasks stay, with no phase'));
   await page.click('.confirm button:has-text("Remove phase")');
   await page.waitForTimeout(300);
-  check('phases: removed, its tasks wait under No phase', (await page.locator('h2:text-is("Launch beta")').count()) === 0 && (await page.locator('h2:text-is("No phase")').count()) === 1);
+  check('phases: removed, its tasks wait under No phase', (await page.locator('h2:text-is("Launch beta")').count()) === 0 && (await page.locator('h2:text-is("Not in a phase yet")').count()) === 1);
+  check('phases: the no-phase list sits under the phases, open tasks only', (await page.locator('.phase-cols .unphased').count()) === 0 && (await page.locator('.unphased .mini-card').count()) === 4);
+  check('roadmap: one step per phase, one marked You are here', (await page.locator('.step').count()) === 2 && (await page.locator('.step.here').count()) === 1);
+  await page.evaluate(() => { location.hash = "prs/history"; }); await page.waitForTimeout(300);
+  check('prs: history tab lists merged and closed', (await page.locator('#pr-history').count()) === 1 && (await page.locator('.rows li').count()) === 4);
+  await page.evaluate(() => { location.hash = "mine"; }); await page.waitForTimeout(300);
+  // Edit task: same card, saves title and checklist.
+  await page.locator('#task-12 .task-toggle').click();
+  await page.click('#task-12 button:has-text("Edit task")');
+  check('edit: opens the card filled in', (await page.locator('form.task-card input').first().inputValue()) === 'Flight price API');
+  await page.locator('form.task-card input').first().fill('Flight price API v2');
+  await page.click('form.task-card button:has-text("+ Add a step")');
+  await page.locator('.check-edit li:last-child .text-field').fill('Log slow calls');
+  await page.click('form.task-card button:has-text("Save")');
+  check('edit: renamed', ((await page.locator('#task-12 .row-main b').textContent()) || '').includes('v2'));
+  check('edit: new step in the checklist', (await page.locator('#task-12 ul.checklist:not(.people-list) li').count()) === 5);
+  // Talk inside the task: lands in the task and counts as a note.
+  await page.fill('#talk-12', 'Can you check the cache?');
+  await page.click('#task-12 .talk-box button');
+  await page.waitForTimeout(200);
+  check('talk: message shows in the task', ((await page.locator('#task-12 .talk li').last().textContent()) || '').includes('Can you check the cache?'));
+  await page.keyboard.press('Escape');
+  check('helpers: Jon sees who helps on his task', ((await page.locator('#task-12 .row-main > span').textContent()) || '').startsWith('with Amira'));
+  await page.evaluate(() => { location.hash = 'plan'; }); await page.waitForTimeout(300);
+  // Drag a task into the other phase (leads).
+  // The browser's own drag events with one shared DataTransfer: steady on slow CI machines, unlike a mouse drag.
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    const from = [...document.querySelectorAll('.mini-card')].find((el) => el.textContent.includes('#9 Airport picker'));
+    const to = document.querySelectorAll('.phase-col')[1];
+    from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+    to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  });
+  await page.locator('.phase-col').nth(1).locator('.mini-card:has-text("#9 Airport picker")').waitFor({ timeout: 3000 }).catch(() => {});
+  check('drag: the task moved phase', (await page.locator('.phase-col').nth(1).locator('.mini-card:has-text("#9 Airport picker")').count()) === 1);
+  await page.click('.toast button:has-text("Undo")'); await page.waitForTimeout(200);
+  // N opens New task anywhere.
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('n');
+  check('keys: N opens New task', (await page.locator('form.task-card h2').textContent()) === 'New task');
+  await page.keyboard.press('Escape');
   await page.click('.plan-doc button:has-text("Edit")');
   await page.fill('#plan-text', '# Changed');
   await page.click('button:has-text("Save plan")');
@@ -294,7 +346,7 @@ for (const w of [1440, 390, 700]) {
   check('overview: no Customise', (await page.locator('text=Customise').count()) === 0);
   check('overview: greeting', /^(Morning|Afternoon|Evening), Amira\.$/.test((await page.locator('.today-hi').textContent()) || ''));
   check('overview: away line in the sample team', ((await page.locator('.today-away').textContent()) || '').startsWith('Since '));
-  check('overview: 3 numbers in the band', (await page.locator('.today .tile').count()) === 3);
+  check('overview: 3 numbers in the band', (await page.locator('.today-band .tile').count()) === 3);
   const steps = async () => page.locator('.setup-list li').count();
   const before = await steps();
   check('setup: shows for a member with steps left', before >= 1, String(before));
@@ -302,7 +354,18 @@ for (const w of [1440, 390, 700]) {
   await page.locator('.pairs .pair').first().click();
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
-  check('setup: picking colours (even the default pair) takes that step off', (await page.locator('.setup-list li:has-text("Pick your colours")').count()) === 0);
+  check('setup: picking colours (even the default pair) ticks that step, greyed at the bottom', (await page.locator('.setup').count()) === 0 || (await page.locator('.setup-list li.done:has-text("Pick your colours")').count()) === 1);
+  await page.evaluate(() => { localStorage.removeItem('crew:colours-picked'); localStorage.removeItem('crew:colours'); });
+  await page.reload();
+  await page.waitForTimeout(600);
+  check('setup: finished steps stay, greyed', (await page.locator('.setup-list li.done').count()) >= 1);
+  await page.click('.setup-hide');
+  check('setup: Hide hides it', (await page.locator('.setup').count()) === 0);
+  await page.click('.how-link');
+  await page.waitForTimeout(400);
+  await page.click('button:has-text("Show Get set up again")');
+  await page.waitForTimeout(500);
+  check('setup: How crew works brings it back', (await page.locator('.setup').count()) === 1);
   check('no page errors (overview)', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }
@@ -326,6 +389,7 @@ for (const w of [1440, 390, 700]) {
   check('like: count goes up and it is yours', (await card.locator('.like').textContent()) === '👍1' && (await card.locator('.like').getAttribute('aria-pressed')) === 'true');
   await card.locator('.like').click();
   check('like: tap again takes it back', (await card.locator('.like').textContent()) === '👍');
+  await page.click('.page-head button:has-text("Write a note")');
   await page.fill('textarea[aria-label="Note"]', 'Standup moved to 10');
   await page.click('[aria-label^="To:"]');
   await page.click('.listbox li:has-text("Jon")');
@@ -527,6 +591,7 @@ for (const w of [1440, 390, 700]) {
   await jonNote.locator('button:has-text("Mark as read")').click();
   await page.waitForTimeout(200);
   check('read: Mark as read clears the thread without opening it', (await jonNote.count()) === 0);
+  await page.click('.page-head button:has-text("Write a note")');
   await page.fill('.note-box textarea', 'Rows are ready for review');
   await page.click('.note-box button[type=submit]');
   await page.waitForTimeout(200);
@@ -555,9 +620,80 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- several people on one task: what each role sees and can do ---
+{
+  const as = async (page, name) => { await page.click('.view-as'); await page.click(`.listbox li:has-text("${name}")`); await page.waitForTimeout(250); };
+  const { page, ctx, errors } = await fresh('#tasks');
+  const open12 = async () => { if (!(await page.locator('#task-12 .task-detail').count())) await page.locator('#task-12 .task-toggle').click(); await page.waitForTimeout(150); };
+  // Amira: a plain helper on Jon's #12.
+  await open12();
+  const people = page.locator('#task-12 .detail-block:has(h4:has-text("Working on it"))');
+  check('people: the owner is listed first, as Owner', ((await people.locator('li').first().textContent()) || '').includes('Owner') && ((await people.locator('li').first().textContent()) || '').includes('Jon'));
+  check('people: you are marked (you)', ((await people.locator('li').nth(1).textContent()) || '').includes('(you)'));
+  check('helper: can leave, can’t edit others or the task', (await people.locator('button:has-text("Leave this task")').count()) === 1 && (await people.locator('.icon-btn').count()) === 0 && (await page.locator('#task-12 button:has-text("Edit task")').count()) === 0);
+  await people.locator('button:has-text("Leave this task")').click();
+  check('helper: leaving asks first', ((await page.locator('.confirm h2').textContent()) || '') === 'Leave #12?');
+  await page.click('.confirm button:has-text("Cancel")');
+  await page.waitForTimeout(150);
+  check('helper: Cancel keeps them on it', (await people.locator('li').count()) === 2);
+  // Priya: not on the task at all.
+  await as(page, 'Priya'); await open12();
+  check('outsider: sees who works on it, can’t change it', (await people.locator('li').count()) === 2 && (await people.locator('button').count()) === 0 && (await people.locator('input').count()) === 0);
+  // Jon: the owner (and a lead). Nobody hands it to the helper, after a confirm.
+  await as(page, 'Jon'); await open12();
+  check('owner: can edit people and the task', (await people.locator('.people-eq input').count()) === 1 && (await page.locator('#task-12 button:has-text("Edit task")').count()) === 1);
+  check('people: your own name, not just "You"', ((await people.locator('li').first().textContent()) || '').includes('Jon (you)'));
+  await people.locator('.add-helper .field-btn').click();
+  check('people: Add a helper lists only people not on the task', (await page.locator('.listbox li').allTextContents()).join('|') === 'Priya');
+  await page.click('.listbox li:has-text("Priya")');
+  await page.waitForTimeout(200);
+  check('people: helper added', (await people.locator('li').count()) === 3);
+  await people.locator('button[aria-label^="Take Priya"]').click();
+  check('people: taking someone off asks first', ((await page.locator('.confirm h2').textContent()) || '') === 'Take Priya off #12?' && (await people.locator('li').count()) === 3);
+  await page.click('.confirm button:has-text("Take off")');
+  await page.waitForTimeout(200);
+  check('people: helper taken off', (await people.locator('li').count()) === 2);
+  await page.click('#task-12 .editors .field-btn >> nth=0');
+  check('owner: Nobody says who takes over', ((await page.locator('.listbox li').first().textContent()) || '').includes('Hands it to Amira'));
+  await page.click('.listbox li >> nth=0');
+  check('owner: Nobody asks first, naming the helper', ((await page.locator('.confirm h2').textContent()) || '') === 'Hand #12 to Amira?');
+  await page.click('.confirm button:has-text("Amira takes it")');
+  await page.waitForTimeout(250);
+  check('owner: the helper now owns it, and Jon is off it', (await page.locator('#task-12 .detail-block:has(h4:has-text("Working on it")) li').count()) === 1 && ((await page.locator('#task-12 .detail-block:has(h4:has-text("Working on it")) li').first().textContent()) || '').includes('Amira'));
+  check('owner: handing on with helpers offers no Undo', (await page.locator('.toast button:has-text("Undo")').count()) === 0);
+  // Threads: the heading says what the thread is about.
+  await page.evaluate(() => { location.hash = 'notes/threads'; }); await page.waitForTimeout(300);
+  const heads = await page.locator('.thread-row .thread-words b').allTextContents();
+  check('threads: a thread about a task is headed by the task', heads.some((h) => /^#\d+ /.test(h)), heads.join(' | '));
+  check('threads: each row says who started it and who is in it', ((await page.locator('.thread-context').first().textContent()) || '').includes('started it'));
+  check('no page errors (people)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- a card with typed text asks before a stray click or Escape throws it away ---
+{
+  const { page, ctx, errors } = await fresh('#tasks');
+  await page.locator('body').click({ position: { x: 5, y: 5 } }); await page.keyboard.press('n'); await page.waitForTimeout(150);
+  check('card: N opens it', (await page.locator('.task-card').count()) === 1);
+  await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+  check('card: empty closes on Escape straight away', (await page.locator('.task-card').count()) === 0);
+  await page.locator('body').click({ position: { x: 5, y: 5 } }); await page.keyboard.press('n'); await page.waitForTimeout(150);
+  await page.locator('.task-card input').first().fill('Half-typed task');
+  await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+  check('card: typed text asks before closing', (await page.locator('.task-card .discard').count()) === 1);
+  await page.click('.task-card button:has-text("Keep editing")');
+  check('card: Keep editing keeps the text', (await page.locator('.task-card input').first().inputValue()) === 'Half-typed task');
+  await page.mouse.click(5, 5); await page.waitForTimeout(150);
+  await page.click('.task-card button:has-text("Discard")'); await page.waitForTimeout(150);
+  check('card: Discard closes it', (await page.locator('.task-card').count()) === 0);
+  check('no page errors (discard)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
 // --- phone: a long link and a long title never widen the page ---
 {
   const { page, ctx } = await fresh('#notes', '', 390);
+  await page.click('.page-head button:has-text("Write a note")');
   await page.fill('.note-box textarea', `A very long title that keeps going and going so it would push a narrow phone screen wider\nhttps://example.com/${'a'.repeat(140)}`);
   await page.click('button:has-text("Post note")');
   await page.click('a[href="#notes/all"]');

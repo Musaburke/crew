@@ -2,13 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 /** First-visit tour: a spotlight on one part of the page and a short glass note beside it. Skip any time. */
 type Step = { route?: string; target?: string; mobileTarget?: string; title: string; text: string };
-const STEPS: Step[] = [
+const STEPS_ALL: Step[] = [
   { title: 'Welcome to crew', text: 'This is where your team sees who is doing what, what is due and what needs you. The tour takes about a minute.' },
   { target: '.sidebar nav', mobileTarget: '.tabbar', title: 'Everything lives here', text: 'Today is about you, Work is the project, Team is people and notes. The numbers show what is waiting.' },
   { route: 'overview', target: '.tiles', title: 'Overview', text: 'The numbers first. Each tile opens its page. “Needs you” lists anything waiting on you, like a review or a note.' },
   { route: 'mine', target: '.main .panel', title: 'My tasks', text: 'Everything assigned to you, soonest first. Open a task to see its checklist, notes and history.' },
   { route: 'tasks', target: '.main .panel', title: 'Tasks', text: 'Take a free task, set your dates, or hand your work to someone. Other people’s tasks are locked; ask them, or a lead, to change them.' },
-  { route: 'plan', target: '.timeline', mobileTarget: '.tl-list', title: 'Plan', text: 'The phases on a timeline. The line marks today, and each phase says whether it is on track, at risk or late.' },
+  { route: 'plan', target: '.steps', title: 'Plan', text: 'The phases in order. “You are here” marks the current one, and each phase says whether it is on track, at risk or late.' },
   { route: 'members', target: '.map', title: 'Members', text: 'How the team connects: who shares a file, who asked who for a review, who works in the same area.' },
   { route: 'notes', target: '.note-tabs', title: 'Notes and handoffs', text: 'Notes for you, and the handoffs each Claude leaves when a chat ends, so nobody loses their place.' },
   { target: '.me .swatch', mobileTarget: '.mobile-top .swatch', title: 'Your colours', text: 'Pick a colour pair for yourself. Your teammates keep theirs, so everyone is easy to spot.' },
@@ -17,7 +17,16 @@ const STEPS: Step[] = [
 
 type Rect = { top: number; left: number; width: number; height: number } | null;
 
+/** Where to go when a tour of the sample team ends: the dashboard it was started from (same site only). */
+export function tourBack(): string | null {
+  const back = sessionStorage.getItem('crew:tourBack');
+  try { return back && new URL(back).origin === location.origin ? back : null; } catch { return null; }
+}
+
 export function Tour({ go, onClose }: { go: (r: string, o?: { replace?: boolean }) => void; onClose: () => void }) {
+  // Started from a real dashboard: the tour runs on the sample team, so every page has something to show.
+  const fromLive = useRef(Boolean(tourBack())).current;
+  const STEPS = fromLive ? STEPS_ALL.map((s, n) => n === 0 ? { ...s, text: `${s.text} It uses a sample team, so every page has something in it. You go back to your own dashboard at the end.` } : n === STEPS_ALL.length - 1 ? { ...s, text: 'Take it again any time from How crew works. Now back to your own dashboard.' } : s) : STEPS_ALL;
   // Tour steps swap pages without filling the Back button's history, and closing returns to where you were.
   const startedOn = useRef(location.hash.slice(1) || 'overview');
   const [i, setI] = useState(0);
@@ -72,7 +81,12 @@ export function Tour({ go, onClose }: { go: (r: string, o?: { replace?: boolean 
 
   useEffect(() => { next.current?.focus(); }, [i]);
 
-  const finish = useCallback(() => { localStorage.setItem('crew:tour', 'done'); go(startedOn.current, { replace: true }); onClose(); }, [onClose, go]);
+  const finish = useCallback(() => {
+    localStorage.setItem('crew:tour', 'done');
+    const back = tourBack();
+    if (back) { sessionStorage.removeItem('crew:tourBack'); location.href = back; return; }
+    go(startedOn.current, { replace: true }); onClose();
+  }, [onClose, go]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(); }
@@ -103,7 +117,7 @@ export function Tour({ go, onClose }: { go: (r: string, o?: { replace?: boolean 
           {!last && <button type="button" className="tour-skip" onClick={finish}>Skip tour</button>}
           <span className="spacer" />
           {i > 0 && <button type="button" className="btn-quiet small" onClick={() => setI(i - 1)}>Back</button>}
-          <button ref={next} type="button" className="btn small" onClick={() => (last ? finish() : setI(i + 1))}>{i === 0 ? 'Show me' : last ? 'Start using crew' : 'Next'}</button>
+          <button ref={next} type="button" className="btn small" onClick={() => (last ? finish() : setI(i + 1))}>{i === 0 ? 'Show me' : last ? (fromLive ? 'Back to my dashboard' : 'Start using crew') : 'Next'}</button>
         </div>
       </div>
     </div>

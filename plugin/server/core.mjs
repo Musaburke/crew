@@ -120,6 +120,7 @@ function can(actor, action, task, ctx, to) {
 	if (actor.role === "lead") return yes;
 	const owner = task?.assignee ?? null;
 	const ownerName = nameIn(ctx, owner);
+	const runs = ownsTask(task, actor.login);
 	switch (action) {
 		case "postNote": return yes;
 		case "create": return to == null || to === actor.login ? yes : {
@@ -131,7 +132,7 @@ function can(actor, action, task, ctx, to) {
 				ok: false,
 				reason: "No task."
 			};
-			return owner === null ? yes : owner === actor.login ? {
+			return owner === null ? yes : runs ? {
 				ok: false,
 				reason: "This is already yours."
 			} : {
@@ -154,17 +155,29 @@ function can(actor, action, task, ctx, to) {
 				reason: `This is ${ownerName}’s task. Only ${ownerName} or a lead can change who has it.`
 			};
 		case "setDue":
-			if (owner === actor.login) return yes;
+			if (runs) return yes;
 			return {
 				ok: false,
 				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change its date.` : "Only a lead can set a date on a free task."
 			};
 		case "setState":
 		case "tick":
-			if (owner === actor.login) return yes;
+			if (runs) return yes;
 			return {
 				ok: false,
 				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can ${action === "tick" ? "tick its checklist" : "change its status"}.` : "Nobody has this task yet. Take it first."
+			};
+		case "editTask":
+			if (runs) return yes;
+			return {
+				ok: false,
+				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can edit it.` : "Only a lead can edit a free task. Take it first."
+			};
+		case "setHelpers":
+			if (runs) return yes;
+			return {
+				ok: false,
+				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change who works on it with them.` : "Give the task an owner first."
 			};
 		case "setPhase":
 		case "editPlan": return {
@@ -203,6 +216,162 @@ function dueWarning(due, phase, today) {
 	if (!due) return void 0;
 	if (daysBetween(today, due) < 0) return "That date is already past, so the task shows as overdue.";
 	if (phase && daysBetween(phase.due, due) > 0) return `That is after the “${phase.title}” deadline.`;
+}
+/** Whoever may run a task: its owner, or a helper the owner made equal. */
+var ownsTask = (t, login) => Boolean(t && login && (t.assignee === login || (t.equal || []).includes(login)));
+/** Who takes a task over if its owner steps off while others help: a helper with the owner's rights first, then the
+* first helper. Null when nobody (on the team) helps. */
+function heirOf(t, ctx) {
+	if (!t.assignee) return null;
+	const helpers = (t.helpers || []).filter((h) => inTeam(ctx, h));
+	return (t.equal || []).find((h) => helpers.includes(h)) || helpers[0] || null;
+}
+/** When someone becomes the owner they stop being a helper; with no owner left, nobody helps. */
+function withoutHelper(t, owner) {
+	if (owner === null) return {
+		helpers: void 0,
+		equal: void 0
+	};
+	const helpers = (t.helpers || []).filter((h) => h !== owner);
+	const equal = (t.equal || []).filter((h) => h !== owner);
+	return {
+		helpers: helpers.length ? helpers : void 0,
+		equal: equal.length ? equal : void 0
+	};
+}
+/** Change a task's title, description and checklist (ticks kept as given). */
+function editTask(tasks, n, input, actor, ctx) {
+	const t = find(tasks, n);
+	if (!t) return {
+		ok: false,
+		error: `There is no task #${n}.`
+	};
+	const allowed = can(actor, "editTask", t, ctx);
+	if (!allowed.ok) return {
+		ok: false,
+		error: allowed.reason
+	};
+	const title = cleanTitle(input.title);
+	if (!title) return {
+		ok: false,
+		error: "Give the task a title."
+	};
+	if (title.length > 120) return {
+		ok: false,
+		error: `Keep the title under 120 characters.`
+	};
+	const body = (input.body || "").replace(/\r\n?/g, "\n").trim();
+	if (body.length > 4e3) return {
+		ok: false,
+		error: `Keep the description under ${NOTE_MAX} characters.`
+	};
+	const checklist = input.checklist.map((i) => ({
+		text: cleanTitle(i.text),
+		done: Boolean(i.done)
+	})).filter((i) => i.text);
+	if (checklist.length > 30) return {
+		ok: false,
+		error: `Up to 30 checklist items.`
+	};
+	if (checklist.some((i) => i.text.length > 200)) return {
+		ok: false,
+		error: `Keep each checklist item under 200 characters.`
+	};
+	if (title === t.title && body === (t.body || "").trim() && JSON.stringify(checklist) === JSON.stringify((t.checklist || []).map((i) => ({
+		text: i.text,
+		done: i.done
+	})))) return {
+		ok: true,
+		value: tasks,
+		activity: "",
+		unchanged: true
+	};
+	const activity = title !== t.title ? `renamed #${n} to ${title}` : `edited #${n}`;
+	return {
+		ok: true,
+		value: replace(tasks, withHistory({
+			...t,
+			title,
+			body,
+			checklist
+		}, ctx, activity, actor.login)),
+		activity
+	};
+}
+/** Who works on a task with its owner, and which of them are equal to the owner. */
+function setHelpers(tasks, n, input, actor, ctx, confirmed = false) {
+	const t = find(tasks, n);
+	if (!t) return {
+		ok: false,
+		error: `There is no task #${n}.`
+	};
+	const before = t.helpers || [], beforeEq = t.equal || [];
+	const leaving = before.includes(actor.login) && !input.helpers.includes(actor.login) && input.helpers.length === before.length - 1 && input.helpers.every((h) => before.includes(h)) && [...new Set(input.equal)].sort().join() === beforeEq.filter((h) => h !== actor.login).sort().join();
+	if (!leaving) {
+		const allowed = can(actor, "setHelpers", t, ctx);
+		if (!allowed.ok) return {
+			ok: false,
+			error: allowed.reason
+		};
+	} else if (t.state === "done") return {
+		ok: false,
+		error: "This task is done, so it can’t be changed."
+	};
+	if (!t.assignee) return {
+		ok: false,
+		error: "Give the task an owner first."
+	};
+	const helpers = [...new Set(input.helpers)];
+	if (helpers.length > 5) return {
+		ok: false,
+		error: `Up to 5 people can help on one task.`
+	};
+	for (const h of helpers) {
+		if (!inTeam(ctx, h) && !before.includes(h)) return {
+			ok: false,
+			error: `${h} isn’t on this team.`
+		};
+		if (h === t.assignee) return {
+			ok: false,
+			error: `${nameIn(ctx, h)} already owns this task.`
+		};
+	}
+	const equal = [...new Set(input.equal)].filter((h) => helpers.includes(h) && inTeam(ctx, h));
+	const added = helpers.filter((h) => !before.includes(h)), gone = before.filter((h) => !helpers.includes(h));
+	const madeEq = equal.filter((h) => !beforeEq.includes(h)), unEq = beforeEq.filter((h) => helpers.includes(h) && !equal.includes(h));
+	if (!added.length && !gone.length && !madeEq.length && !unEq.length) return {
+		ok: true,
+		value: tasks,
+		activity: "",
+		unchanged: true
+	};
+	const names = (l) => andList(l.map((h) => nameIn(ctx, h)));
+	if (gone.length && !confirmed) return leaving ? {
+		ok: false,
+		confirmTitle: `Leave #${n}?`,
+		confirmYes: "Leave task",
+		confirm: `You stop helping on #${n} ${t.title}. ${nameIn(ctx, t.assignee)} can add you back.`
+	} : {
+		ok: false,
+		confirmTitle: `Take ${names(gone)} off #${n}?`,
+		confirmYes: "Take off",
+		confirm: `${names(gone)} ${gone.length === 1 ? "stops" : "stop"} helping on #${n} ${t.title}. You can add them back later.`
+	};
+	const activity = [
+		added.length && `added ${names(added)} to #${n}`,
+		gone.length && (leaving ? `left #${n}` : `took ${names(gone)} off #${n}`),
+		madeEq.length && `made ${names(madeEq)} equal on #${n}`,
+		unEq.length && `made ${names(unEq)} a helper again on #${n}`
+	].filter(Boolean).join(", ");
+	return {
+		ok: true,
+		value: replace(tasks, withHistory({
+			...t,
+			helpers: helpers.length ? helpers : void 0,
+			equal: equal.length ? equal : void 0
+		}, ctx, activity, actor.login)),
+		activity
+	};
 }
 /**
 * Change who has a task.
@@ -265,6 +434,35 @@ function assign(tasks, n, to, actor, ctx, confirmed = false) {
 	}
 	const inProgress = t.assignee !== null && ACTIVE.includes(t.state);
 	const from = nameIn(ctx, t.assignee);
+	const heir = to === null ? heirOf(t, ctx) : null;
+	if (heir) {
+		if (!confirmed) {
+			const leaver = t.assignee === actor.login ? "You leave" : `${from} leaves`;
+			return {
+				ok: false,
+				confirmTitle: `Hand #${n} to ${nameIn(ctx, heir)}?`,
+				confirmYes: `Yes, ${nameIn(ctx, heir)} takes it`,
+				confirm: `${leaver} #${n} and ${nameIn(ctx, heir)} becomes the owner, because they help on it.${inProgress ? " It is paused until they carry on." : ""} To make it free for anyone instead, take the helpers off first.`
+			};
+		}
+		return {
+			ok: true,
+			value: replace(tasks, withHistory({
+				...t,
+				...withoutHelper(t, heir),
+				assignee: heir,
+				state: inProgress ? handedOn(t) : t.state,
+				offer: void 0
+			}, ctx, `handed #${n} to {to}`, actor.login, heir)),
+			activity: `handed #${n} to ${nameIn(ctx, heir)}`
+		};
+	}
+	if (!inProgress && !confirmed && t.assignee !== null && t.assignee !== actor.login) return {
+		ok: false,
+		confirmTitle: `Take #${n} off ${from}?`,
+		confirmYes: to === null ? "Yes, make it free" : `Yes, give it to ${to === actor.login ? "me" : nameIn(ctx, to)}`,
+		confirm: to === null ? `${from} stops owning #${n} ${t.title}, and anyone can pick it up.` : `${from} stops owning #${n} ${t.title}, and ${to === actor.login ? "you take" : `${nameIn(ctx, to)} takes`} it over.`
+	};
 	if (inProgress && !confirmed) return {
 		ok: false,
 		confirmTitle: "Change who has this task?",
@@ -278,6 +476,7 @@ function assign(tasks, n, to, actor, ctx, confirmed = false) {
 		ok: true,
 		value: replace(tasks, withHistory({
 			...t,
+			...withoutHelper(t, to),
 			assignee: to,
 			state,
 			offer: void 0
@@ -338,6 +537,7 @@ function respondOffer(tasks, n, accept, actor, ctx, reason = "") {
 		ok: true,
 		value: replace(tasks, withHistory({
 			...t,
+			...withoutHelper(t, actor.login),
 			assignee: actor.login,
 			state,
 			offer: void 0
@@ -554,6 +754,39 @@ function createTask(tasks, input, actor, ctx) {
 		ok: false,
 		error: "That isn’t a real date."
 	};
+	const body = (input.body || "").replace(/\r\n?/g, "\n").trim();
+	if (body.length > 4e3) return {
+		ok: false,
+		error: `Keep the description under ${NOTE_MAX} characters.`
+	};
+	const checklist = (input.checklist || []).map((x) => cleanTitle(x)).filter(Boolean);
+	if (checklist.length > 30) return {
+		ok: false,
+		error: `Up to 30 checklist items.`
+	};
+	if (checklist.some((x) => x.length > 200)) return {
+		ok: false,
+		error: `Keep each checklist item under 200 characters.`
+	};
+	const helpers = [...new Set(input.helpers || [])];
+	if (helpers.length && !input.assignee) return {
+		ok: false,
+		error: "Pick an owner before adding helpers."
+	};
+	if (helpers.length > 5) return {
+		ok: false,
+		error: `Up to 5 people can help on one task.`
+	};
+	for (const h of helpers) {
+		if (!inTeam(ctx, h)) return {
+			ok: false,
+			error: `${h} isn’t on this team.`
+		};
+		if (h === input.assignee) return {
+			ok: false,
+			error: `${nameIn(ctx, h)} already owns this task.`
+		};
+	}
 	const number = tasks.reduce((m, t) => Math.max(m, t.number), 0) + 1;
 	const warning = dueWarning(input.due, phase, ctx.today);
 	const task = {
@@ -564,8 +797,13 @@ function createTask(tasks, input, actor, ctx) {
 		phase: phase?.number ?? 0,
 		area: input.area || "site",
 		state: "todo",
+		...helpers.length ? { helpers } : {},
+		...body ? { body } : {},
 		createdBy: actor.login,
-		checklist: [],
+		checklist: checklist.map((text) => ({
+			text,
+			done: false
+		})),
 		history: [{
 			when: stamp(ctx),
 			text: "created it",
@@ -995,6 +1233,67 @@ function writeDue(body, due) {
 	if (DUE_LINE.test(b)) return b.replace(DUE_LINE, line ? line + "\n" : "");
 	return line ? `${line}\n${b}` : b;
 }
+var WITH_LINE = /^[ \t]*<!--\s*crew:with(?:\s[^>]*)?-->[ \t]*\r?\n?/m;
+function readWith(body) {
+	const m = readMarkers(body).find((x) => x.kind === "with");
+	if (!m?.attrs.owner) return null;
+	const ok = (l) => /^[A-Za-z0-9-]{1,39}$/.test(l);
+	return ok(m.attrs.owner) ? {
+		owner: m.attrs.owner,
+		equal: (m.attrs.equal || "").split(",").filter(ok)
+	} : null;
+}
+/** The body with only its owner line changed. No helpers means no line. Everything else stays byte for byte. */
+function writeWith(body, owner, helpers, equal) {
+	const b = body || "";
+	const line = owner && helpers.length ? marker("with", {
+		owner,
+		equal: equal.join(",") || void 0
+	}) : "";
+	if (WITH_LINE.test(b)) return b.replace(WITH_LINE, line ? line + "\n" : "");
+	return line ? `${line}\n${b}` : b;
+}
+var CHECK_LINE = /^(\s*[-*] \[)( |x|X)(\] )(.+)$/;
+var isMarkerLine = (l) => /^[ \t]*<!--\s*crew:[a-z][a-z-]*(?:\s[^>]*)?-->[ \t]*$/.test(l);
+/** A body with a new description and checklist, changing as little as it can. crew's marker lines (due date, owner)
+* stay at the top. Only the checklist changed: its lines change where they are. The description changed: the steps
+* go back under a "Done when" line if there is one, else at the end. */
+function writeContent(body, oldText, text, checklist) {
+	const lines = (body || "").split(/\r?\n/);
+	const item = (i) => `- [${i.done ? "x" : " "}] ${i.text}`;
+	if (text.trim() === oldText.trim()) {
+		const at = lines.map((l, k) => CHECK_LINE.test(l) ? k : -1).filter((k) => k >= 0);
+		const out = [...lines];
+		at.forEach((k, idx) => {
+			if (idx < checklist.length) {
+				const m = CHECK_LINE.exec(lines[k]);
+				out[k] = `${m[1]}${checklist[idx].done ? "x" : " "}${m[3]}${checklist[idx].text}`;
+			}
+		});
+		const extra = checklist.slice(at.length).map(item);
+		const drop = new Set(at.slice(checklist.length));
+		const kept = [];
+		out.forEach((l, k) => {
+			if (!drop.has(k)) kept.push(l);
+			if (extra.length && k === at.at(-1)) kept.push(...extra);
+		});
+		if (extra.length && !at.length) {
+			while (kept.length && !kept.at(-1).trim()) kept.pop();
+			if (kept.length) kept.push("");
+			kept.push(...extra);
+		}
+		return kept.join("\n");
+	}
+	const keep = lines.filter(isMarkerLine);
+	const words = text.trim().split("\n");
+	const list = checklist.map(item);
+	if (list.length) {
+		const done = words.findIndex((l) => /^\W*done when\b/i.test(l));
+		if (done >= 0) words.splice(done + 1, 0, ...list);
+		else words.push(...words.join("").trim() ? [""] : [], ...list);
+	}
+	return [...keep, ...words].join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
 function readChecklist(body) {
 	return [...(body || "").matchAll(/^\s*[-*] \[( |x|X)\] (.+)$/gm)].map((m) => ({
 		text: m[2].trim(),
@@ -1058,6 +1357,9 @@ var QUERY = `query Snapshot($owner: String!, $name: String!) {
         ... on ReopenedEvent { createdAt actor { login } }
         ... on LabeledEvent { createdAt actor { login } label { name } }
       } }
+    } }
+    donePrs: pullRequests(first: 20, states: [MERGED, CLOSED], orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
+      number title headRefName merged mergedAt closedAt author { login } mergedBy { login }
     } }
     pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
       number title isDraft headRefName body createdAt updatedAt
@@ -1206,6 +1508,16 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	const tasks = [];
 	const activity = [];
 	const notes = [];
+	const whoIsOn = (assignees, w) => {
+		const owner = w && assignees.find((a) => lower(a) === lower(w.owner)) || assignees[0] || null;
+		const helpers = assignees.filter((a) => a !== owner);
+		const equal = helpers.filter((h) => w?.equal.some((e) => lower(e) === lower(h)));
+		return {
+			assignee: owner,
+			...helpers.length ? { helpers } : {},
+			...equal.length ? { equal } : {}
+		};
+	};
 	for (const i of issues) {
 		if (i.labels.nodes.some((l) => l.name === "crew:board")) continue;
 		const labels = i.labels.nodes.map((l) => l.name);
@@ -1323,9 +1635,9 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		});
 		const area = labels.find((l) => l.startsWith("area:"))?.slice(5) || "";
 		tasks.push({
+			...whoIsOn(assignees, readWith(i.body)),
 			number: i.number,
 			title: i.title,
-			assignee: assignees[0] || null,
 			due: readDue(i.body),
 			phase: i.milestone?.number ?? 0,
 			area,
@@ -1339,8 +1651,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			offer,
 			updatedAt: i.updatedAt,
 			...declined ? { declined } : {},
-			...state === "done" && i.closedAt ? { closedAt: i.closedAt } : {},
-			...assignees.length > 1 ? { shared: assignees } : {}
+			...state === "done" && i.closedAt ? { closedAt: i.closedAt } : {}
 		});
 	}
 	for (const c of boardComments) {
@@ -1413,6 +1724,14 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		avatar: `https://avatars.githubusercontent.com/${encodeURIComponent(m.login)}?size=80`
 	}));
 	const staleMs = (cfg?.staleDays || 2) * 864e5;
+	const donePrs = (r.donePrs?.nodes || []).map((p) => ({
+		number: p.number,
+		title: p.title,
+		merged: Boolean(p.merged),
+		when: p.mergedAt || p.closedAt,
+		by: canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName)) : canon(p.author?.login) || p.author?.login || "?",
+		...p.mergedBy?.login ? { mergedBy: canon(p.mergedBy.login) || p.mergedBy.login } : {}
+	})).sort((a, b) => b.when.localeCompare(a.when));
 	for (const p of prsRaw) {
 		const by = canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName)) : canon(p.author?.login) || p.author?.login || "?";
 		const last = p.commits?.nodes?.at(-1)?.commit;
@@ -1502,10 +1821,14 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	}));
 	for (const c of r.defaultBranchRef?.target?.history?.nodes || []) {
 		const who = canon(c.author?.user?.login);
-		if (who) activity.push({
+		if (!who) continue;
+		const head = String(c.messageHeadline || "").trim();
+		const pr = /^Merge pull request #(\d+)\b/.exec(head);
+		if (/^Merge (branch|remote-tracking branch)\b/.test(head)) continue;
+		activity.push({
 			who,
 			kind: "commit",
-			text: c.messageHeadline,
+			text: pr ? `merged PR #${pr[1]}` : `committed “${head.slice(0, 100)}”`,
 			ago: minutesAgo(c.committedDate, now)
 		});
 	}
@@ -1524,6 +1847,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			notes,
 			phases,
 			prs,
+			donePrs,
 			clashes,
 			detail,
 			activity: activity.slice(0, 40),
@@ -1577,7 +1901,10 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 			title: a.title,
 			assignee: a.assignee,
 			due: a.due,
-			phase: a.phase
+			phase: a.phase,
+			body: a.body,
+			checklist: a.checklist,
+			helpers: a.helpers
 		}, actor, ctx));
 		case "postNote": return onNotes(b, postNote(b.notes, {
 			text: a.text,
@@ -1587,6 +1914,15 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 		}, actor, b.tasks, ctx));
 		case "setState": return onTasks(b, setState(b.tasks, a.n, a.state, actor, ctx, confirmed));
 		case "tick": return onTasks(b, tick(b.tasks, a.n, a.index, a.done, actor, ctx));
+		case "editTask": return onTasks(b, editTask(b.tasks, a.n, {
+			title: a.title,
+			body: a.body,
+			checklist: a.checklist
+		}, actor, ctx));
+		case "setHelpers": return onTasks(b, setHelpers(b.tasks, a.n, {
+			helpers: a.helpers,
+			equal: a.equal
+		}, actor, ctx, confirmed));
 		case "deleteNote": return onNotes(b, deleteNote(b.notes, a.id, actor, ctx));
 		case "markRead": return onNotes(b, markRead(b.notes, a.id, a.read, actor));
 		case "react":
@@ -1712,12 +2048,19 @@ function parseAction(x) {
 		}
 		case "createTask": {
 			const title = str(o.title, 400), assignee = who(o.assignee), due = date(o.due), phase = num(o.phase);
+			const body = o.body === void 0 ? void 0 : str(o.body, 4e3);
+			const strings = (v, max, len, re) => v === void 0 ? void 0 : Array.isArray(v) && v.length <= max && v.every((x) => typeof x === "string" && x.length <= len && (!re || re.test(x))) ? v : null;
+			const checklist = strings(o.checklist, 30, 200), helpers = strings(o.helpers, 8, 39, /^[A-Za-z0-9-]{1,39}$/);
+			if (body === null || checklist === null || helpers === null) return null;
 			return title !== null && assignee !== void 0 && due !== void 0 && phase !== null ? {
 				name: "createTask",
 				title,
 				assignee,
 				due,
-				phase
+				phase,
+				...body ? { body } : {},
+				...checklist?.length ? { checklist } : {},
+				...helpers?.length ? { helpers } : {}
 			} : null;
 		}
 		case "postNote": {
@@ -1797,6 +2140,30 @@ function parseAction(x) {
 				read: o.read
 			} : null;
 		}
+		case "editTask": {
+			const title = str(o.title, 400), body = str(o.body, 4e3);
+			const ok = Array.isArray(o.checklist) && o.checklist.length <= 30 && o.checklist.every((i) => i && typeof i.text === "string" && i.text.length <= 200 && typeof i.done === "boolean");
+			return n !== null && title !== null && body !== null && ok ? {
+				name: "editTask",
+				n,
+				title,
+				body,
+				checklist: o.checklist.map((i) => ({
+					text: i.text,
+					done: i.done
+				}))
+			} : null;
+		}
+		case "setHelpers": {
+			const list = (v) => Array.isArray(v) && v.length <= 8 && v.every((x) => typeof x === "string" && /^[A-Za-z0-9-]{1,39}$/.test(x)) ? v : null;
+			const helpers = list(o.helpers), equal = list(o.equal);
+			return n !== null && helpers && equal ? {
+				name: "setHelpers",
+				n,
+				helpers,
+				equal
+			} : null;
+		}
 		case "react": {
 			const i = id(o.id);
 			return i && typeof o.on === "boolean" ? {
@@ -1833,6 +2200,7 @@ function reverseOf(a, before, after, madeId) {
 				name: "cancelOffer",
 				n: a.n
 			};
+			if ((t.helpers || []).join() !== (now.helpers || []).join() || (t.equal || []).join() !== (now.equal || []).join()) return null;
 			return t.offer || t.assignee === now.assignee ? null : {
 				name: "assign",
 				n: a.n,
@@ -1859,6 +2227,22 @@ function reverseOf(a, before, after, madeId) {
 			index: a.index,
 			done: !a.done
 		};
+		case "editTask": return t ? {
+			name: "editTask",
+			n: a.n,
+			title: t.title,
+			body: t.body || "",
+			checklist: (t.checklist || []).map((i) => ({
+				text: i.text,
+				done: i.done
+			}))
+		} : null;
+		case "setHelpers": return t ? {
+			name: "setHelpers",
+			n: a.n,
+			helpers: t.helpers || [],
+			equal: t.equal || []
+		} : null;
 		case "markRead": return {
 			name: "markRead",
 			id: a.id,
@@ -1903,6 +2287,8 @@ var ALL_STATE_LABELS = [
 	"crew:review"
 ];
 /** People's text can't carry markers of its own: an HTML comment opener is shown, not hidden. */
+/** Typed text can't pose as one of crew's hidden markers; other HTML comments (issue templates) are left alone. */
+var noMarkers = (s) => s.replace(/<!--(\s*crew:)/gi, "&lt;!--$1");
 var safeText = (s) => s.replace(/<!--/g, "&lt;!--").replace(/-->/g, "--&gt;");
 var pings = (to) => recipients(to).map((l) => `@${l} `).join("");
 var PIN = "mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }";
@@ -2029,11 +2415,12 @@ async function perform(gh, repo, a, opts = {}) {
 	};
 	switch (a.name) {
 		case "createTask": {
-			const body = writeDue("", a.due);
+			const t = r.value.tasks.at(-1);
+			const body = writeWith(writeDue([noMarkers(t.body || ""), (t.checklist || []).map((i) => `- [ ] ${noMarkers(i.text)}`).join("\n")].filter(Boolean).join("\n\n"), a.due), t.assignee, t.helpers || [], []);
 			const made = await gh.rest("POST", "issues", {
-				title: r.value.tasks.at(-1).title,
+				title: t.title,
 				body,
-				assignees: a.assignee ? [a.assignee] : [],
+				assignees: t.assignee ? [t.assignee, ...t.helpers || []] : [],
 				...a.phase ? { milestone: a.phase } : {}
 			});
 			return {
@@ -2154,6 +2541,13 @@ async function perform(gh, repo, a, opts = {}) {
 					error: `#${n}’s checklist changed on GitHub since you opened it. Showing the latest now.`
 				};
 				patch.body = body;
+			}
+			if (a.name === "editTask") {
+				if (after.title !== before.title) patch.title = after.title;
+				patch.body = writeContent(issue.body, before.body || "", noMarkers(after.body || ""), (after.checklist || []).map((i) => ({
+					text: noMarkers(i.text),
+					done: i.done
+				})));
 			}
 			if (!Object.keys(patch).length) return done;
 			const saved = await gh.rest("PATCH", `issues/${n}`, patch);
@@ -2297,7 +2691,9 @@ async function ensureBoard(gh, board) {
 /** The fields of one issue that a change touched, and nothing else. Assignees are an exact list, never added to. */
 function issuePatch(before, after, issue) {
 	const patch = {};
-	if (after.assignee !== before.assignee) patch.assignees = after.assignee ? [after.assignee] : [];
+	const same = (a = [], b = []) => a.length === b.length && a.every((x) => b.includes(x));
+	const peopleChanged = after.assignee !== before.assignee || !same(after.helpers, before.helpers) || !same(after.equal, before.equal);
+	if (after.assignee !== before.assignee || !same(after.helpers, before.helpers)) patch.assignees = after.assignee ? [after.assignee, ...after.helpers || []] : [];
 	if (after.state !== before.state) {
 		const keep = issue.labels.filter((l) => !ALL_STATE_LABELS.includes(l));
 		const add = STATE_LABEL[after.state];
@@ -2305,7 +2701,10 @@ function issuePatch(before, after, issue) {
 		if (after.state === "done") patch.state = "closed";
 		if (before.state === "done") patch.state = "open";
 	}
-	if (after.due !== before.due) patch.body = writeDue(issue.body, after.due);
+	let body = issue.body;
+	if (after.due !== before.due) body = writeDue(body, after.due);
+	if (peopleChanged) body = writeWith(body, after.assignee, after.helpers || [], after.equal || []);
+	if (body !== issue.body) patch.body = body;
 	if (after.phase !== before.phase) patch.milestone = after.phase || null;
 	return patch;
 }

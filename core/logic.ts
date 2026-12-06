@@ -15,7 +15,12 @@ export interface Task {
   number: number; title: string; assignee: string | null; due: string | null; phase: number; area: string; state: TaskState;
   createdBy?: string; body?: string; checklist?: { text: string; done: boolean }[]; history?: HistoryItem[]; branch?: string; pr?: number; offer?: Offer;
   /** GitHub's last-changed time for this issue: every write is checked against it, so nothing is overwritten silently. */
-  updatedAt?: string; shared?: string[];
+  updatedAt?: string;
+  /** Others working on it with the owner (GitHub assignees after the first). */
+  helpers?: string[];
+  /** Helpers the owner made equal: they can change the status, date, checklist and helpers, like the owner.
+   * Only the owner (or a lead) can hand the task itself to someone else. */
+  equal?: string[];
   /** The last time someone said no to taking this, with their optional reason (shown to whoever asked). */
   declined?: { by: string; from: string; reason: string; when: string };
   /** When it was closed (done), for folding old notes into it. */
@@ -37,7 +42,7 @@ export interface Note {
   likedBy?: string[];
 }
 export interface Ctx { today: string; team: Member[]; phases: Phase[]; now?: string; branches?: string[] }
-export type Action = 'assign' | 'take' | 'handoff' | 'setDue' | 'setPhase' | 'create' | 'editPlan' | 'postNote' | 'setState' | 'tick';
+export type Action = 'assign' | 'take' | 'handoff' | 'setDue' | 'setPhase' | 'create' | 'editPlan' | 'postNote' | 'setState' | 'tick' | 'setHelpers' | 'editTask';
 
 export type Change<T> =
   | { ok: true; value: T; activity: string; warning?: string; unchanged?: boolean }
@@ -83,6 +88,7 @@ export function can(actor: Actor, action: Action, task: Task | null, ctx: Ctx, t
   if (actor.role === 'lead') return yes;
   const owner = task?.assignee ?? null;
   const ownerName = nameIn(ctx, owner);
+  const runs = ownsTask(task, actor.login); // the owner, or a helper the owner made equal
   switch (action) {
     case 'postNote':
       return yes;
@@ -90,7 +96,7 @@ export function can(actor: Actor, action: Action, task: Task | null, ctx: Ctx, t
       return to == null || to === actor.login ? yes : { ok: false, reason: 'Members can add tasks for themselves or leave them unassigned. Ask a lead to assign someone else.' };
     case 'take':
       if (!task) return { ok: false, reason: 'No task.' };
-      return owner === null ? yes : owner === actor.login ? { ok: false, reason: 'This is already yours.' } : { ok: false, reason: `This is ${ownerName}’s task.` };
+      return owner === null ? yes : runs ? { ok: false, reason: 'This is already yours.' } : { ok: false, reason: `This is ${ownerName}’s task.` };
     case 'handoff':
       return owner === actor.login ? yes : { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can hand it on.` : 'Nobody has this task yet.' };
     case 'assign':
@@ -99,12 +105,18 @@ export function can(actor: Actor, action: Action, task: Task | null, ctx: Ctx, t
       if (owner === null) return { ok: false, reason: 'Only a lead can give a free task to someone else. You can take it yourself.' };
       return { ok: false, reason: `This is ${ownerName}’s task. Only ${ownerName} or a lead can change who has it.` };
     case 'setDue':
-      if (owner === actor.login) return yes;
+      if (runs) return yes;
       return { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change its date.` : 'Only a lead can set a date on a free task.' };
     case 'setState':
     case 'tick':
-      if (owner === actor.login) return yes;
+      if (runs) return yes;
       return { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can ${action === 'tick' ? 'tick its checklist' : 'change its status'}.` : 'Nobody has this task yet. Take it first.' };
+    case 'editTask':
+      if (runs) return yes;
+      return { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can edit it.` : 'Only a lead can edit a free task. Take it first.' };
+    case 'setHelpers':
+      if (runs) return yes;
+      return { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change who works on it with them.` : 'Give the task an owner first.' };
     case 'setPhase':
     case 'editPlan':
       return { ok: false, reason: 'Only a lead can change the plan.' };
@@ -137,6 +149,89 @@ export function dueWarning(due: string | null, phase: Phase | undefined, today: 
 }
 
 // ---------- tasks ----------
+/** Whoever may run a task: its owner, or a helper the owner made equal. */
+export const ownsTask = (t: Task | null | undefined, login: string) => Boolean(t && login && (t.assignee === login || (t.equal || []).includes(login)));
+/** On the task at all: the owner or a helper. Their My tasks shows it. */
+export const onTask = (t: Task, login: string) => t.assignee === login || (t.helpers || []).includes(login);
+export const HELPERS_MAX = 5;
+/** Who takes a task over if its owner steps off while others help: a helper with the owner's rights first, then the
+ * first helper. Null when nobody (on the team) helps. */
+export function heirOf(t: Task, ctx: Ctx): string | null {
+  if (!t.assignee) return null;
+  const helpers = (t.helpers || []).filter((h) => inTeam(ctx, h));
+  return (t.equal || []).find((h) => helpers.includes(h)) || helpers[0] || null;
+}
+/** When someone becomes the owner they stop being a helper; with no owner left, nobody helps. */
+function withoutHelper(t: Task, owner: string | null): Pick<Task, 'helpers' | 'equal'> {
+  if (owner === null) return { helpers: undefined, equal: undefined };
+  const helpers = (t.helpers || []).filter((h) => h !== owner);
+  const equal = (t.equal || []).filter((h) => h !== owner);
+  return { helpers: helpers.length ? helpers : undefined, equal: equal.length ? equal : undefined };
+}
+
+/** Change a task's title, description and checklist (ticks kept as given). */
+export function editTask(tasks: Task[], n: number, input: { title: unknown; body: string; checklist: { text: string; done: boolean }[] }, actor: Actor, ctx: Ctx): Change<Task[]> {
+  const t = find(tasks, n);
+  if (!t) return { ok: false, error: `There is no task #${n}.` };
+  const allowed = can(actor, 'editTask', t, ctx);
+  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  const title = cleanTitle(input.title);
+  if (!title) return { ok: false, error: 'Give the task a title.' };
+  if (title.length > TITLE_MAX) return { ok: false, error: `Keep the title under ${TITLE_MAX} characters.` };
+  const body = (input.body || '').replace(/\r\n?/g, '\n').trim();
+  if (body.length > NOTE_MAX) return { ok: false, error: `Keep the description under ${NOTE_MAX} characters.` };
+  const checklist = input.checklist.map((i) => ({ text: cleanTitle(i.text), done: Boolean(i.done) })).filter((i) => i.text);
+  if (checklist.length > CHECK_MAX) return { ok: false, error: `Up to ${CHECK_MAX} checklist items.` };
+  if (checklist.some((i) => i.text.length > CHECK_ITEM_MAX)) return { ok: false, error: `Keep each checklist item under ${CHECK_ITEM_MAX} characters.` };
+  const same = title === t.title && body === (t.body || '').trim() && JSON.stringify(checklist) === JSON.stringify((t.checklist || []).map((i) => ({ text: i.text, done: i.done })));
+  if (same) return { ok: true, value: tasks, activity: '', unchanged: true };
+  const activity = title !== t.title ? `renamed #${n} to ${title}` : `edited #${n}`;
+  return { ok: true, value: replace(tasks, withHistory({ ...t, title, body, checklist }, ctx, activity, actor.login)), activity };
+}
+
+/** Who works on a task with its owner, and which of them are equal to the owner. */
+export function setHelpers(tasks: Task[], n: number, input: { helpers: string[]; equal: string[] }, actor: Actor, ctx: Ctx, confirmed = false): Change<Task[]> {
+  const t = find(tasks, n);
+  if (!t) return { ok: false, error: `There is no task #${n}.` };
+  const before = t.helpers || [], beforeEq = t.equal || [];
+  // A helper can always leave on their own, and change nothing else.
+  const leaving = before.includes(actor.login) && !input.helpers.includes(actor.login)
+    && input.helpers.length === before.length - 1 && input.helpers.every((h) => before.includes(h))
+    && [...new Set(input.equal)].sort().join() === beforeEq.filter((h) => h !== actor.login).sort().join();
+  if (!leaving) {
+    const allowed = can(actor, 'setHelpers', t, ctx);
+    if (!allowed.ok) return { ok: false, error: allowed.reason };
+  } else if (t.state === 'done') return { ok: false, error: 'This task is done, so it can’t be changed.' };
+  if (!t.assignee) return { ok: false, error: 'Give the task an owner first.' };
+  const helpers = [...new Set(input.helpers)];
+  if (helpers.length > HELPERS_MAX) return { ok: false, error: `Up to ${HELPERS_MAX} people can help on one task.` };
+  for (const h of helpers) {
+    // Someone who left the team can stay listed until they're taken off, but can't be added.
+    if (!inTeam(ctx, h) && !before.includes(h)) return { ok: false, error: `${h} isn’t on this team.` };
+    if (h === t.assignee) return { ok: false, error: `${nameIn(ctx, h)} already owns this task.` };
+  }
+  const equal = [...new Set(input.equal)].filter((h) => helpers.includes(h) && inTeam(ctx, h));
+  const added = helpers.filter((h) => !before.includes(h)), gone = before.filter((h) => !helpers.includes(h));
+  const madeEq = equal.filter((h) => !beforeEq.includes(h)), unEq = beforeEq.filter((h) => helpers.includes(h) && !equal.includes(h));
+  if (!added.length && !gone.length && !madeEq.length && !unEq.length) return { ok: true, value: tasks, activity: '', unchanged: true };
+  const names = (l: string[]) => andList(l.map((h) => nameIn(ctx, h)));
+  // Taking someone off, or leaving, always asks first: one stray click shouldn't drop a person from the work.
+  if (gone.length && !confirmed) {
+    return leaving
+      ? { ok: false, confirmTitle: `Leave #${n}?`, confirmYes: 'Leave task', confirm: `You stop helping on #${n} ${t.title}. ${nameIn(ctx, t.assignee)} can add you back.` }
+      : { ok: false, confirmTitle: `Take ${names(gone)} off #${n}?`, confirmYes: 'Take off', confirm: `${names(gone)} ${gone.length === 1 ? 'stops' : 'stop'} helping on #${n} ${t.title}. You can add them back later.` };
+  }
+  const said = [
+    added.length && `added ${names(added)} to #${n}`,
+    gone.length && (leaving ? `left #${n}` : `took ${names(gone)} off #${n}`),
+    madeEq.length && `made ${names(madeEq)} equal on #${n}`,
+    unEq.length && `made ${names(unEq)} a helper again on #${n}`,
+  ].filter(Boolean) as string[];
+  const activity = said.join(', ');
+  const next = withHistory({ ...t, helpers: helpers.length ? helpers : undefined, equal: equal.length ? equal : undefined }, ctx, activity, actor.login);
+  return { ok: true, value: replace(tasks, next), activity };
+}
+
 /**
  * Change who has a task.
  * - Handing your own task to someone else only sends them a request: nobody gets work dumped on them.
@@ -165,6 +260,29 @@ export function assign(tasks: Task[], n: number, to: string | null, actor: Actor
 
   const inProgress = t.assignee !== null && ACTIVE.includes(t.state);
   const from = nameIn(ctx, t.assignee);
+  // Nobody, while others help: the task goes to a helper instead of being dropped (one with the owner's rights first).
+  // To make it free for anyone, take the helpers off first.
+  const heir = to === null ? heirOf(t, ctx) : null;
+  if (heir) {
+    if (!confirmed) {
+      const leaver = t.assignee === actor.login ? 'You leave' : `${from} leaves`;
+      return {
+        ok: false, confirmTitle: `Hand #${n} to ${nameIn(ctx, heir)}?`, confirmYes: `Yes, ${nameIn(ctx, heir)} takes it`,
+        confirm: `${leaver} #${n} and ${nameIn(ctx, heir)} becomes the owner, because they help on it.${inProgress ? ' It is paused until they carry on.' : ''} To make it free for anyone instead, take the helpers off first.`,
+      };
+    }
+    const next = withHistory({ ...t, ...withoutHelper(t, heir), assignee: heir, state: inProgress ? handedOn(t) : t.state, offer: undefined }, ctx, `handed #${n} to {to}`, actor.login, heir);
+    return { ok: true, value: replace(tasks, next), activity: `handed #${n} to ${nameIn(ctx, heir)}` };
+  }
+  // A lead taking a task off someone else asks first, even before work starts (in progress has its own words below).
+  if (!inProgress && !confirmed && t.assignee !== null && t.assignee !== actor.login) {
+    return {
+      ok: false, confirmTitle: `Take #${n} off ${from}?`, confirmYes: to === null ? 'Yes, make it free' : `Yes, give it to ${to === actor.login ? 'me' : nameIn(ctx, to)}`,
+      confirm: to === null
+        ? `${from} stops owning #${n} ${t.title}, and anyone can pick it up.`
+        : `${from} stops owning #${n} ${t.title}, and ${to === actor.login ? 'you take' : `${nameIn(ctx, to)} takes`} it over.`,
+    };
+  }
   if (inProgress && !confirmed) {
     return {
       ok: false, confirmTitle: 'Change who has this task?', confirmYes: 'Yes, change it',
@@ -179,7 +297,7 @@ export function assign(tasks: Task[], n: number, to: string | null, actor: Actor
     : to === actor.login ? `took over #${n} ${t.title}`
     : `assigned #${n} to ${nameIn(ctx, to)}`;
   const words = action === 'take' ? `took #${n}` : to === null ? `unassigned #${n}` : to === actor.login ? `took over #${n}` : `assigned #${n} to {to}`;
-  const next = withHistory({ ...t, assignee: to, state, offer: undefined }, ctx, words, actor.login, to && to !== actor.login ? to : null);
+  const next = withHistory({ ...t, ...withoutHelper(t, to), assignee: to, state, offer: undefined }, ctx, words, actor.login, to && to !== actor.login ? to : null);
   return { ok: true, value: replace(tasks, next), activity };
 }
 
@@ -202,7 +320,7 @@ export function respondOffer(tasks: Task[], n: number, accept: boolean, actor: A
   if (!offerCurrent(t, ctx)) return { ok: false, error: 'This request is out of date: the task changed since it was sent.' };
   const state: TaskState = t.assignee !== null && ACTIVE.includes(t.state) ? handedOn(t) : t.state;
   const activity = `took over #${n} from ${from}`;
-  return { ok: true, value: replace(tasks, withHistory({ ...t, assignee: actor.login, state, offer: undefined }, ctx, `took over #${n} from {to}`, actor.login, t.offer.from)), activity };
+  return { ok: true, value: replace(tasks, withHistory({ ...t, ...withoutHelper(t, actor.login), assignee: actor.login, state, offer: undefined }, ctx, `took over #${n} from {to}`, actor.login, t.offer.from)), activity };
 }
 
 /** Whoever sent a request (or a lead) can take it back before it is answered. */
@@ -280,23 +398,39 @@ export function tick(tasks: Task[], n: number, index: number, done: boolean, act
 
 export const cleanTitle = (s: unknown) => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim() : '');
 
-export function createTask(tasks: Task[], input: { title: unknown; assignee: string | null; due: string | null; phase: number; area?: string }, actor: Actor, ctx: Ctx): Change<Task[]> {
+export const CHECK_MAX = 30;
+export const CHECK_ITEM_MAX = 200;
+export function createTask(tasks: Task[], input: { title: unknown; assignee: string | null; due: string | null; phase: number; area?: string; body?: string; checklist?: string[]; helpers?: string[] }, actor: Actor, ctx: Ctx): Change<Task[]> {
   const title = cleanTitle(input.title);
   if (!title) return { ok: false, error: 'Give the task a title.' };
   if (title.length > TITLE_MAX) return { ok: false, error: `Keep the title under ${TITLE_MAX} characters.` };
   if (input.assignee !== null && !inTeam(ctx, input.assignee)) return { ok: false, error: `${input.assignee} isn’t on this team.` };
   const allowed = can(actor, 'create', null, ctx, input.assignee);
   if (!allowed.ok) return { ok: false, error: allowed.reason };
-  // 0 means no phase: a new team can add tasks before it has planned any phases.
+  // 0 means no phase: a new team can add tasks before it has planned any phases. Once there are phases, pick one.
   const phase = ctx.phases.find((p) => p.number === input.phase);
   if (!phase && (input.phase !== 0 || ctx.phases.length)) return { ok: false, error: 'Pick a phase.' };
   if (input.due !== null && !isDate(input.due)) return { ok: false, error: 'That isn’t a real date.' };
+  const body = (input.body || '').replace(/\r\n?/g, '\n').trim();
+  if (body.length > NOTE_MAX) return { ok: false, error: `Keep the description under ${NOTE_MAX} characters.` };
+  const checklist = (input.checklist || []).map((x) => cleanTitle(x)).filter(Boolean);
+  if (checklist.length > CHECK_MAX) return { ok: false, error: `Up to ${CHECK_MAX} checklist items.` };
+  if (checklist.some((x) => x.length > CHECK_ITEM_MAX)) return { ok: false, error: `Keep each checklist item under ${CHECK_ITEM_MAX} characters.` };
+  // Helpers work with an owner: members can only add them to a task they own themselves.
+  const helpers = [...new Set(input.helpers || [])];
+  if (helpers.length && !input.assignee) return { ok: false, error: 'Pick an owner before adding helpers.' };
+  if (helpers.length > HELPERS_MAX) return { ok: false, error: `Up to ${HELPERS_MAX} people can help on one task.` };
+  for (const h of helpers) {
+    if (!inTeam(ctx, h)) return { ok: false, error: `${h} isn’t on this team.` };
+    if (h === input.assignee) return { ok: false, error: `${nameIn(ctx, h)} already owns this task.` };
+  }
   // Sample data only: on GitHub the number comes back from GitHub (it is shared with pull requests).
   const number = tasks.reduce((m, t) => Math.max(m, t.number), 0) + 1;
   const warning = dueWarning(input.due, phase, ctx.today);
   const task: Task = {
     number, title, assignee: input.assignee, due: input.due, phase: phase?.number ?? 0, area: input.area || 'site', state: 'todo',
-    createdBy: actor.login, checklist: [], history: [{ when: stamp(ctx), text: 'created it', by: actor.login }],
+    ...(helpers.length ? { helpers } : {}), ...(body ? { body } : {}),
+    createdBy: actor.login, checklist: checklist.map((text) => ({ text, done: false })), history: [{ when: stamp(ctx), text: 'created it', by: actor.login }],
   };
   return { ok: true, value: [...tasks, task], activity: `added #${number} ${title}`, warning };
 }

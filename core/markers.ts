@@ -52,6 +52,54 @@ export function writeDue(body: string | null | undefined, due: string | null): s
   return line ? `${line}\n${b}` : b;
 }
 
+// ---- who owns a shared task: <!-- crew:with owner=jon equal=amira,priya --> ----
+// GitHub keeps assignees as a set, so with helpers the owner is written down here. No line: the first assignee owns it.
+const WITH_LINE = /^[ \t]*<!--\s*crew:with(?:\s[^>]*)?-->[ \t]*\r?\n?/m;
+export function readWith(body: string | null | undefined): { owner: string; equal: string[] } | null {
+  const m = readMarkers(body).find((x) => x.kind === 'with');
+  if (!m?.attrs.owner) return null;
+  const ok = (l: string) => /^[A-Za-z0-9-]{1,39}$/.test(l);
+  return ok(m.attrs.owner) ? { owner: m.attrs.owner, equal: (m.attrs.equal || '').split(',').filter(ok) } : null;
+}
+/** The body with only its owner line changed. No helpers means no line. Everything else stays byte for byte. */
+export function writeWith(body: string | null | undefined, owner: string | null, helpers: string[], equal: string[]): string {
+  const b = body || '';
+  const line = owner && helpers.length ? marker('with', { owner, equal: equal.join(',') || undefined }) : '';
+  if (WITH_LINE.test(b)) return b.replace(WITH_LINE, line ? line + '\n' : '');
+  return line ? `${line}\n${b}` : b;
+}
+
+// ---- a task's words: its description and checklist, with crew's marker lines kept ----
+const CHECK_LINE = /^(\s*[-*] \[)( |x|X)(\] )(.+)$/;
+const isMarkerLine = (l: string) => /^[ \t]*<!--\s*crew:[a-z][a-z-]*(?:\s[^>]*)?-->[ \t]*$/.test(l);
+/** A body with a new description and checklist, changing as little as it can. crew's marker lines (due date, owner)
+ * stay at the top. Only the checklist changed: its lines change where they are. The description changed: the steps
+ * go back under a "Done when" line if there is one, else at the end. */
+export function writeContent(body: string | null | undefined, oldText: string, text: string, checklist: { text: string; done: boolean }[]): string {
+  const lines = (body || '').split(/\r?\n/);
+  const item = (i: { text: string; done: boolean }) => `- [${i.done ? 'x' : ' '}] ${i.text}`;
+  if (text.trim() === oldText.trim()) {
+    const at = lines.map((l, k) => (CHECK_LINE.test(l) ? k : -1)).filter((k) => k >= 0);
+    const out = [...lines];
+    at.forEach((k, idx) => { if (idx < checklist.length) { const m = CHECK_LINE.exec(lines[k])!; out[k] = `${m[1]}${checklist[idx].done ? 'x' : ' '}${m[3]}${checklist[idx].text}`; } });
+    const extra = checklist.slice(at.length).map(item);
+    const drop = new Set(at.slice(checklist.length));
+    const kept: string[] = [];
+    out.forEach((l, k) => { if (!drop.has(k)) kept.push(l); if (extra.length && k === at.at(-1)) kept.push(...extra); });
+    if (extra.length && !at.length) { while (kept.length && !kept.at(-1)!.trim()) kept.pop(); if (kept.length) kept.push(''); kept.push(...extra); }
+    return kept.join('\n');
+  }
+  const keep = lines.filter(isMarkerLine);
+  const words = text.trim().split('\n');
+  const list = checklist.map(item);
+  if (list.length) {
+    const done = words.findIndex((l) => /^\W*done when\b/i.test(l));
+    if (done >= 0) words.splice(done + 1, 0, ...list);
+    else words.push(...(words.join('').trim() ? [''] : []), ...list);
+  }
+  return [...keep, ...words].join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 // ---- checklists: GitHub task-list lines ----
 export function readChecklist(body: string | null | undefined): { text: string; done: boolean }[] {
   return [...(body || '').matchAll(/^\s*[-*] \[( |x|X)\] (.+)$/gm)].map((m) => ({ text: m[2].trim(), done: m[1] !== ' ' }));
