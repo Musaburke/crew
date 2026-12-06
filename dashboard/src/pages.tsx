@@ -21,7 +21,9 @@ export type Ctx = {
   /** Run one named change: checked here at once, then saved to GitHub in the real dashboard. Returns an error or null. */
   act: (a: ActionInput, n?: number, opts?: { quiet?: boolean }) => string | null;
   live: boolean;
-  compose: { to: string; about: string; key: number } | null;
+  compose: { to: string; about: string; key: number; ask?: boolean } | null;
+  /** Open the note card, addressed and about something if given. */
+  writeNote: (to: string, about: string) => void;
   askChange: (t: Task) => void; noteAbout: (t: Task) => void; openTask: (n: number) => void;
   opened: Set<number>; toggleOpen: (n: number) => void;
   /** The Get set up list, shown on Overview until it is done. */
@@ -187,8 +189,10 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
   const about = c.notes.filter((n) => !n.deleted && !n.replyTo && (n.about === `#${t.number}` || (t.branch && n.about === `branch:${t.branch}`)));
   const ph = phaseOf(c.data, t.phase);
   const nm = (l: string) => (inTeamList(c.data, l) ? firstName(l) : `${l} (former member)`);
+  const [editing, setEditing] = useState(false);
   return (
     <div className="task-detail">
+      {editing && <EditTask c={c} t={t} onDone={() => setEditing(false)} />}
       <div className="detail-col">
         <Block icon="notes" title="What it is">
           {t.body?.trim() ? <p className="body">{t.body}</p> : <p className="empty">No description yet. Add one on GitHub.</p>}
@@ -219,24 +223,68 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
         {t.state !== 'done' && t.assignee && (ownsTask(t, c.actor.login) || c.actor.role === 'lead') && <People t={t} c={c} />}
       </div>
       <div className="detail-col">
-        <Block icon="handoff" title="Notes and handoffs" count={about.length}>
-          {about.length ? (
-            <ul className="about-notes">
-              {about.map((n) => <li key={n.id}><b>{n.claude ? `${firstName(n.who)}’s Claude` : nameOf(n.who)}</b> · {n.kind === 'handoff' ? 'handoff' : 'note'} · {n.ago ? agoWord(n.ago) : 'just now'}<span>{n.handoff ? `Next: ${n.handoff.next}` : n.title}</span></li>)}
-            </ul>
-          ) : <p className="empty">No notes yet.</p>}
-        </Block>
+        <TaskTalk c={c} t={t} about={about} />
         <Block icon="history" title="History" count={(t.history || []).length}>
           <ol className="history">
             {[...(t.history || [])].reverse().map((h, i) => <li key={i}><time dateTime={h.when}>{shortDate(h.when.slice(0, 10))}</time><span><b>{h.by ? nameOf(h.by) : 'Someone'}</b> {historyText(h, nm)}</span></li>)}
           </ol>
         </Block>
         <div className="links">
+          {t.state !== 'done' && can(c.actor, 'editTask', t, c.lctx).ok && <button type="button" className="btn-quiet small" onClick={() => setEditing(true)}>Edit task</button>}
           {t.state !== 'done' && <button type="button" className="btn-quiet small" onClick={() => c.noteAbout(t)}>Leave a note about this</button>}
           <a className="btn-quiet small" href={`${repoUrl()}/issues/${t.number}`}><Icon name="github" size={16} />Open on GitHub</a>
         </div>
       </div>
     </div>
+  );
+}
+
+/** Talk on a task. Every message is an ordinary note about the task, so it also shows in Notes (one inbox, no second
+ * place to check). The task's talk is one thread: the first message starts it, the rest are replies to it. */
+function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
+  const [text, setText] = useState('');
+  const [all, setAll] = useState(false);
+  const [error, setError] = useState('');
+  const roots = about.filter((n) => n.kind !== 'handoff');
+  const rootIds = new Set(roots.map((n) => n.id));
+  const msgs = [...roots, ...c.notes.filter((n) => n.replyTo && rootIds.has(n.replyTo) && !n.deleted)].sort((a, b) => b.ago - a.ago);
+  const handoff = about.filter((n) => n.kind === 'handoff').sort((a, b) => a.ago - b.ago)[0];
+  const shown = all ? msgs : msgs.slice(-5);
+  const root = [...roots].sort((a, b) => a.ago - b.ago)[0];
+  const others = [t.assignee, ...(t.helpers || [])].filter((l): l is string => Boolean(l) && l !== ME && inTeamList(c.data, l));
+  const send = (e: FormEvent) => {
+    e.preventDefault();
+    if (!text.trim()) return;
+    const err = c.act({ name: 'postNote', text, to: others.length ? others.join(',') : 'all', about: `#${t.number}`, ...(root ? { replyTo: root.id } : {}) });
+    if (err) setError(err);
+    else { setText(''); setError(''); }
+  };
+  return (
+    <Block icon="notes" title="Talk" count={msgs.length || undefined}>
+      {handoff?.handoff && <p className="talk-handoff"><b>{handoff.claude ? `${firstName(handoff.who)}’s Claude` : nameOf(handoff.who)}</b> left a handoff {handoff.ago ? agoWord(handoff.ago) : 'just now'}. Next: {handoff.handoff.next}</p>}
+      {msgs.length > 5 && !all && <button type="button" className="link-btn" onClick={() => setAll(true)}>Show {msgs.length - 5} earlier</button>}
+      {shown.length ? (
+        <ul className="talk">
+          {shown.map((n) => (
+            <li key={n.id} className={n.who === ME ? 'mine' : ''} style={{ ['--c' as string]: colourOf(n.who, c.main) }}>
+              <span className="talk-who"><b>{n.who === ME ? 'You' : firstName(n.who)}</b> · {n.ago ? agoWord(n.ago) : 'just now'}</span>
+              <span className="talk-text">{[n.title, n.text].filter(Boolean).join('\n')}</span>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="empty">Nothing said here yet.</p>}
+      {t.state !== 'done' && (
+        <form className="talk-box" onSubmit={send}>
+          <label className="sr-only" htmlFor={`talk-${t.number}`}>Message about #{t.number}</label>
+          <textarea id={`talk-${t.number}`} className="text-field" rows={2} value={text} maxLength={4000} onChange={(e) => { setText(e.target.value); setError(''); }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); }}
+            placeholder={others.length ? `Message ${andList(others.map(firstName))}` : 'Message the team about this task'} />
+          <button className="btn small" type="submit" disabled={!text.trim()}>Send</button>
+        </form>
+      )}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <p className="talk-note">Also shows in Notes, so there’s one place to catch up.</p>
+    </Block>
   );
 }
 
@@ -449,7 +497,7 @@ export function Mine(c: Ctx) {
 // ---------------- Tasks ----------------
 /** The big card in the middle of the screen, the page behind blurred: for adding and changing things.
  * Escape closes an open menu or calendar first, then the card. */
-function ModalCard({ id, title, onClose, onSubmit, children, actions }: { id: string; title: string; onClose: () => void; onSubmit: (e: FormEvent) => void; children: ReactNode; actions: ReactNode }) {
+function ModalCard({ id, title, onClose, onSubmit, children, actions, wide = false, required = true, className = '' }: { id: string; title: string; onClose: () => void; onSubmit: (e: FormEvent) => void; children: ReactNode; actions: ReactNode; wide?: boolean; required?: boolean; className?: string }) {
   const ref = useModal<HTMLFormElement>(true);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.pop')) { e.stopPropagation(); onClose(); } };
@@ -459,10 +507,10 @@ function ModalCard({ id, title, onClose, onSubmit, children, actions }: { id: st
   return createPortal(
     <>
       <div className="modal-scrim blur" onClick={onClose} />
-      <form ref={ref} className="confirm task-card glass" role="dialog" aria-modal="true" aria-labelledby={id} onSubmit={onSubmit} noValidate>
+      <form ref={ref} className={`confirm task-card glass${wide ? ' wide' : ''}${className ? ' ' + className : ''}`} role="dialog" aria-modal="true" aria-labelledby={id} onSubmit={onSubmit} noValidate>
         <div className="task-card-head">
           <h2 id={id}>{title}</h2>
-          <p><b className="req" aria-hidden="true">*</b> required</p>
+          {required && <p><b className="req" aria-hidden="true">*</b> required</p>}
         </div>
         {children}
         <div className="form-actions">{actions}</div>
@@ -474,8 +522,50 @@ function ModalCard({ id, title, onClose, onSubmit, children, actions }: { id: st
 const Req = () => <b className="req" aria-hidden="true">*</b>;
 const Opt = () => <em className="opt">optional</em>;
 
+/** Edit a task in the same card: title, description, checklist, and (for a lead) its phase. Owner and helpers stay
+ * on the task itself, where requests and confirms already work. */
+function EditTask({ c, t, onDone }: { c: Ctx; t: Task; onDone: () => void }) {
+  const lead = c.actor.role === 'lead';
+  const [title, setTitle] = useState(t.title);
+  const [body, setBody] = useState(t.body || '');
+  const [items, setItems] = useState(() => (t.checklist || []).map((i, k) => ({ ...i, k })));
+  const [phase, setPhaseV] = useState(t.phase);
+  const [error, setError] = useState('');
+  const next = useRef(items.length);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const err = c.act({ name: 'editTask', n: t.number, title, body, checklist: items.filter((i) => i.text.trim()).map(({ text, done }) => ({ text, done })) }, t.number, { quiet: phase !== t.phase });
+    if (err) { setError(err); return; }
+    if (lead && phase !== t.phase) { const e2 = c.act({ name: 'setPhase', n: t.number, phase }, t.number); if (e2) { setError(e2); return; } }
+    onDone();
+  };
+  const set = (k: number, v: Partial<{ text: string; done: boolean }>) => setItems((l) => l.map((i) => (i.k === k ? { ...i, ...v } : i)));
+  return (
+    <ModalCard id="edit-task-title" title={`Edit #${t.number}`} onClose={onDone} onSubmit={submit}
+      actions={<><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">Save</button></>}>
+      <label className="labelled"><span>Title <Req /></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} autoFocus required aria-required="true" /></label>
+      {lead && c.data.phases.length > 0 && <div className="labelled"><span>Phase <Req /></span><Select label="Phase" value={phase} options={phaseOptions(c.data)} onChange={setPhaseV} /></div>}
+      <label className="labelled"><span>Description <Opt /></span><textarea className="text-field" rows={4} value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} placeholder="What it is, and how you'll know it's done" /></label>
+      <div className="labelled"><span>Checklist <Opt /></span>
+        <ul className="check-edit">
+          {items.map((i, idx) => (
+            <li key={i.k}>
+              <label className="tick-only"><input type="checkbox" checked={i.done} onChange={(e) => set(i.k, { done: e.target.checked })} aria-label={`Step ${idx + 1} done`} /></label>
+              <input className="text-field" value={i.text} maxLength={200} onChange={(e) => set(i.k, { text: e.target.value })} aria-label={`Step ${idx + 1}`}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); const k = next.current++; setItems((l) => [...l.slice(0, idx + 1), { text: '', done: false, k }, ...l.slice(idx + 1)]); requestAnimationFrame(() => (document.querySelector<HTMLInputElement>(`.check-edit li:nth-child(${idx + 2}) .text-field`))?.focus()); } }} />
+              <button type="button" className="icon-btn" aria-label={`Remove step ${idx + 1}`} onClick={() => setItems((l) => l.filter((x) => x.k !== i.k))}>×</button>
+            </li>
+          ))}
+        </ul>
+        <button type="button" className="link-btn add-step" onClick={() => { const k = next.current++; setItems((l) => [...l, { text: '', done: false, k }]); requestAnimationFrame(() => (document.querySelector<HTMLInputElement>('.check-edit li:last-child .text-field'))?.focus()); }}>+ Add a step</button>
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </ModalCard>
+  );
+}
+
 /** Add a task: a big card in the middle, the page behind blurred. Required fields carry a *, the rest say optional. */
-function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
+export function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
   const lead = c.actor.role === 'lead';
   const hasPhases = c.data.phases.length > 0;
   const [title, setTitle] = useState('');
@@ -845,19 +935,20 @@ function PlanDoc({ c }: { c: Ctx }) {
           </span>
         )}
       </PanelHead>
-      {draft !== null ? (
-        <div className="plan-edit">
-          <label className="sr-only" htmlFor="plan-text">Project plan</label>
-          {restored && <p className="panel-note">Picked up your unsaved draft from last time.</p>}
-          <textarea id="plan-text" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }} rows={14} autoFocus placeholder={'What you are building, for whom, and by when.\n\n## Goals\n- …'} />
-          <p className="panel-note">Markdown works: # for headings, - for lists. Saving updates docs/plan.md for the whole team.</p>
-          {error && <p className="form-error" role="alert">{error}</p>}
-          <div className="form-actions">
+      {draft !== null && (
+        <ModalCard id="plan-card-title" title="Project plan" wide required={false} onClose={cancel} onSubmit={(e) => { e.preventDefault(); save(); }}
+          actions={<>
             <button type="button" className="btn-quiet small" onClick={cancel}>{discard ? 'Throw away changes?' : 'Cancel'}</button>
-            <button type="button" className="btn small" onClick={save} title="Save (⌘ Enter)">Save plan</button>
-          </div>
-        </div>
-      ) : c.data.planDoc ? <Markdown text={c.data.planDoc} /> : <p className="panel-note">{lead ? 'No written plan yet. Write what you are building and by when, or tell Claude and it will draft one.' : 'No written plan yet.'}</p>}
+            <button type="submit" className="btn small" title="Save (⌘ Enter)">Save plan</button>
+          </>}>
+          <label className="sr-only" htmlFor="plan-text">Project plan</label>
+          {restored && <p className="task-card-note">Picked up your unsaved draft from last time.</p>}
+          <textarea id="plan-text" className="text-field plan-text" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }} rows={18} autoFocus placeholder={'What you are building, for whom, and by when.\n\n## Goals\n- …'} />
+          <p className="task-card-note">Markdown works: # for headings, - for lists. Saving updates docs/plan.md for the whole team.</p>
+          {error && <p className="form-error" role="alert">{error}</p>}
+        </ModalCard>
+      )}
+      {c.data.planDoc ? <Markdown text={c.data.planDoc} /> : <p className="panel-note">{lead ? 'No written plan yet. Write what you are building and by when, or tell Claude and it will draft one.' : 'No written plan yet.'}</p>}
       {history && <PlanHistory live={c.live} main={c.main} lead={lead} current={c.data.planDoc} onRestore={(text) => c.act({ name: 'setPlan', text, base: c.data.planDoc })} onClose={() => setHistory(false)} />}
     </section>
   );
@@ -865,8 +956,10 @@ function PlanDoc({ c }: { c: Ctx }) {
 
 /** One task as a small card on the Plan page. */
 function MiniCard({ c, t }: { c: Ctx; t: Task }) {
+  // Leads drag open tasks between phases. The phase menu on each task does the same with a keyboard or on a phone.
+  const drag = c.actor.role === 'lead' && t.state !== 'done';
   return (
-    <button type="button" className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} onClick={() => c.openTask(t.number)} aria-label={`#${t.number} ${t.title}, ${t.assignee ? nameOf(t.assignee) : 'nobody yet'}, ${t.state === 'done' ? 'done' : dueWord(t.due)}. Open details.`}>
+    <button type="button" draggable={drag || undefined} onDragStart={drag ? (e) => { e.dataTransfer.setData('text/x-crew-task', String(t.number)); e.dataTransfer.effectAllowed = 'move'; } : undefined} className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} onClick={() => c.openTask(t.number)} aria-label={`#${t.number} ${t.title}, ${t.assignee ? nameOf(t.assignee) : 'nobody yet'}, ${t.state === 'done' ? 'done' : dueWord(t.due)}. Open details.`}>
       <span className="mini-state" aria-hidden="true">{stateIcon(t)}</span>
       <span className="mini-words"><b>#{t.number} {t.title}</b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
     </button>
@@ -881,7 +974,7 @@ function Unphased({ c, list }: { c: Ctx; list: Task[] }) {
   return (
     <section className="panel unphased" aria-labelledby="unphased-title">
       <PanelHead id="unphased-title" title="Not in a phase yet" count={openOnes.length} />
-      <p className="unphased-line">{c.actor.role === 'lead' ? 'Open a task and pick its phase.' : 'A lead puts these into phases.'}</p>
+      <p className="unphased-line">{c.actor.role === 'lead' ? 'Drag a task into a phase, or open it and pick one.' : 'A lead puts these into phases.'}</p>
       <ul className="mini-cards unphased-list">{openOnes.map((t) => <li key={t.number}><MiniCard c={c} t={t} /></li>)}</ul>
     </section>
   );
@@ -893,6 +986,7 @@ export function Plan(c: Ctx) {
   const lost = phaseless(c.tasks, c.data.phases);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
+  const [dropOn, setDropOn] = useState<number | null>(null);
   if (!c.data.phases.length) {
     return (
       <>
@@ -924,7 +1018,10 @@ export function Plan(c: Ctx) {
           const done = list.filter((t) => t.state === 'done').length;
           const st: PhaseStatus = phaseStatus(p, c.tasks, store.snap.today, p.start);
           return (
-            <section key={p.number} className={`panel phase-col ${STATUS_TONE[st]}`} aria-labelledby={`ph-${p.number}`}>
+            <section key={p.number} className={`panel phase-col ${STATUS_TONE[st]}${dropOn === p.number ? ' drop' : ''}`} aria-labelledby={`ph-${p.number}`}
+              onDragOver={lead ? (e) => { if (e.dataTransfer.types.includes('text/x-crew-task')) { e.preventDefault(); setDropOn(p.number); } } : undefined}
+              onDragLeave={lead ? (e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropOn(null); } : undefined}
+              onDrop={lead ? (e) => { e.preventDefault(); setDropOn(null); const n = Number(e.dataTransfer.getData('text/x-crew-task')); const t = c.tasks.find((x) => x.number === n); if (t && t.phase !== p.number) c.act({ name: 'setPhase', n, phase: p.number }, n); } : undefined}>
               <div className="phase-col-head">
                 <span className="phase-num">{i + 1}</span>
                 <div>
@@ -1141,8 +1238,50 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
   );
 }
 
+/** Write a note, from anywhere: Notes, "Leave a note about this", or asking someone to change their task. */
+export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<Ctx['compose']>; onClose: () => void }) {
+  const [text, setText] = useState('');
+  const [to, setTo] = useState(start.to || 'all');
+  const [about, setAbout] = useState(start.about || '');
+  const [error, setError] = useState('');
+  const task = c.tasks.find((t) => `#${t.number}` === about);
+  const post = (e: FormEvent) => {
+    e.preventDefault();
+    if (!text.trim()) { setError('Write the note first.'); return; }
+    const err = c.act({ name: 'postNote', text, to, ...(about ? { about } : {}) });
+    if (err) setError(err);
+    else onClose();
+  };
+  const toOptions: Option<string>[] = [{ value: 'all', label: 'Everyone', hint: 'The whole team' }, ...personOptions(c.data.team, false, c.main).filter((o) => o.value !== ME)];
+  const aboutOptions: Option<string>[] = [
+    { value: '', label: 'Nothing specific' },
+    ...c.tasks.filter(open).map((t) => ({ value: `#${t.number}`, label: `#${t.number} ${t.title}`, hint: t.assignee ? nameOf(t.assignee) : 'Free' })),
+    ...[...new Set(c.tasks.filter(open).map((t) => t.branch).filter((b): b is string => Boolean(b)))].map((b) => ({ value: `branch:${b}`, label: b, hint: 'Branch' })),
+  ];
+  const title = start.ask && task?.assignee ? `Ask ${firstName(task.assignee)} about #${task.number}` : 'Write a note';
+  return (
+    <ModalCard id="note-card-title" title={title} className="note-box" onClose={onClose} onSubmit={post}
+      actions={<>
+        <span className={`count${text.length > 4000 ? ' over' : ''}`}>{text.length ? `${text.length} / 4000` : ''}</span>
+        <span className="spacer" />
+        <button className="btn-quiet small" type="button" onClick={onClose}>Cancel</button>
+        <button className="btn small" type="submit" disabled={!text.trim()}>{start.ask ? 'Send' : 'Post note'}</button>
+      </>}>
+      <div className="note-controls task-card-row">
+        <div className="labelled"><span>To <Req /></span><Select label="To" value={to} options={toOptions} onChange={setTo} multi /></div>
+        <div className="labelled"><span>About <Opt /></span><Select label="About" value={about} options={aboutOptions} onChange={setAbout} /></div>
+      </div>
+      <label className="labelled"><span>Note <Req /></span>
+        <textarea className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={5} autoFocus aria-label="Note" aria-invalid={!!error}
+          placeholder={start.ask ? 'What should change, and why? The first line is the title.' : 'The first line is the title.'} /></label>
+      <p className="task-card-note">The whole team can see every note. People in To also get a GitHub notification.</p>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </ModalCard>
+  );
+}
+
 export function Notes(c: Ctx) {
-  const { main, tasks, notes } = c;
+  const { tasks, notes } = c;
   // Old links to #notes/decisions open Team with Decisions only on.
   const tab = c.sub === 'decisions' ? 'team' : (NOTE_TABS.find((t) => t.id === c.sub)?.id) || 'you';
   const [decisionsOnly, setDecisionsOnly] = useState(c.sub === 'decisions');
@@ -1153,17 +1292,6 @@ export function Notes(c: Ctx) {
     const [path] = location.hash.split('?');
     history.replaceState(null, '', `${path || '#notes'}${v ? `?q=${encodeURIComponent(v)}` : ''}`);
   };
-  const [text, setText] = useState('');
-  const [to, setTo] = useState('all');
-  const [about, setAbout] = useState('');
-  const [error, setError] = useState('');
-  const box = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    if (!c.compose) return;
-    setTo(c.compose.to); setAbout(c.compose.about); setError('');
-    box.current?.focus();
-    box.current?.scrollIntoView({ block: 'center' });
-  }, [c.compose]);
   // Threads: replies hang under their note. A deleted note with no replies leaves no trace in the lists.
   // Oldest first, like a chat. Two replies in the same minute share an age, so the list's own order (newest first) breaks the tie.
   const repliesOf = (id: string) => notes.map((r, i) => ({ r, i })).filter(({ r }) => r.replyTo === id).sort((a, b) => b.r.ago - a.r.ago || b.i - a.i).map(({ r }) => r);
@@ -1181,38 +1309,14 @@ export function Notes(c: Ctx) {
   // Search looks through a note, its replies and who wrote them.
   const words = q.trim().toLowerCase();
   const hit = (n: Note) => [n, ...repliesOf(n.id)].some((m) => `${m.title}\n${m.text}\n${nameOf(m.who)}\n${m.who}`.toLowerCase().includes(words));
-  const post = (e: FormEvent) => {
-    e.preventDefault();
-    const err = c.act({ name: 'postNote', text, to, ...(about ? { about } : {}) });
-    if (err) setError(err);
-    else { setText(''); setAbout(''); setError(''); }
-  };
   const list = words ? lists[tab].filter(hit) : lists[tab];
   const meta = NOTE_TABS.find((t) => t.id === tab)!;
   const empty = words ? `No notes here match “${q.trim()}”.` : { you: 'No notes for you right now. Notes you mark as read stay in Team or Everything.', team: decisionsOnly ? 'No decisions written down yet.' : 'Nothing has been said to the whole team yet.', threads: 'No conversations yet. Reply to a note to start one.', handoffs: 'No handoffs yet.', all: 'No notes yet.', sent: 'You haven’t written a note yet.' }[tab];
-  const toOptions: Option<string>[] = [{ value: 'all', label: 'Everyone', hint: 'The whole team' }, ...personOptions(c.data.team, false, main).filter((o) => o.value !== ME)];
-  const aboutOptions: Option<string>[] = [
-    { value: '', label: 'Nothing specific' },
-    ...tasks.filter(open).map((t) => ({ value: `#${t.number}`, label: `#${t.number} ${t.title}`, hint: t.assignee ? nameOf(t.assignee) : 'Free' })),
-    ...[...new Set(tasks.filter(open).map((t) => t.branch).filter((b): b is string => Boolean(b)))].map((b) => ({ value: `branch:${b}`, label: b, hint: 'Branch' })),
-  ];
   return (
     <>
-      <PageHead icon="notes" title="Notes" desc="Notes to each other, decisions, and the handoffs Claude leaves when a chat ends." />
-      <form className="panel note-box" onSubmit={post} aria-labelledby="write-title" noValidate>
-        <PanelHead id="write-title" title="Write a note" />
-        <p className="panel-note">Your team can see every note. People you pick in To also get a GitHub notification.</p>
-        <textarea ref={box} className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={3} placeholder="Leave a note for the team, a person, or a task. The first line is the title." aria-label="Note" aria-invalid={!!error} />
-        <div className="note-controls">
-          <div className="labelled"><span>To</span><Select label="To" value={to} options={toOptions} onChange={setTo} multi /></div>
-          <div className="labelled"><span>About</span><Select label="About" value={about} options={aboutOptions} onChange={setAbout} /></div>
-          <span className="spacer" />
-          <span className={`count${text.length > 4000 ? ' over' : ''}`}>{text.length ? `${text.length} / 4000` : ''}</span>
-          <button className="btn small" type="submit" disabled={!text.trim()}>Post note</button>
-        </div>
-        {error && <p className="form-error" role="alert">{error}</p>}
-      </form>
-      <h2 className="section-title">Read notes</h2>
+      <PageHead icon="notes" title="Notes" desc="Notes to each other, decisions, and the handoffs Claude leaves when a chat ends.">
+        <button type="button" className="btn small" onClick={() => c.writeNote('all', '')}>Write a note</button>
+      </PageHead>
       <nav className="tabs note-tabs" aria-label="Which notes">
         {NOTE_TABS.map((t) => (
           <a key={t.id} href={t.href} aria-current={tab === t.id ? 'page' : undefined}>

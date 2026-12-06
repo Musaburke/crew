@@ -5,7 +5,7 @@ import { Fence } from './Fence';
 import { Select } from './fields';
 import { Icon } from './Icons';
 import { Members } from './Members';
-import { History, Mine, needsYou, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
+import { History, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
 import { Tour } from './Tour';
 import { How } from './How';
 import { Setup } from './Setup';
@@ -140,6 +140,7 @@ export function App() {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [flash, setFlash] = useState<number | null>(null);
   const [compose, setCompose] = useState<Ctx['compose']>(null);
+  const [newTask, setNewTask] = useState(false);
   const [sheet, setSheet] = useState<number | null>(null);
   const [picker, setPicker] = useState<'side' | 'top' | null>(null);
   const [more, setMore] = useState(false);
@@ -336,7 +337,7 @@ export function App() {
     } else say({ text: 'Note deleted.' });
     return null;
   };
-  const writeNote = (to: string, about: string) => { setSheet(null); setCompose({ to, about, key: Date.now() }); go('notes'); };
+  const writeNote = (to: string, about: string, ask = false) => { setSheet(null); setCompose({ to, about, key: Date.now(), ...(ask ? { ask } : {}) }); };
 
   useEffect(() => {
     const onPop = () => smooth(() => setRoute(readRoute()));
@@ -366,6 +367,7 @@ export function App() {
       if (keys) return;
       const n = Number(e.key);
       if (Number.isInteger(n) && n >= 1 && n <= KEY_PAGES.length) { e.preventDefault(); go(KEY_PAGES[n - 1]); return; }
+      if (e.key === 'n' || e.key === 'N') { e.preventDefault(); setNewTask(true); return; }
       if (e.key === '/') {
         e.preventDefault();
         if (route.page !== 'tasks') go('tasks');
@@ -416,8 +418,9 @@ export function App() {
       history.replaceState(null, '', `${path || '#overview'}${q ? `?${q}` : ''}`);
       return next;
     }),
-    askChange: (t) => writeNote(t.assignee || 'all', `#${t.number}`),
-    noteAbout: (t) => writeNote(t.assignee && t.assignee !== ME ? t.assignee : 'all', `#${t.number}`),
+    askChange: (t) => writeNote(t.assignee || 'all', `#${t.number}`, true),
+    writeNote: (to, about) => writeNote(to, about),
+    noteAbout: (t) => { const on = [t.assignee, ...(t.helpers || [])].filter((l): l is string => Boolean(l) && l !== ME); writeNote(on.length ? on.join(',') : 'all', `#${t.number}`); },
     openTask: setSheet,
   };
   // Choosing any pair counts as picking your colours, the default one included.
@@ -557,6 +560,7 @@ export function App() {
             <h2 id="keys-title">Keyboard shortcuts</h2>
             <dl className="key-list">
               {KEY_PAGES.map((p, i) => <div key={p}><dt><kbd>{i + 1}</kbd></dt><dd>{TITLES[p]}</dd></div>)}
+              <div><dt><kbd>N</kbd></dt><dd>New task</dd></div>
               <div><dt><kbd>/</kbd></dt><dd>Search tasks</dd></div>
               <div><dt><kbd>Esc</kbd></dt><dd>Close what’s open</dd></div>
               <div><dt><kbd>?</kbd></dt><dd>Show or hide this list</dd></div>
@@ -576,6 +580,8 @@ export function App() {
         )}
       </div>
 
+      {newTask && <NewTask c={ctx} onDone={() => setNewTask(false)} />}
+      {compose && <NoteWriter c={ctx} start={compose} key={compose.key} onClose={() => setCompose(null)} />}
       {tour && settled && <Tour go={go} onClose={() => setTour(false)} />}
     </>
   );

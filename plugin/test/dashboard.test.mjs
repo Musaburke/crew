@@ -208,6 +208,19 @@ test('perform: a new task with helpers, a description and a checklist is one iss
   assert.equal(body.body, '<!-- crew:with owner=ben -->\n<!-- crew:due 2026-12-12 -->\nLinks &lt;!-- x --&gt;\n\n- [ ] One\n- [ ] Two');
 });
 
+test('perform: editing a task rewrites its words and keeps crew’s lines', async () => {
+  const data = fixture();
+  const i = data.repository.issues.nodes.find((x) => x.number === 1);
+  const { gh, writes } = fakeGitHub(data);
+  const t = await perform(gh, repo, { name: 'editTask', n: 1, title: i.title + ' v2', body: 'New words', checklist: [{ text: 'One', done: true }] }, { now: NOW });
+  assert.equal(t.ok, true, t.error);
+  const [method, path, body] = writes.at(-1);
+  assert.equal(`${method} ${path}`, 'PATCH issues/1');
+  assert.equal(body.title, i.title + ' v2');
+  assert.ok(body.body.endsWith('New words\n\n- [x] One'), body.body);
+  for (const line of (i.body || '').split('\n').filter((l) => l.startsWith('<!-- crew:'))) assert.ok(body.body.includes(line), 'keeps ' + line);
+});
+
 test('perform: a lead renames or removes a phase; a member can’t', async () => {
   let { gh, writes } = fakeGitHub();
   let out = await perform(gh, repo, { name: 'editPhase', n: 1, title: 'Search is live', due: '2026-12-21', goal: 'Search works' }, { now: NOW });

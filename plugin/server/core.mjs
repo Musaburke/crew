@@ -167,6 +167,12 @@ function can(actor, action, task, ctx, to) {
 				ok: false,
 				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can ${action === "tick" ? "tick its checklist" : "change its status"}.` : "Nobody has this task yet. Take it first."
 			};
+		case "editTask":
+			if (runs) return yes;
+			return {
+				ok: false,
+				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can edit it.` : "Only a lead can edit a free task. Take it first."
+			};
 		case "setHelpers":
 			if (runs) return yes;
 			return {
@@ -224,6 +230,65 @@ function withoutHelper(t, owner) {
 	return {
 		helpers: helpers.length ? helpers : void 0,
 		equal: equal.length ? equal : void 0
+	};
+}
+/** Change a task's title, description and checklist (ticks kept as given). */
+function editTask(tasks, n, input, actor, ctx) {
+	const t = find(tasks, n);
+	if (!t) return {
+		ok: false,
+		error: `There is no task #${n}.`
+	};
+	const allowed = can(actor, "editTask", t, ctx);
+	if (!allowed.ok) return {
+		ok: false,
+		error: allowed.reason
+	};
+	const title = cleanTitle(input.title);
+	if (!title) return {
+		ok: false,
+		error: "Give the task a title."
+	};
+	if (title.length > 120) return {
+		ok: false,
+		error: `Keep the title under 120 characters.`
+	};
+	const body = (input.body || "").replace(/\r\n?/g, "\n").trim();
+	if (body.length > 4e3) return {
+		ok: false,
+		error: `Keep the description under ${NOTE_MAX} characters.`
+	};
+	const checklist = input.checklist.map((i) => ({
+		text: cleanTitle(i.text),
+		done: Boolean(i.done)
+	})).filter((i) => i.text);
+	if (checklist.length > 30) return {
+		ok: false,
+		error: `Up to 30 checklist items.`
+	};
+	if (checklist.some((i) => i.text.length > 200)) return {
+		ok: false,
+		error: `Keep each checklist item under 200 characters.`
+	};
+	if (title === t.title && body === (t.body || "").trim() && JSON.stringify(checklist) === JSON.stringify((t.checklist || []).map((i) => ({
+		text: i.text,
+		done: i.done
+	})))) return {
+		ok: true,
+		value: tasks,
+		activity: "",
+		unchanged: true
+	};
+	const activity = title !== t.title ? `renamed #${n} to ${title}` : `edited #${n}`;
+	return {
+		ok: true,
+		value: replace(tasks, withHistory({
+			...t,
+			title,
+			body,
+			checklist
+		}, ctx, activity, actor.login)),
+		activity
 	};
 }
 /** Who works on a task with its owner, and which of them are equal to the owner. */
@@ -1135,6 +1200,13 @@ function writeWith(body, owner, helpers, equal) {
 	if (WITH_LINE.test(b)) return b.replace(WITH_LINE, line ? line + "\n" : "");
 	return line ? `${line}\n${b}` : b;
 }
+/** A new body from the description and checklist. crew's own marker lines (due date, owner) stay at the top. */
+function writeContent(body, text, checklist) {
+	const keep = (body || "").split(/\r?\n/).filter((l) => /^[ \t]*<!--\s*crew:[a-z][a-z-]*(?:\s[^>]*)?-->[ \t]*$/.test(l));
+	const list = checklist.map((i) => `- [${i.done ? "x" : " "}] ${i.text}`).join("\n");
+	const words = [text.trim(), list].filter(Boolean).join("\n\n");
+	return [...keep, words].filter(Boolean).join("\n");
+}
 function readChecklist(body) {
 	return [...(body || "").matchAll(/^\s*[-*] \[( |x|X)\] (.+)$/gm)].map((m) => ({
 		text: m[2].trim(),
@@ -1755,6 +1827,11 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 		}, actor, b.tasks, ctx));
 		case "setState": return onTasks(b, setState(b.tasks, a.n, a.state, actor, ctx, confirmed));
 		case "tick": return onTasks(b, tick(b.tasks, a.n, a.index, a.done, actor, ctx));
+		case "editTask": return onTasks(b, editTask(b.tasks, a.n, {
+			title: a.title,
+			body: a.body,
+			checklist: a.checklist
+		}, actor, ctx));
 		case "setHelpers": return onTasks(b, setHelpers(b.tasks, a.n, {
 			helpers: a.helpers,
 			equal: a.equal
@@ -1976,6 +2053,20 @@ function parseAction(x) {
 				read: o.read
 			} : null;
 		}
+		case "editTask": {
+			const title = str(o.title, 400), body = str(o.body, 4e3);
+			const ok = Array.isArray(o.checklist) && o.checklist.length <= 30 && o.checklist.every((i) => i && typeof i.text === "string" && i.text.length <= 200 && typeof i.done === "boolean");
+			return n !== null && title !== null && body !== null && ok ? {
+				name: "editTask",
+				n,
+				title,
+				body,
+				checklist: o.checklist.map((i) => ({
+					text: i.text,
+					done: i.done
+				}))
+			} : null;
+		}
 		case "setHelpers": {
 			const list = (v) => Array.isArray(v) && v.length <= 8 && v.every((x) => typeof x === "string" && /^[A-Za-z0-9-]{1,39}$/.test(x)) ? v : null;
 			const helpers = list(o.helpers), equal = list(o.equal);
@@ -2048,6 +2139,16 @@ function reverseOf(a, before, after, madeId) {
 			index: a.index,
 			done: !a.done
 		};
+		case "editTask": return t ? {
+			name: "editTask",
+			n: a.n,
+			title: t.title,
+			body: t.body || "",
+			checklist: (t.checklist || []).map((i) => ({
+				text: i.text,
+				done: i.done
+			}))
+		} : null;
 		case "setHelpers": return t ? {
 			name: "setHelpers",
 			n: a.n,
@@ -2350,6 +2451,13 @@ async function perform(gh, repo, a, opts = {}) {
 					error: `#${n}’s checklist changed on GitHub since you opened it. Showing the latest now.`
 				};
 				patch.body = body;
+			}
+			if (a.name === "editTask") {
+				if (after.title !== before.title) patch.title = after.title;
+				patch.body = writeContent(issue.body, safeText(after.body || ""), (after.checklist || []).map((i) => ({
+					text: safeText(i.text),
+					done: i.done
+				})));
 			}
 			if (!Object.keys(patch).length) return done;
 			const saved = await gh.rest("PATCH", `issues/${n}`, patch);

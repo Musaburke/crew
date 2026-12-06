@@ -69,6 +69,15 @@ export function writeWith(body: string | null | undefined, owner: string | null,
   return line ? `${line}\n${b}` : b;
 }
 
+// ---- a task's words: its description and checklist, with crew's marker lines kept ----
+/** A new body from the description and checklist. crew's own marker lines (due date, owner) stay at the top. */
+export function writeContent(body: string | null | undefined, text: string, checklist: { text: string; done: boolean }[]): string {
+  const keep = (body || '').split(/\r?\n/).filter((l) => /^[ \t]*<!--\s*crew:[a-z][a-z-]*(?:\s[^>]*)?-->[ \t]*$/.test(l));
+  const list = checklist.map((i) => `- [${i.done ? 'x' : ' '}] ${i.text}`).join('\n');
+  const words = [text.trim(), list].filter(Boolean).join('\n\n');
+  return [...keep, words].filter(Boolean).join('\n');
+}
+
 // ---- checklists: GitHub task-list lines ----
 export function readChecklist(body: string | null | undefined): { text: string; done: boolean }[] {
   return [...(body || '').matchAll(/^\s*[-*] \[( |x|X)\] (.+)$/gm)].map((m) => ({ text: m[2].trim(), done: m[1] !== ' ' }));

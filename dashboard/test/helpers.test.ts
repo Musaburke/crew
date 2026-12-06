@@ -1,8 +1,8 @@
 // Several people on one task: an owner, helpers, and helpers the owner made equal.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assign, can, createTask, onTask, ownsTask, setDue, setHelpers, setState, type Ctx, type Task } from '../../core/logic.ts';
-import { readWith, writeWith } from '../../core/markers.ts';
+import { assign, can, createTask, editTask, onTask, ownsTask, setDue, setHelpers, setState, type Ctx, type Task } from '../../core/logic.ts';
+import { readWith, writeContent, writeWith } from '../../core/markers.ts';
 
 const ctx: Ctx = {
   today: '2026-12-05',
@@ -72,4 +72,22 @@ test('new task: a member can own it and add helpers, but can’t give it to some
   assert.equal(createTask([], { title: 'Footer', assignee: null, due: null, phase: 1, helpers: ['priya'] }, amira, ph).ok, false, 'helpers need an owner');
   assert.equal(createTask([], { title: 'Footer', assignee: 'amira', due: null, phase: 0 }, amira, ph).ok, false, 'once there are phases, pick one');
   assert.ok(createTask([], { title: 'Footer', assignee: 'priya', due: null, phase: 1, helpers: ['amira'] }, { login: 'jon', role: 'lead' }, ph).ok, 'a lead can give it to anyone');
+});
+
+test('edit task: the owner and an equal helper can, a plain helper can’t', () => {
+  const t = task({ helpers: ['priya', 'jon'], equal: ['jon'], checklist: [{ text: 'a', done: true }] });
+  const input = { title: 'Search v2', body: 'More', checklist: [{ text: 'a', done: true }, { text: 'b', done: false }] };
+  const r = editTask([t], 5, input, amira, ctx);
+  assert.ok(r.ok);
+  assert.equal(r.ok && r.activity, 'renamed #5 to Search v2');
+  assert.equal(editTask([t], 5, input, priya, ctx).ok, false);
+  assert.ok(editTask([t], 5, input, { login: 'jon', role: 'member' }, ctx).ok);
+  assert.ok(editTask([t], 5, { title: 'Search', body: '', checklist: [{ text: 'a', done: true }] }, amira, ctx).ok && editTask([t], 5, { title: 'Search', body: '', checklist: [{ text: 'a', done: true }] }, amira, ctx).unchanged);
+  assert.equal(editTask([t], 5, { ...input, title: ' ' }, amira, ctx).ok, false);
+});
+
+test('edit task: crew’s marker lines stay at the top of the issue', () => {
+  const body = '<!-- crew:with owner=amira -->\n<!-- crew:due 2026-12-10 -->\nOld text\n- [x] a';
+  assert.equal(writeContent(body, 'New text', [{ text: 'a', done: true }, { text: 'b', done: false }]), '<!-- crew:with owner=amira -->\n<!-- crew:due 2026-12-10 -->\nNew text\n\n- [x] a\n- [ ] b');
+  assert.equal(writeContent('Plain', '', []), '');
 });

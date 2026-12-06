@@ -42,7 +42,7 @@ export interface Note {
   likedBy?: string[];
 }
 export interface Ctx { today: string; team: Member[]; phases: Phase[]; now?: string; branches?: string[] }
-export type Action = 'assign' | 'take' | 'handoff' | 'setDue' | 'setPhase' | 'create' | 'editPlan' | 'postNote' | 'setState' | 'tick' | 'setHelpers';
+export type Action = 'assign' | 'take' | 'handoff' | 'setDue' | 'setPhase' | 'create' | 'editPlan' | 'postNote' | 'setState' | 'tick' | 'setHelpers' | 'editTask';
 
 export type Change<T> =
   | { ok: true; value: T; activity: string; warning?: string; unchanged?: boolean }
@@ -111,6 +111,9 @@ export function can(actor: Actor, action: Action, task: Task | null, ctx: Ctx, t
     case 'tick':
       if (runs) return yes;
       return { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can ${action === 'tick' ? 'tick its checklist' : 'change its status'}.` : 'Nobody has this task yet. Take it first.' };
+    case 'editTask':
+      if (runs) return yes;
+      return { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can edit it.` : 'Only a lead can edit a free task. Take it first.' };
     case 'setHelpers':
       if (runs) return yes;
       return { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change who works on it with them.` : 'Give the task an owner first.' };
@@ -157,6 +160,26 @@ function withoutHelper(t: Task, owner: string | null): Pick<Task, 'helpers' | 'e
   const helpers = (t.helpers || []).filter((h) => h !== owner);
   const equal = (t.equal || []).filter((h) => h !== owner);
   return { helpers: helpers.length ? helpers : undefined, equal: equal.length ? equal : undefined };
+}
+
+/** Change a task's title, description and checklist (ticks kept as given). */
+export function editTask(tasks: Task[], n: number, input: { title: unknown; body: string; checklist: { text: string; done: boolean }[] }, actor: Actor, ctx: Ctx): Change<Task[]> {
+  const t = find(tasks, n);
+  if (!t) return { ok: false, error: `There is no task #${n}.` };
+  const allowed = can(actor, 'editTask', t, ctx);
+  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  const title = cleanTitle(input.title);
+  if (!title) return { ok: false, error: 'Give the task a title.' };
+  if (title.length > TITLE_MAX) return { ok: false, error: `Keep the title under ${TITLE_MAX} characters.` };
+  const body = (input.body || '').replace(/\r\n?/g, '\n').trim();
+  if (body.length > NOTE_MAX) return { ok: false, error: `Keep the description under ${NOTE_MAX} characters.` };
+  const checklist = input.checklist.map((i) => ({ text: cleanTitle(i.text), done: Boolean(i.done) })).filter((i) => i.text);
+  if (checklist.length > CHECK_MAX) return { ok: false, error: `Up to ${CHECK_MAX} checklist items.` };
+  if (checklist.some((i) => i.text.length > CHECK_ITEM_MAX)) return { ok: false, error: `Keep each checklist item under ${CHECK_ITEM_MAX} characters.` };
+  const same = title === t.title && body === (t.body || '').trim() && JSON.stringify(checklist) === JSON.stringify((t.checklist || []).map((i) => ({ text: i.text, done: i.done })));
+  if (same) return { ok: true, value: tasks, activity: '', unchanged: true };
+  const activity = title !== t.title ? `renamed #${n} to ${title}` : `edited #${n}`;
+  return { ok: true, value: replace(tasks, withHistory({ ...t, title, body, checklist }, ctx, activity, actor.login)), activity };
 }
 
 /** Who works on a task with its owner, and which of them are equal to the owner. */

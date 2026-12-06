@@ -2,7 +2,7 @@
 // page ran, then make the smallest GitHub change that matches. Nothing is written if any check fails.
 import { runAction, taskOf, type ActionInput } from './actions';
 import { recipients, type Ctx, type Task, type TaskState } from './logic';
-import { marker, writeDue, writeTick, writeWith } from './markers';
+import { marker, writeContent, writeDue, writeTick, writeWith } from './markers';
 import { BOARD_LABEL, membersOf, readSnapshot, type Raw } from './snapshot';
 import type { Snapshot } from './types';
 import { GitHubError, type GitHub, type Repo } from './gh';
@@ -156,6 +156,10 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
         const body = writeTick(issue.body, a.index, a.done);
         if (body === null) return { ok: false, error: `#${n}’s checklist changed on GitHub since you opened it. Showing the latest now.` };
         patch.body = body;
+      }
+      if (a.name === 'editTask') {
+        if (after.title !== before.title) patch.title = after.title;
+        patch.body = writeContent(issue.body, safeText(after.body || ''), (after.checklist || []).map((i) => ({ text: safeText(i.text), done: i.done })));
       }
       if (!Object.keys(patch).length) return done;
       const saved = await gh.rest('PATCH', `issues/${n}`, patch);

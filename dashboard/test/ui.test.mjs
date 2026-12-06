@@ -166,13 +166,18 @@ const section = (page, name) => page.locator('section.panel', { has: page.locato
   // Ask Priya opens the note box, addressed to her, about #9.
   await page.click('#task-9 button:has-text("Ask Priya")');
   await page.waitForTimeout(400);
-  check('ask: went to notes', page.url().includes('#notes'));
+  check('ask: opens the note card', (await page.locator('form.note-box h2').textContent()) === 'Ask Priya about #9');
   check('ask: addressed to Priya', (await page.locator('.note-controls .labelled:has-text("To") .field-value').textContent()) === 'Priya');
   check('ask: about #9', (await page.locator('.note-controls .labelled:has-text("About") .field-value').textContent()).startsWith('#9'));
-  check('notes: empty post disabled', await page.locator('button:has-text("Post note")').isDisabled());
+  check('notes: empty post disabled', await page.locator('.note-box button[type=submit]').isDisabled());
+  check('ask: the button says Send', (await page.locator('.note-box button[type=submit]').textContent()) === 'Send');
   await page.fill('.note-box textarea', 'Can you move the date?\nI need the picker for the results page.');
-  await page.click('button:has-text("Post note")');
+  await page.click('.note-box button[type=submit]');
   check('notes: posted', (await toast(page)).includes('Note posted'));
+  check('notes: the card closes after posting', (await page.locator('form.note-box').count()) === 0);
+  await page.click('.sidebar a[href="#notes"]');
+  await page.waitForTimeout(250);
+  await page.click('.page-head button:has-text("Write a note")');
   await page.fill('.note-box textarea', 'Three lines\nsecond line\nthird line');
   await page.click('button:has-text("Post note")');
   await page.click('a[href="#notes/all"]');
@@ -274,8 +279,34 @@ for (const w of [1440, 390, 700]) {
   await page.evaluate(() => { location.hash = "prs/history"; }); await page.waitForTimeout(300);
   check('prs: history tab lists merged and closed', (await page.locator('#pr-history').count()) === 1 && (await page.locator('.rows li').count()) === 4);
   await page.evaluate(() => { location.hash = "mine"; }); await page.waitForTimeout(300);
+  // Edit task: same card, saves title and checklist.
+  await page.locator('#task-12 .task-toggle').click();
+  await page.click('#task-12 button:has-text("Edit task")');
+  check('edit: opens the card filled in', (await page.locator('form.task-card input').first().inputValue()) === 'Flight price API');
+  await page.locator('form.task-card input').first().fill('Flight price API v2');
+  await page.click('form.task-card button:has-text("+ Add a step")');
+  await page.locator('.check-edit li:last-child .text-field').fill('Log slow calls');
+  await page.click('form.task-card button:has-text("Save")');
+  check('edit: renamed', ((await page.locator('#task-12 .row-main b').textContent()) || '').includes('v2'));
+  check('edit: new step in the checklist', (await page.locator('#task-12 ul.checklist:not(.people-list) li').count()) === 5);
+  // Talk inside the task: lands in the task and counts as a note.
+  await page.fill('#talk-12', 'Can you check the cache?');
+  await page.click('#task-12 .talk-box button');
+  await page.waitForTimeout(200);
+  check('talk: message shows in the task', ((await page.locator('#task-12 .talk li').last().textContent()) || '').includes('Can you check the cache?'));
+  await page.keyboard.press('Escape');
   check('helpers: Jon sees who helps on his task', ((await page.locator('#task-12 .row-main > span').textContent()) || '').startsWith('with Amira'));
   await page.evaluate(() => { location.hash = 'plan'; }); await page.waitForTimeout(300);
+  // Drag a task into the other phase (leads).
+  await page.locator('.mini-card:has-text("#9 Airport picker")').dragTo(page.locator('.phase-col').nth(1));
+  await page.waitForTimeout(300);
+  check('drag: the task moved phase', (await page.locator('.phase-col').nth(1).locator('.mini-card:has-text("#9 Airport picker")').count()) === 1);
+  await page.click('.toast button:has-text("Undo")'); await page.waitForTimeout(200);
+  // N opens New task anywhere.
+  await page.locator('body').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('n');
+  check('keys: N opens New task', (await page.locator('form.task-card h2').textContent()) === 'New task');
+  await page.keyboard.press('Escape');
   await page.click('.plan-doc button:has-text("Edit")');
   await page.fill('#plan-text', '# Changed');
   await page.click('button:has-text("Save plan")');
@@ -350,6 +381,7 @@ for (const w of [1440, 390, 700]) {
   check('like: count goes up and it is yours', (await card.locator('.like').textContent()) === '👍1' && (await card.locator('.like').getAttribute('aria-pressed')) === 'true');
   await card.locator('.like').click();
   check('like: tap again takes it back', (await card.locator('.like').textContent()) === '👍');
+  await page.click('.page-head button:has-text("Write a note")');
   await page.fill('textarea[aria-label="Note"]', 'Standup moved to 10');
   await page.click('[aria-label^="To:"]');
   await page.click('.listbox li:has-text("Jon")');
@@ -551,6 +583,7 @@ for (const w of [1440, 390, 700]) {
   await jonNote.locator('button:has-text("Mark as read")').click();
   await page.waitForTimeout(200);
   check('read: Mark as read clears the thread without opening it', (await jonNote.count()) === 0);
+  await page.click('.page-head button:has-text("Write a note")');
   await page.fill('.note-box textarea', 'Rows are ready for review');
   await page.click('.note-box button[type=submit]');
   await page.waitForTimeout(200);
@@ -582,6 +615,7 @@ for (const w of [1440, 390, 700]) {
 // --- phone: a long link and a long title never widen the page ---
 {
   const { page, ctx } = await fresh('#notes', '', 390);
+  await page.click('.page-head button:has-text("Write a note")');
   await page.fill('.note-box textarea', `A very long title that keeps going and going so it would push a narrow phone screen wider\nhttps://example.com/${'a'.repeat(140)}`);
   await page.click('button:has-text("Post note")');
   await page.click('a[href="#notes/all"]');
