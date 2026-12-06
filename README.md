@@ -109,6 +109,8 @@ Screens:
 
 ![The dashboard with sample data: three teammates' cards, one overlap shown in amber](docs/images/dashboard.png)
 
+![A thread open beside the Notes page, sample data: Jon's note and three replies read like a chat, with the reply box at the bottom](docs/images/threads.png)
+
 ## Development
 
 ```
