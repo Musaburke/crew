@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
 import { andList, can, heirOf, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
@@ -512,21 +512,35 @@ export function Mine(c: Ctx) {
  * Escape closes an open menu or calendar first, then the card. */
 function ModalCard({ id, title, onClose, onSubmit, children, actions, wide = false, required = true, className = '' }: { id: string; title: string; onClose: () => void; onSubmit: (e: FormEvent) => void; children: ReactNode; actions: ReactNode; wide?: boolean; required?: boolean; className?: string }) {
   const ref = useModal<HTMLFormElement>(true);
+  // Typed something? A stray click outside or Escape asks before throwing it away. Cancel and Save stay direct.
+  const [dirty, setDirty] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const leave = useCallback(() => { if (dirty) setAsking(true); else onClose(); }, [dirty, onClose]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.pop')) { e.stopPropagation(); onClose(); } };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('.pop')) return;
+      e.stopPropagation();
+      if (asking) setAsking(false); else leave();
+    };
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [leave, asking]);
   return createPortal(
     <>
-      <div className="modal-scrim blur" onClick={onClose} />
-      <form ref={ref} className={`confirm task-card glass${wide ? ' wide' : ''}${className ? ' ' + className : ''}`} role="dialog" aria-modal="true" aria-labelledby={id} onSubmit={onSubmit} noValidate>
+      <div className="modal-scrim blur" onClick={leave} />
+      <form ref={ref} className={`confirm task-card glass${wide ? ' wide' : ''}${className ? ' ' + className : ''}`} role="dialog" aria-modal="true" aria-labelledby={id} onSubmit={onSubmit} onInput={() => setDirty(true)} noValidate>
         <div className="task-card-head">
           <h2 id={id}>{title}</h2>
           {required && <p><b className="req" aria-hidden="true">*</b> required</p>}
         </div>
         {children}
-        <div className="form-actions">{actions}</div>
+        {asking
+          ? <div key="discard" className="form-actions discard" role="alert">
+              <p>Close without saving? What you typed is lost.</p>
+              <button type="button" className="btn-quiet small" onClick={() => setAsking(false)} autoFocus>Keep editing</button>
+              <button type="button" className="btn small" onClick={onClose}>Discard</button>
+            </div>
+          : <div key="actions" className="form-actions">{actions}</div>}
       </form>
     </>,
     document.body,

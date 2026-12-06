@@ -48,7 +48,7 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
     case 'setState': return onTasks(b, setState(b.tasks, a.n, a.state, actor, ctx, confirmed));
     case 'tick': return onTasks(b, tick(b.tasks, a.n, a.index, a.done, actor, ctx));
     case 'editTask': return onTasks(b, editTask(b.tasks, a.n, { title: a.title, body: a.body, checklist: a.checklist }, actor, ctx));
-    case 'setHelpers': return onTasks(b, setHelpers(b.tasks, a.n, { helpers: a.helpers, equal: a.equal }, actor, ctx));
+    case 'setHelpers': return onTasks(b, setHelpers(b.tasks, a.n, { helpers: a.helpers, equal: a.equal }, actor, ctx, confirmed));
     case 'deleteNote': return onNotes(b, deleteNote(b.notes, a.id, actor, ctx));
     case 'markRead': return onNotes(b, markRead(b.notes, a.id, a.read, actor));
     case 'react': {

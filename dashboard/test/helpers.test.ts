@@ -33,7 +33,8 @@ test('an equal helper can change status and date, but not hand the task on', () 
 
 test('a helper who isn’t equal can leave, but can’t change anyone else', () => {
   const t = task({ helpers: ['priya', 'jon'] });
-  const leave = setHelpers([t], 5, { helpers: ['jon'], equal: [] }, priya, ctx);
+  assert.match((setHelpers([t], 5, { helpers: ['jon'], equal: [] }, priya, ctx) as { confirmTitle: string }).confirmTitle, /^Leave #5/, 'leaving asks first');
+  const leave = setHelpers([t], 5, { helpers: ['jon'], equal: [] }, priya, ctx, true);
   assert.ok(leave.ok);
   assert.equal(leave.ok && leave.activity, 'left #5');
   assert.equal(setHelpers([t], 5, { helpers: ['priya'], equal: [] }, priya, ctx).ok, false, 'can’t take Jon off');
@@ -52,7 +53,8 @@ test('a free task has no helpers until someone owns it', () => {
 
 test('a helper who becomes the owner stops being a helper; the old owner leaves', () => {
   const t = task({ helpers: ['priya', 'jon'], equal: ['priya'] });
-  const r = assign([t], 5, 'priya', { login: 'jon', role: 'lead' }, ctx);
+  assert.ok((assign([t], 5, 'priya', { login: 'jon', role: 'lead' }, ctx) as { confirm?: string }).confirm, 'taking it off Amira asks first');
+  const r = assign([t], 5, 'priya', { login: 'jon', role: 'lead' }, ctx, true);
   assert.ok(r.ok);
   assert.equal(r.ok && r.value[0].assignee, 'priya');
   assert.deepEqual(r.ok && r.value[0].helpers, ['jon']);
@@ -86,8 +88,8 @@ test('a lead making it free with helpers still hands it on: take the helpers off
   const lead = { login: 'jon', role: 'lead' as const };
   const t = task({ helpers: ['priya'] });
   assert.equal(assign([t], 5, null, lead, ctx, true).ok && assign([t], 5, null, lead, ctx, true).ok && (assign([t], 5, null, lead, ctx, true) as any).value[0].assignee, 'priya');
-  const cleared = setHelpers([t], 5, { helpers: [], equal: [] }, lead, ctx);
-  const free = assign(cleared.ok ? cleared.value : [], 5, null, lead, ctx);
+  const cleared = setHelpers([t], 5, { helpers: [], equal: [] }, lead, ctx, true);
+  const free = assign(cleared.ok ? cleared.value : [], 5, null, lead, ctx, true);
   assert.equal(free.ok && free.value[0].assignee, null);
 });
 
@@ -112,8 +114,8 @@ test('asking a helper to take over: on accept they own it, the old owner leaves,
 
 test('a helper who left the team stays listed until taken off, and can’t be added back', () => {
   const t = task({ helpers: ['someone-who-left', 'priya'] });
-  assert.ok(setHelpers([t], 5, { helpers: ['someone-who-left'], equal: [] }, amira, ctx).ok, 'removing Priya keeps the former helper');
-  assert.ok(setHelpers([t], 5, { helpers: ['priya'], equal: [] }, amira, ctx).ok, 'taking them off works');
+  assert.ok(setHelpers([t], 5, { helpers: ['someone-who-left'], equal: [] }, amira, ctx, true).ok, 'removing Priya keeps the former helper');
+  assert.ok(setHelpers([t], 5, { helpers: ['priya'], equal: [] }, amira, ctx, true).ok, 'taking them off works');
   assert.equal(setHelpers([task()], 5, { helpers: ['someone-who-left'], equal: [] }, amira, ctx).ok, false);
   assert.equal(setHelpers([t], 5, { helpers: t.helpers!, equal: ['someone-who-left'] }, amira, ctx).ok && setHelpers([t], 5, { helpers: t.helpers!, equal: ['someone-who-left'] }, amira, ctx).unchanged, true, 'can’t be made equal');
 });
@@ -185,4 +187,12 @@ test('edit task: new words put the steps back under Done when, and template comm
   const body = '<!-- crew:due 2026-12-10 -->\n<!-- fill this in -->\n**What:** x\n**Done when:**\n- [ ] one';
   const out = writeContent(body, '<!-- fill this in -->\n**What:** x\n**Done when:**', '<!-- fill this in -->\n**What:** y\n**Done when:**', [{ text: 'one', done: false }]);
   assert.equal(out, '<!-- crew:due 2026-12-10 -->\n<!-- fill this in -->\n**What:** y\n**Done when:**\n- [ ] one');
+});
+
+test('taking a helper off asks first, naming them; adding never asks', () => {
+  const t = task({ helpers: ['priya', 'jon'] });
+  const ask = setHelpers([t], 5, { helpers: ['jon'], equal: [] }, amira, ctx) as { confirmTitle: string; confirm: string };
+  assert.equal(ask.confirmTitle, 'Take Priya off #5?');
+  assert.match(ask.confirm, /Priya stops helping/);
+  assert.ok(setHelpers([task()], 5, { helpers: ['priya'], equal: [] }, amira, ctx).ok, 'adding needs no confirm');
 });

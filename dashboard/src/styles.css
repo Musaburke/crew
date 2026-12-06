@@ -1113,6 +1113,8 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 /* On a short screen the card scrolls; Add task stays in reach at the bottom. */
 .task-card .form-actions { position: sticky; bottom: -28px; margin: 0 -28px -28px; padding: 14px 28px 20px; background: linear-gradient(to bottom, rgba(20, 20, 24, 0), rgb(20, 20, 24) 30%); }
 @media (max-width: 600px) { .task-card .form-actions { bottom: -22px; margin: 0 -18px -22px; padding: 14px 18px 18px; } }
+.task-card .form-actions.discard { align-items: center; flex-wrap: wrap; }
+.task-card .form-actions.discard p { margin: 0 auto 0 0; color: var(--ink); }
 .confirm.task-card.wide { width: min(900px, calc(100vw - 32px)); }
 .task-card .plan-text { min-height: 50svh; font: inherit; line-height: 1.55; resize: vertical; }
 .check-edit { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }

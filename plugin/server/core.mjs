@@ -299,7 +299,7 @@ function editTask(tasks, n, input, actor, ctx) {
 	};
 }
 /** Who works on a task with its owner, and which of them are equal to the owner. */
-function setHelpers(tasks, n, input, actor, ctx) {
+function setHelpers(tasks, n, input, actor, ctx, confirmed = false) {
 	const t = find(tasks, n);
 	if (!t) return {
 		ok: false,
@@ -346,6 +346,17 @@ function setHelpers(tasks, n, input, actor, ctx) {
 		unchanged: true
 	};
 	const names = (l) => andList(l.map((h) => nameIn(ctx, h)));
+	if (gone.length && !confirmed) return leaving ? {
+		ok: false,
+		confirmTitle: `Leave #${n}?`,
+		confirmYes: "Leave task",
+		confirm: `You stop helping on #${n} ${t.title}. ${nameIn(ctx, t.assignee)} can add you back.`
+	} : {
+		ok: false,
+		confirmTitle: `Take ${names(gone)} off #${n}?`,
+		confirmYes: "Take off",
+		confirm: `${names(gone)} ${gone.length === 1 ? "stops" : "stop"} helping on #${n} ${t.title}. You can add them back later.`
+	};
 	const activity = [
 		added.length && `added ${names(added)} to #${n}`,
 		gone.length && (leaving ? `left #${n}` : `took ${names(gone)} off #${n}`),
@@ -446,6 +457,12 @@ function assign(tasks, n, to, actor, ctx, confirmed = false) {
 			activity: `handed #${n} to ${nameIn(ctx, heir)}`
 		};
 	}
+	if (!inProgress && !confirmed && t.assignee !== null && t.assignee !== actor.login) return {
+		ok: false,
+		confirmTitle: `Take #${n} off ${from}?`,
+		confirmYes: to === null ? "Yes, make it free" : `Yes, give it to ${to === actor.login ? "me" : nameIn(ctx, to)}`,
+		confirm: to === null ? `${from} stops owning #${n} ${t.title}, and anyone can pick it up.` : `${from} stops owning #${n} ${t.title}, and ${to === actor.login ? "you take" : `${nameIn(ctx, to)} takes`} it over.`
+	};
 	if (inProgress && !confirmed) return {
 		ok: false,
 		confirmTitle: "Change who has this task?",
@@ -1905,7 +1922,7 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 		case "setHelpers": return onTasks(b, setHelpers(b.tasks, a.n, {
 			helpers: a.helpers,
 			equal: a.equal
-		}, actor, ctx));
+		}, actor, ctx, confirmed));
 		case "deleteNote": return onNotes(b, deleteNote(b.notes, a.id, actor, ctx));
 		case "markRead": return onNotes(b, markRead(b.notes, a.id, a.read, actor));
 		case "react":

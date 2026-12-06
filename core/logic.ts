@@ -190,7 +190,7 @@ export function editTask(tasks: Task[], n: number, input: { title: unknown; body
 }
 
 /** Who works on a task with its owner, and which of them are equal to the owner. */
-export function setHelpers(tasks: Task[], n: number, input: { helpers: string[]; equal: string[] }, actor: Actor, ctx: Ctx): Change<Task[]> {
+export function setHelpers(tasks: Task[], n: number, input: { helpers: string[]; equal: string[] }, actor: Actor, ctx: Ctx, confirmed = false): Change<Task[]> {
   const t = find(tasks, n);
   if (!t) return { ok: false, error: `There is no task #${n}.` };
   const before = t.helpers || [], beforeEq = t.equal || [];
@@ -215,6 +215,12 @@ export function setHelpers(tasks: Task[], n: number, input: { helpers: string[];
   const madeEq = equal.filter((h) => !beforeEq.includes(h)), unEq = beforeEq.filter((h) => helpers.includes(h) && !equal.includes(h));
   if (!added.length && !gone.length && !madeEq.length && !unEq.length) return { ok: true, value: tasks, activity: '', unchanged: true };
   const names = (l: string[]) => andList(l.map((h) => nameIn(ctx, h)));
+  // Taking someone off, or leaving, always asks first: one stray click shouldn't drop a person from the work.
+  if (gone.length && !confirmed) {
+    return leaving
+      ? { ok: false, confirmTitle: `Leave #${n}?`, confirmYes: 'Leave task', confirm: `You stop helping on #${n} ${t.title}. ${nameIn(ctx, t.assignee)} can add you back.` }
+      : { ok: false, confirmTitle: `Take ${names(gone)} off #${n}?`, confirmYes: 'Take off', confirm: `${names(gone)} ${gone.length === 1 ? 'stops' : 'stop'} helping on #${n} ${t.title}. You can add them back later.` };
+  }
   const said = [
     added.length && `added ${names(added)} to #${n}`,
     gone.length && (leaving ? `left #${n}` : `took ${names(gone)} off #${n}`),
@@ -267,6 +273,15 @@ export function assign(tasks: Task[], n: number, to: string | null, actor: Actor
     }
     const next = withHistory({ ...t, ...withoutHelper(t, heir), assignee: heir, state: inProgress ? handedOn(t) : t.state, offer: undefined }, ctx, `handed #${n} to {to}`, actor.login, heir);
     return { ok: true, value: replace(tasks, next), activity: `handed #${n} to ${nameIn(ctx, heir)}` };
+  }
+  // A lead taking a task off someone else asks first, even before work starts (in progress has its own words below).
+  if (!inProgress && !confirmed && t.assignee !== null && t.assignee !== actor.login) {
+    return {
+      ok: false, confirmTitle: `Take #${n} off ${from}?`, confirmYes: to === null ? 'Yes, make it free' : `Yes, give it to ${to === actor.login ? 'me' : nameIn(ctx, to)}`,
+      confirm: to === null
+        ? `${from} stops owning #${n} ${t.title}, and anyone can pick it up.`
+        : `${from} stops owning #${n} ${t.title}, and ${to === actor.login ? 'you take' : `${nameIn(ctx, to)} takes`} it over.`,
+    };
   }
   if (inProgress && !confirmed) {
     return {

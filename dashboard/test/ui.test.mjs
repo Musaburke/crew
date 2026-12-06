@@ -631,6 +631,11 @@ for (const w of [1440, 390, 700]) {
   check('people: the owner is listed first, as Owner', ((await people.locator('li').first().textContent()) || '').includes('Owner') && ((await people.locator('li').first().textContent()) || '').includes('Jon'));
   check('people: you are marked (you)', ((await people.locator('li').nth(1).textContent()) || '').includes('(you)'));
   check('helper: can leave, can’t edit others or the task', (await people.locator('button:has-text("Leave this task")').count()) === 1 && (await people.locator('.icon-btn').count()) === 0 && (await page.locator('#task-12 button:has-text("Edit task")').count()) === 0);
+  await people.locator('button:has-text("Leave this task")').click();
+  check('helper: leaving asks first', ((await page.locator('.confirm h2').textContent()) || '') === 'Leave #12?');
+  await page.click('.confirm button:has-text("Cancel")');
+  await page.waitForTimeout(150);
+  check('helper: Cancel keeps them on it', (await people.locator('li').count()) === 2);
   // Priya: not on the task at all.
   await as(page, 'Priya'); await open12();
   check('outsider: sees who works on it, can’t change it', (await people.locator('li').count()) === 2 && (await people.locator('button').count()) === 0 && (await people.locator('input').count()) === 0);
@@ -644,6 +649,8 @@ for (const w of [1440, 390, 700]) {
   await page.waitForTimeout(200);
   check('people: helper added', (await people.locator('li').count()) === 3);
   await people.locator('button[aria-label^="Take Priya"]').click();
+  check('people: taking someone off asks first', ((await page.locator('.confirm h2').textContent()) || '') === 'Take Priya off #12?' && (await people.locator('li').count()) === 3);
+  await page.click('.confirm button:has-text("Take off")');
   await page.waitForTimeout(200);
   check('people: helper taken off', (await people.locator('li').count()) === 2);
   await page.click('#task-12 .editors .field-btn >> nth=0');
@@ -660,6 +667,26 @@ for (const w of [1440, 390, 700]) {
   check('threads: a thread about a task is headed by the task', heads.some((h) => /^#\d+ /.test(h)), heads.join(' | '));
   check('threads: each row says who started it and who is in it', ((await page.locator('.thread-context').first().textContent()) || '').includes('started it'));
   check('no page errors (people)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- a card with typed text asks before a stray click or Escape throws it away ---
+{
+  const { page, ctx, errors } = await fresh('#tasks');
+  await page.locator('body').click({ position: { x: 5, y: 5 } }); await page.keyboard.press('n'); await page.waitForTimeout(150);
+  check('card: N opens it', (await page.locator('.task-card').count()) === 1);
+  await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+  check('card: empty closes on Escape straight away', (await page.locator('.task-card').count()) === 0);
+  await page.locator('body').click({ position: { x: 5, y: 5 } }); await page.keyboard.press('n'); await page.waitForTimeout(150);
+  await page.locator('.task-card input').first().fill('Half-typed task');
+  await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+  check('card: typed text asks before closing', (await page.locator('.task-card .discard').count()) === 1);
+  await page.click('.task-card button:has-text("Keep editing")');
+  check('card: Keep editing keeps the text', (await page.locator('.task-card input').first().inputValue()) === 'Half-typed task');
+  await page.mouse.click(5, 5); await page.waitForTimeout(150);
+  await page.click('.task-card button:has-text("Discard")'); await page.waitForTimeout(150);
+  check('card: Discard closes it', (await page.locator('.task-card').count()) === 0);
+  check('no page errors (discard)', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }
 
