@@ -1,28 +1,9 @@
 // Sample team for /demo, screenshots and the judge. Made-up people and work: always labelled "sample data".
-import type { HistoryItem, Note, Phase, Role, Task } from './logic';
+import type { HistoryItem, Note, Phase, Task } from './logic';
 export type { Note, Phase, Task, TaskState } from './logic';
 
-export type State = 'working' | 'paused' | 'stale';
-
-export interface Person {
-  login: string;
-  name: string;
-  role: Role; // lead: can hand out any work and change the plan; member: own tasks only
-  colour: string; // their own main colour
-  state: State;
-  lastPush: string; // plain words
-  issue: { number: number; title: string };
-  area: string;
-  files: string[];
-  pr: { number: number; checks: 'passing' | 'running' | 'failing'; draft: boolean };
-  lastCommit: { message: string; when: string };
-}
-
-export interface Clash {
-  a: string; // login
-  b: string;
-  file: string;
-}
+export type { Activity, Clash, Commit, Detail, Person, PR, State } from '../../core/types';
+import type { Activity, Clash, Detail, Person, PR } from '../../core/types';
 
 export const demoRepo = { owner: 'sample-team', name: 'flight-finder' };
 
@@ -71,8 +52,6 @@ export const demoTeam: Person[] = [
 export const demoClashes: Clash[] = [{ a: 'amira', b: 'jon', file: 'src/lib/types.ts' }];
 
 // ---- The rest of the dashboard (sample data) ----
-export interface Commit { message: string; when: string }
-export interface Detail { body: string; commits: Commit[]; checks: { name: string; state: 'passing' | 'running' | 'failing' }[] }
 
 export const demoDetail: Record<string, Detail> = {
   amira: {
@@ -103,7 +82,6 @@ export const demoDetail: Record<string, Detail> = {
   },
 };
 
-export interface PR { number: number; title: string; by: string; draft: boolean; checks: 'passing' | 'running' | 'failing'; review: 'approved' | 'waiting' | 'changes'; reviewer: string | null }
 export const demoPRs: PR[] = [
   { number: 16, title: 'Currency switcher', by: 'jon', draft: false, checks: 'passing', review: 'waiting', reviewer: 'amira' },
   { number: 18, title: 'Results page', by: 'amira', draft: true, checks: 'passing', review: 'waiting', reviewer: null },
@@ -198,7 +176,6 @@ Find the cheapest flight between two airports on a date, and show it plainly.
 - One issue per task, started with /crew:start
 - Shared types live in src/lib/types.ts: talk first before changing them`;
 
-export interface Activity { who: string; kind: 'commit' | 'pr' | 'note' | 'handoff' | 'task'; text: string; ago: number }
 export const demoActivity: Activity[] = [
   { who: 'amira', kind: 'commit', text: 'Show stops and flight time on each row', ago: 4 },
   { who: 'jon', kind: 'commit', text: 'Cache prices for 10 minutes', ago: 22 },

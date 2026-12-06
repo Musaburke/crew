@@ -317,6 +317,8 @@ const commands = {
       $schema: 'https://raw.githubusercontent.com/Musaburke/crew/main/crew.schema.json',
       mainBranch: a.mainBranch || 'main',
       people: a.people || [],
+      // Leads can hand out any task and change the plan in the dashboard. Everyone else changes their own work.
+      ...(Array.isArray(a.leads) && a.leads.length ? { leads: a.leads } : {}),
       areas: a.areas || {},
       shared: a.shared || [],
       commands: a.commands || {},
@@ -338,7 +340,7 @@ const commands = {
     if (!fs.existsSync(agents)) put('AGENTS.md', rules);
     else if (!fs.readFileSync(agents, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(agents, `\n${rules}`); written.push('AGENTS.md (crew section added)'); }
     const claudeMd = path.join(root, 'CLAUDE.md');
-    const pointer = '\n<!-- crew -->\nThis repo uses crew: read AGENTS.md (team rules) and docs/ before starting. Start work with /crew:start, finish with /crew:finish.\n';
+    const pointer = '\n<!-- crew -->\nThis repo uses crew: read AGENTS.md (team rules) and docs/ before starting. Use crew\'s skills yourself to start, pause and finish work; the user never needs to type a crew command.\n';
     if (!fs.existsSync(claudeMd)) put('CLAUDE.md', `# CLAUDE.md\n${pointer}`);
     else if (!fs.readFileSync(claudeMd, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(claudeMd, pointer); written.push('CLAUDE.md (crew line added)'); }
 
@@ -419,6 +421,96 @@ const commands = {
     const sl = statuslineConf();
     ok(Boolean(sl.installed), sl.installed ? 'Status line installed' : 'Status line not installed (optional)', 'Run: /crew:setup, or crew statusline --install');
     say(`crew ${VERSION} doctor\n${L.join('\n')}`);
+  },
+
+  /** Open the team dashboard in the browser: starts crew's local server, or reuses the one already running. */
+  async dashboard() {
+    const cfg = need(root);
+    const r = readiness();
+    if (!r.ok) fail(`The dashboard needs this first:\n${r.problems.map((p) => `- ${p.text}${p.run ? `\n  run: ${p.run}` : ''}${p.manual ? `\n  the user types: ${p.manual}` : ''}`).join('\n')}`);
+    const repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) fail('This repo has no GitHub remote, so there is nothing to show yet.');
+    void cfg;
+    const stateFile = path.join(cacheDir(root), 'dashboard.json');
+    let st = parseJson(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : 'null');
+    if (st && (st.repo !== repo || !(await alive(st.port)))) { try { process.kill(st.pid); } catch {} st = null; }
+    if (!st) {
+      const token = run('gh', ['auth', 'token'], { timeout: 8000 });
+      if (!token) fail('Not signed in to GitHub. The user types: gh auth login');
+      const { spawn } = await import('node:child_process');
+      const child = spawn(process.execPath, [path.join(PLUGIN, 'server', 'serve.mjs'), repo, stateFile], { detached: true, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+      child.stdin.end(token);
+      const port = await new Promise((resolve) => {
+        let out = '';
+        const t = setTimeout(() => resolve(null), 8000);
+        child.stdout.on('data', (c) => { out += c; const m = /"port":(\d+)/.exec(out); if (m) { clearTimeout(t); resolve(Number(m[1])); } });
+        child.on('exit', () => { clearTimeout(t); resolve(null); });
+      });
+      if (!port) fail('The dashboard could not start. Run crew doctor to see what is missing.');
+      child.stdout.destroy();
+      child.unref();
+      st = parseJson(fs.readFileSync(stateFile, 'utf8'));
+    }
+    const url = `http://127.0.0.1:${st.port}/app?k=${st.key}`;
+    const opened = flag('no-open') ? false : openBrowser(url);
+    say(opened ? `Dashboard open in the browser (${repo}). It updates itself every 30 seconds and stops 30 minutes after the tab closes.` : `Dashboard ready: ${url}\nOpen that link in a browser.`);
+  },
+
+  /** Turn a plan into phases (milestones) and tasks (issues). The plan skill writes the file after the user agrees.
+   * File: {"phases":[{"title","due":"YYYY-MM-DD","goal","tasks":[{"title","assignee"?,"due"?,"body"?}]}]}.
+   * Safe to run twice: a phase or task with the same title is reused, never duplicated. */
+  async plan() {
+    const cfg = need(root);
+    const file = opt('file') || fail('Usage: crew plan --file plan.json');
+    const p = parseJson(fs.readFileSync(file, 'utf8'));
+    if (!p || !Array.isArray(p.phases) || !p.phases.length) fail('The plan file needs a "phases" list.');
+    const repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+    const me = myLogin(root);
+    const team = new Set(cfg.people.map((x) => String(x.github).toLowerCase()));
+    const date = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+    const problems = [];
+    p.phases.forEach((ph, i) => {
+      if (!ph.title) problems.push(`Phase ${i + 1} has no title.`);
+      if (!date(ph.due)) problems.push(`Phase "${ph.title}" needs a deadline as YYYY-MM-DD.`);
+      for (const t of ph.tasks || []) {
+        if (!t.title) problems.push(`A task in "${ph.title}" has no title.`);
+        if (t.assignee && !team.has(String(t.assignee).toLowerCase())) problems.push(`"${t.title}": ${t.assignee} isn't in crew.json.`);
+        if (t.due && !date(t.due)) problems.push(`"${t.title}": the date must be YYYY-MM-DD.`);
+      }
+    });
+    if (problems.length) fail(`Nothing was created. Fix these first:\n- ${problems.join('\n- ')}`);
+    const milestones = parseJson(run('gh', ['api', `repos/${repo}/milestones?state=all&per_page=100`], { cwd: root, timeout: 20000 })) || [];
+    const openIssues = parseJson(run('gh', ['issue', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title'], { cwd: root, timeout: 20000 })) || [];
+    const made = { phases: 0, tasks: 0, reused: 0 };
+    const lines = [];
+    for (const ph of p.phases) {
+      let m = milestones.find((x) => x.title.toLowerCase() === String(ph.title).toLowerCase());
+      if (!m) {
+        const r = sh('gh', ['api', '-X', 'POST', `repos/${repo}/milestones`, '-f', `title=${ph.title}`, '-f', `due_on=${ph.due}T12:00:00Z`, '-f', `description=${ph.goal || ''}`], root);
+        m = parseJson(r.out);
+        if (!r.ok || !m) fail(`Stopped: GitHub refused the phase "${ph.title}". ${r.err.split('\n')[0]}\n${lines.join('\n')}`);
+        made.phases++;
+      } else made.reused++;
+      lines.push(`${ph.title} (deadline ${ph.due})`);
+      for (const t of ph.tasks || []) {
+        if (openIssues.some((x) => x.title.toLowerCase() === String(t.title).toLowerCase())) { made.reused++; lines.push(`  - ${t.title} (already there)`); continue; }
+        const body = `${t.due ? `<!-- crew:due ${t.due} -->\n` : ''}${t.body || ''}`;
+        const args = ['issue', 'create', '--title', t.title, '--body', body, '--milestone', m.title];
+        if (t.assignee) args.push('--assignee', t.assignee);
+        const r = sh('gh', args, root);
+        if (!r.ok) fail(`Stopped at "${t.title}": ${r.err.split('\n')[0]}\nCreated so far:\n${lines.join('\n')}`);
+        made.tasks++;
+        lines.push(`  - #${r.out.split('/').pop()} ${t.title}${t.assignee ? ` (${nameOf(cfg, t.assignee)})` : ''}`);
+      }
+    }
+    void me;
+    say(`Created ${made.phases} phase${made.phases === 1 ? '' : 's'} and ${made.tasks} task${made.tasks === 1 ? '' : 's'}${made.reused ? ` (${made.reused} already there, kept)` : ''}. They show in the dashboard within 30 seconds.\n${lines.join('\n')}`);
+  },
+
+  /** Is this computer ready for crew? Prints nothing but "ready" when it is. */
+  async ready() {
+    const r = readiness();
+    say(r.ok ? 'ready' : r.problems.map((p) => `- ${p.text}${p.run ? `\n  run: ${p.run}` : ''}${p.manual ? `\n  the user types: ${p.manual}` : ''}`).join('\n'));
   },
 
   /** Install or remove crew's line under the user's existing status line. */
@@ -610,7 +702,7 @@ export function newer(a, b) {
 }
 
 function makeLabels(cfg) {
-  const labels = [['doing', '8fb8e8', 'Someone is working on this'], ['paused', 'a3a5ab', 'Work started, paused for now'], ['blocked', 'e8907a', 'Waiting on something else'], ['area:shared', 'e8b36a', 'Changes a shared file'], ['crew:unreviewed', 'e8b36a', 'Merged without review: needs a look']];
+  const labels = [['doing', '8fb8e8', 'Someone is working on this'], ['paused', 'a3a5ab', 'Work started, paused for now'], ['blocked', 'e8907a', 'Waiting on something else'], ['area:shared', 'e8b36a', 'Changes a shared file'], ['crew:unreviewed', 'e8b36a', 'Merged without review: needs a look'], ['crew:review', 'e8b36a', 'Waiting for review'], ['crew:board', '7fd3d6', 'The crew dashboard notes board: keep it open']];
   for (const name of Object.keys(cfg.areas || {})) labels.push([`area:${name}`, '9fd0b4', `Work in the ${name} area`]);
   const made = labels.filter(([n, c, d]) => sh('gh', ['label', 'create', n, '--color', c, '--description', d, '--force'], root).ok).length;
   return { made, total: labels.length };
@@ -636,6 +728,52 @@ export function syncBin() {
   fs.mkdirSync(path.join(bin, '..', '.claude-plugin'), { recursive: true });
   fs.copyFileSync(path.join(PLUGIN, '.claude-plugin', 'plugin.json'), path.join(bin, '..', '.claude-plugin', 'plugin.json'));
   return bin;
+}
+
+// ---------- the dashboard ----------
+/** Windows Subsystem for Linux: the browser lives on the Windows side. */
+export function isWsl() {
+  if (process.platform !== 'linux') return false;
+  try { return /microsoft/i.test(fs.readFileSync('/proc/version', 'utf8')); } catch { return false; }
+}
+/** How to open a link on this computer, as [command, args]. */
+export function opener(url, { platform = process.platform, wsl = isWsl(), has = (c) => Boolean(run(c, ['--version'])) } = {}) {
+  if (platform === 'darwin') return ['open', [url]];
+  if (platform === 'win32') return ['cmd', ['/c', 'start', '""', url]];
+  if (wsl) return has('wslview') ? ['wslview', [url]] : ['cmd.exe', ['/c', 'start', '""', url.replace(/&/g, '^&')]];
+  return ['xdg-open', [url]];
+}
+function openBrowser(url) {
+  const [c, args] = opener(url);
+  const r = spawnSync(c, args, { stdio: 'ignore', timeout: 8000, windowsHide: true });
+  return r.status === 0;
+}
+function alive(port) {
+  return new Promise((resolve) => {
+    import('node:http').then(({ default: http }) => {
+      const req = http.get({ host: '127.0.0.1', port, path: '/favicon.svg', timeout: 1500 }, (res) => { res.resume(); resolve(res.statusCode === 200); });
+      req.on('error', () => resolve(false));
+      req.on('timeout', () => { req.destroy(); resolve(false); });
+    });
+  });
+}
+
+/** What this computer still needs for crew, with the exact fix for its system. Claude runs "run"; "manual"
+ * needs the person (a password or a browser sign-in). */
+export function readiness({ platform = process.platform, wsl = isWsl(), has = (c, a = ['--version']) => Boolean(run(c, a, { timeout: 8000 })) } = {}) {
+  const problems = [];
+  const major = Number(process.versions.node.split('.')[0]);
+  if (major < 20) problems.push({ text: `Node ${process.versions.node} is too old: crew needs Node 20 or newer.`, ...(platform === 'darwin' ? { run: 'brew install node' } : platform === 'win32' ? { run: 'winget install -e --id OpenJS.NodeJS.LTS' } : { manual: 'sudo apt update && sudo apt install -y nodejs' }) });
+  if (!has('git')) problems.push({ text: 'Git is not installed.', ...(platform === 'darwin' ? { run: 'xcode-select --install' } : platform === 'win32' ? { run: 'winget install -e --id Git.Git' } : { manual: 'sudo apt update && sudo apt install -y git' }) });
+  if (!has('gh')) {
+    const fix = platform === 'darwin' ? (has('brew') ? { run: 'brew install gh' } : { manual: 'install the GitHub CLI from https://cli.github.com' })
+      : platform === 'win32' ? { run: 'winget install -e --id GitHub.cli' }
+      : { manual: 'sudo apt update && sudo apt install -y gh' };
+    problems.push({ text: `The GitHub CLI (gh) is not installed${wsl ? ' in WSL' : ''}. crew uses it to read and update issues as you.`, ...fix });
+  } else if (!has('gh', ['auth', 'token'])) {
+    problems.push({ text: 'Not signed in to the GitHub CLI.', manual: 'gh auth login   (pick GitHub.com, HTTPS, yes, then "Login with a web browser")' });
+  }
+  return { ok: !problems.length, problems };
 }
 
 const isMain = process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);

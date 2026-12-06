@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { demoClashes, demoPRs, demoTeam, type Task } from './demo';
+import type { Task } from './demo';
+import { store } from './store';
 import type { Go } from './pages';
 import { Card, colourOf, firstName, ME, nameOf, PageHead, PanelHead } from './shared';
 
@@ -8,10 +9,10 @@ type Edge = { id: string; a: string; b: string; kind: 'file' | 'review' | 'area'
 /** How the team connects: shared files, review requests, same area. */
 function edges(): Edge[] {
   const out: Edge[] = [];
-  for (const c of demoClashes) out.push({ id: `f-${c.file}`, a: c.a, b: c.b, kind: 'file', label: `${nameOf(c.a)} and ${nameOf(c.b).toLowerCase() === 'you' ? 'you' : firstName(c.b)} both change ${c.file.split('/').pop()}` });
-  for (const pr of demoPRs) if (pr.reviewer) out.push({ id: `r-${pr.number}`, a: pr.by, b: pr.reviewer, kind: 'review', label: `${firstName(pr.by)} asked ${pr.reviewer === ME ? 'you' : firstName(pr.reviewer)} to review PR #${pr.number}` });
-  demoTeam.forEach((p, i) => demoTeam.slice(i + 1).forEach((q) => {
-    if (p.area === q.area) out.push({ id: `a-${p.login}-${q.login}`, a: p.login, b: q.login, kind: 'area', label: `${nameOf(p.login)} and ${firstName(q.login)} both work in ${p.area}` });
+  for (const c of store.snap.clashes) out.push({ id: `f-${c.file}`, a: c.a, b: c.b, kind: 'file', label: `${nameOf(c.a)} and ${nameOf(c.b).toLowerCase() === 'you' ? 'you' : firstName(c.b)} both change ${c.file.split('/').pop()}` });
+  for (const pr of store.snap.prs) if (pr.reviewer) out.push({ id: `r-${pr.number}`, a: pr.by, b: pr.reviewer, kind: 'review', label: `${firstName(pr.by)} asked ${pr.reviewer === ME ? 'you' : firstName(pr.reviewer)} to review PR #${pr.number}` });
+  store.snap.team.forEach((p, i) => store.snap.team.slice(i + 1).forEach((q) => {
+    if (p.area && p.area === q.area) out.push({ id: `a-${p.login}-${q.login}`, a: p.login, b: q.login, kind: 'area', label: `${nameOf(p.login)} and ${firstName(q.login)} both work in ${p.area}` });
   }));
   return out;
 }
@@ -27,8 +28,8 @@ function place(n: number) {
 
 function TeamMap({ main, go }: { main: string; go: Go }) {
   const [active, setActive] = useState<string | null>(null);
-  const pos = place(demoTeam.length);
-  const at = (login: string) => pos[demoTeam.findIndex((p) => p.login === login)];
+  const pos = place(store.snap.team.length);
+  const at = (login: string) => pos[store.snap.team.findIndex((p) => p.login === login)];
   const list = edges();
   const pairCount = new Map<string, number>();
   const current = list.find((e) => e.id === active);
@@ -54,16 +55,16 @@ function TeamMap({ main, go }: { main: string; go: Go }) {
             </g>
           );
         })}
-        {demoTeam.map((p, i) => {
+        {store.snap.team.map((p, i) => {
           const c = colourOf(p.login, main);
           const linked = !current || current.a === p.login || current.b === p.login;
           return (
             <g key={p.login} className={`node${linked ? '' : ' dim'}`} transform={`translate(${pos[i].x},${pos[i].y})`} tabIndex={0} role="link"
-              aria-label={`${p.name}: ${p.issue.title}. Open their card.`} onClick={() => go(`members/${p.login}`)} onKeyDown={(e) => { if (e.key === 'Enter') go(`members/${p.login}`); }}>
+              aria-label={`${p.name}: ${p.issue ? p.issue.title : 'not on a task'}. Open their card.`} onClick={() => go(`members/${p.login}`)} onKeyDown={(e) => { if (e.key === 'Enter') go(`members/${p.login}`); }}>
               <circle r="38" fill={`color-mix(in oklab, ${c} 22%, #121214)`} stroke={c} strokeWidth="2" />
               <text className="node-initial" y="8" textAnchor="middle">{p.name[0]}</text>
               <text className="node-name" y="62" textAnchor="middle">{p.login === ME ? `${p.name} (you)` : p.name}</text>
-              <text className="node-meta" y="82" textAnchor="middle">{p.area} · #{p.issue.number}</text>
+              <text className="node-meta" y="82" textAnchor="middle">{[p.area, p.issue && `#${p.issue.number}`].filter(Boolean).join(' · ')}</text>
             </g>
           );
         })}
@@ -82,7 +83,7 @@ const MAP_MAX = 6; // past this many people the oval gets crowded, so the map wa
 
 export function Members({ main, tasks, go, sub }: { main: string; tasks: Task[]; go: Go; sub?: string }) {
   const [lit, setLit] = useState<string | null>(null);
-  const big = demoTeam.length > MAP_MAX;
+  const big = store.snap.team.length > MAP_MAX;
   const [showMap, setShowMap] = useState(!big);
   const links = edges();
   const countFor = (login: string) => links.filter((e) => e.a === login || e.b === login).length;
@@ -103,7 +104,7 @@ export function Members({ main, tasks, go, sub }: { main: string; tasks: Task[];
           : showMap ? <TeamMap main={main} go={go} />
           : (
             <ul className="link-counts">
-              {demoTeam.map((p) => (
+              {store.snap.team.map((p) => (
                 <li key={p.login}><button type="button" className="link-count" onClick={() => go(`members/${p.login}`)} style={{ ['--c' as string]: colourOf(p.login, main) }}>
                   <b>{p.login === ME ? `${p.name} (you)` : p.name}</b><span>{countFor(p.login) === 1 ? '1 connection' : `${countFor(p.login)} connections`}</span>
                 </button></li>
@@ -112,9 +113,9 @@ export function Members({ main, tasks, go, sub }: { main: string; tasks: Task[];
           )}
       </section>
       <section aria-labelledby="people-title" className="people">
-        <PanelHead id="people-title" title="People" count={demoTeam.length} />
+        <PanelHead id="people-title" title="People" count={store.snap.team.length} />
         <div className="team">
-          {demoTeam.map((p, i) => (
+          {store.snap.team.map((p, i) => (
             <Card key={p.login} p={p} index={i} main={main} tasks={tasks} open={sub === p.login}
               onOpen={() => go(`members/${p.login}`)} onClose={() => go('members')} lit={lit} onLight={setLit} />
           ))}

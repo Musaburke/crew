@@ -1,0 +1,11 @@
+---
+name: dashboard
+description: Open the team dashboard in the browser - tasks, plan, pull requests, members and notes for this repo, live from GitHub. Use when the user says open the dashboard, show the board, show me the team, the plan, or wants to see or change tasks, dates or phases visually.
+allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" dashboard:*)
+---
+
+# Open the dashboard
+
+1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" dashboard`.
+2. Say what it printed in one line. Nothing more: the dashboard explains itself.
+3. If it lists something missing (the GitHub CLI, or signing in): do every `run:` line yourself, then give each `the user types:` line exactly, as one paste-ready line, and say why in a few words (it needs their password or a browser sign-in). Then run step 1 again.

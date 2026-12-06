@@ -763,3 +763,15 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .link-count:hover { background: color-mix(in oklab, var(--c) 18%, var(--surface)); } .link-count:active { transform: scale(0.98); }
 .link-count:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
 .link-count span { color: var(--muted); font-size: 0.875rem; }
+
+/* ---- The real dashboard: loading, problems, a new project's plan ---- */
+.loading { position: relative; z-index: 1; min-height: 100svh; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px; text-align: center; }
+.loading h1 { margin: 6px 0 0; font-size: var(--step-lead); font-weight: 500; }
+.loading p { margin: 0; color: var(--muted); max-width: 46ch; }
+.problem { margin: 0 0 16px; padding: 12px 18px; border-radius: 16px; color: var(--ink); font-size: var(--step-small); border-left: 3px solid var(--accent); }
+.me-name { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel-lead { margin: 0 0 18px; color: var(--muted); max-width: 62ch; }
+.start-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.start-way { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 20px; border-radius: 18px; background: rgba(255, 255, 255, 0.04); }
+.start-way h3 { margin: 0; font-size: var(--step-body); font-weight: 500; }
+.start-way p { margin: 0 0 4px; color: var(--muted); font-size: var(--step-small); }

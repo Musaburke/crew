@@ -31,25 +31,38 @@ In Claude Code, in your repo:
 /crew:setup
 ```
 
-Setup asks who is on the team and, if you like, how the work splits into areas. It writes `crew.json`, `docs/`, PR and issue templates, the PR check and GitHub labels, and adds crew to the project's `.claude/settings.json` so teammates are asked to install it when they open the repo. Commit those files through a pull request.
+Setup asks who is on the team, who leads and, if you like, how the work splits into areas. It writes `crew.json`, `docs/`, PR and issue templates, the PR check and GitHub labels, and adds crew to the project's `.claude/settings.json` so teammates are asked to install it when they open the repo. Commit those files through a pull request.
 
 Needs Node 20+, git and the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`). Works on macOS, Linux and Windows.
 
-## Commands
+## Using it
 
-| Command | What it does |
+You don't type crew commands: ask Claude in plain words and it runs the right one. "What should I work on?", "start #12", "I'm stopping for today", "I'm done", "review Ana's PR", "it's approved, merge it", "open the dashboard", "here's our plan".
+
+| Skill | What it does |
 | --- | --- |
-| `/crew:status` | Who is on what, clashes, reviews waiting, up next |
-| `/crew:start <issue>` | Clash check, claim, branch, draft PR. Resumes your own paused work |
-| `/crew:pause` | Push and leave a Done / Next / Watch out note on the issue |
-| `/crew:finish` | Write decisions to `docs/`, merge the latest main, run your checks, mark the PR ready, ask for review |
-| `/crew:review <pr>` | Review a teammate's PR against the issue and the shared notes |
-| `/crew:merge` | Squash-merge your approved, green PR. `--urgent` skips the approval and flags it to everyone |
-| `/crew:catchup` | What changed since you were last here |
-| `/crew:guard [ask\|warn\|off]` | How edits outside your area are handled |
-| `/crew:doctor` | Check the setup and fix what it can |
+| `dashboard` | Opens the team dashboard in your browser, live from GitHub |
+| `plan` | Turns a plan into phases (milestones) and tasks (issues), after you agree the list |
+| `status` | Who is on what, clashes, reviews waiting, up next |
+| `start` | Clash check, claim, branch, draft PR. Resumes your own paused work |
+| `pause` | Push and leave a Done / Next / Watch out note on the issue |
+| `finish` | Write decisions to `docs/`, merge the latest main, run your checks, mark the PR ready, ask for review |
+| `review` | Review a teammate's PR against the issue and the shared notes |
+| `merge` | Squash-merge your approved, green PR. `--urgent` skips the approval and flags it to everyone |
+| `catchup` | What changed since you were last here |
+| `guard` | How edits outside your area are handled (ask, warn or off) |
+| `doctor` | Check the setup and fix what it can |
 
-Teammates without Claude Code can use the same flow from a terminal: `npx --allow-git=root github:Musaburke/crew start 12`, `finish`, `status` and so on. Setup also writes the rules to `AGENTS.md` for other AI tools.
+Each is also a slash command (`/crew:status`), and teammates without Claude Code can run the same flow from a terminal: `npx --allow-git=root github:Musaburke/crew start 12`, `finish`, `status` and so on. Setup also writes the rules to `AGENTS.md` for other AI tools.
+
+## Dashboard
+
+Say "open the dashboard" and Claude opens it in your browser: Overview, your tasks, every task by person, pull requests, the plan as a roadmap, members and how their work overlaps, notes and history. Changes you make there (who has a task, dates, phases, new tasks, notes, accepting a handover) go straight to GitHub as you, so everyone sees the same thing.
+
+- It runs on your own computer, signed in through your GitHub CLI. Nothing is hosted and no token leaves your machine.
+- GitHub is the only store: tasks are issues, phases are milestones, notes are comments on a pinned "crew board" issue.
+- Every change is checked against the team's rules again on fresh GitHub data before it's written, so nobody overwrites someone else's change.
+- Leads (`leads` in `crew.json`) can hand out any task and change the plan; everyone else changes their own work.
 
 ## crew.json
 
@@ -80,9 +93,7 @@ Areas are optional: without them crew still spots clashes from files alone. [Ful
 - The guard covers Claude's edits and git commands. It cannot stop someone pushing to `main` from outside Claude: turn on branch protection in GitHub for that (public repos, or private repos on a paid plan).
 - Without a review rule on the branch, crew reads approvals from each reviewer's latest review.
 
-## Dashboard (coming)
-
-A web view of the team (status, tasks and the plan, with changes going back to GitHub), signed in with GitHub, is in progress in [`dashboard/`](dashboard/).
+Screens:
 
 ![The crew sign-in page: a dark stepped fence of glass columns](docs/images/sign-in.png)
 
@@ -92,6 +103,7 @@ A web view of the team (status, tasks and the plan, with changes going back to G
 
 ```
 npm test        # unit and live guard tests
+cd dashboard && npm run build:plugin   # rebuild the dashboard into plugin/server after changing it
 claude --plugin-dir ./plugin   # load your working copy in Claude Code
 ```
 
