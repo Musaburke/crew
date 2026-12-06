@@ -782,8 +782,8 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 
 /* Decline with a reason: the request row becomes a short form in place. */
-.decline-box { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: 10px 12px; border-radius: 14px; background: color-mix(in oklab, var(--main) 10%, transparent); animation: open-in 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
-.decline-box .labelled { min-width: min(260px, 100%); }
+.decline-box { display: flex; flex-wrap: nowrap; align-items: flex-end; gap: 8px; padding: 10px 12px; border-radius: 14px; background: color-mix(in oklab, var(--main) 10%, transparent); animation: open-in 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
+.decline-box .labelled { flex: 1; min-width: 240px; }
 @keyframes open-in { from { opacity: 0; transform: translateY(-4px); } }
 
 /* Checklist ticks: the whole line is the target. */
@@ -814,7 +814,7 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .replies p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reply-box { display: grid; gap: 10px; margin-top: 14px; animation: open-in 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
 .note-gone { color: var(--muted) !important; font-style: italic; }
-.note-card.gone { background: transparent; box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.06); }
+.note-card.gone { background: color-mix(in oklab, var(--surface) 55%, #0a0a0b); }
 
 /* Profile: opened from the sidebar foot. */
 .me-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; border-radius: 12px; transition: opacity 0.2s var(--ease), transform 0.2s var(--ease); }
@@ -829,3 +829,9 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .profile-colour > span { grid-column: 1 / -1; }
 .profile-colour small { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .decline-box, .reply-box { animation: none; } }
+@media (max-width: 700px) {
+  .decline-box { flex-wrap: wrap; }
+  .decline-box .labelled { min-width: 100%; }
+  .note-tabs .note-tab-icon { display: none; }
+  .note-tabs a:last-child:nth-child(odd) { grid-column: span 2; }
+}

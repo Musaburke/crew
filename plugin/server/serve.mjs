@@ -58,6 +58,9 @@ export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toSt
           const cached = cache && Date.now() - cache.at < 10000 ? await cache.promise.catch(() => null) : null;
           const out = await perform(gh, repo, action, { base: typeof body.base === 'string' ? body.base : undefined, confirmed: body.confirmed === true, cached });
           cache = null;
+          // Read GitHub again straight away, in the background: the page asks for it next, and a quick second
+          // change (an undo) then finds a recent snapshot instead of waiting on a full read.
+          if (out.ok) read(true).catch(() => {});
           // Saved: answer at once (the page already shows the change, and fetches GitHub's copy next).
           // Refused: send GitHub's current copy, so the page puts back what is really there.
           return send(200, out.ok ? out : { ...out, snapshot: await snapshot(true) });

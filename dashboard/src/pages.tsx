@@ -726,11 +726,11 @@ export function Plan(c: Ctx) {
 
 // ---------------- Notes ----------------
 const NOTE_TABS = [
-  { id: 'you', href: '#notes', icon: 'mine', name: 'For you', line: 'Notes left for you, or about your tasks.' },
-  { id: 'handoffs', href: '#notes/handoffs', icon: 'handoff', name: 'Handoffs', line: 'What each Claude left when a chat ended.' },
-  { id: 'all', href: '#notes/all', icon: 'notes', name: 'Everything', line: 'Every note from the whole team.' },
-  { id: 'decisions', href: '#notes/decisions', icon: 'check', name: 'Decisions', line: 'Choices the team agreed on.' },
-  { id: 'sent', href: '#notes/sent', icon: 'sent', name: 'Sent', line: 'Notes you wrote, and who has read them.' },
+  { id: 'you', href: '#notes', icon: 'mine', name: 'For you', line: 'Left for you or your tasks.' },
+  { id: 'handoffs', href: '#notes/handoffs', icon: 'handoff', name: 'Handoffs', line: 'Left by Claude as a chat ends.' },
+  { id: 'all', href: '#notes/all', icon: 'notes', name: 'Everything', line: 'Every note from the team.' },
+  { id: 'decisions', href: '#notes/decisions', icon: 'check', name: 'Decisions', line: 'What the team agreed.' },
+  { id: 'sent', href: '#notes/sent', icon: 'sent', name: 'Sent', line: 'Yours, and who read them.' },
 ] as const;
 
 const whoWrote = (n: Note) => (n.claude ? `${firstName(n.who)}’s Claude` : nameOf(n.who));
