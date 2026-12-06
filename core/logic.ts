@@ -332,23 +332,39 @@ export function tick(tasks: Task[], n: number, index: number, done: boolean, act
 
 export const cleanTitle = (s: unknown) => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim() : '');
 
-export function createTask(tasks: Task[], input: { title: unknown; assignee: string | null; due: string | null; phase: number; area?: string }, actor: Actor, ctx: Ctx): Change<Task[]> {
+export const CHECK_MAX = 30;
+export const CHECK_ITEM_MAX = 200;
+export function createTask(tasks: Task[], input: { title: unknown; assignee: string | null; due: string | null; phase: number; area?: string; body?: string; checklist?: string[]; helpers?: string[] }, actor: Actor, ctx: Ctx): Change<Task[]> {
   const title = cleanTitle(input.title);
   if (!title) return { ok: false, error: 'Give the task a title.' };
   if (title.length > TITLE_MAX) return { ok: false, error: `Keep the title under ${TITLE_MAX} characters.` };
   if (input.assignee !== null && !inTeam(ctx, input.assignee)) return { ok: false, error: `${input.assignee} isn’t on this team.` };
   const allowed = can(actor, 'create', null, ctx, input.assignee);
   if (!allowed.ok) return { ok: false, error: allowed.reason };
-  // 0 means no phase: a new team can add tasks before it has planned any phases.
+  // 0 means no phase: a new team can add tasks before it has planned any phases. Once there are phases, pick one.
   const phase = ctx.phases.find((p) => p.number === input.phase);
   if (!phase && (input.phase !== 0 || ctx.phases.length)) return { ok: false, error: 'Pick a phase.' };
   if (input.due !== null && !isDate(input.due)) return { ok: false, error: 'That isn’t a real date.' };
+  const body = (input.body || '').replace(/\r\n?/g, '\n').trim();
+  if (body.length > NOTE_MAX) return { ok: false, error: `Keep the description under ${NOTE_MAX} characters.` };
+  const checklist = (input.checklist || []).map((x) => cleanTitle(x)).filter(Boolean);
+  if (checklist.length > CHECK_MAX) return { ok: false, error: `Up to ${CHECK_MAX} checklist items.` };
+  if (checklist.some((x) => x.length > CHECK_ITEM_MAX)) return { ok: false, error: `Keep each checklist item under ${CHECK_ITEM_MAX} characters.` };
+  // Helpers work with an owner: members can only add them to a task they own themselves.
+  const helpers = [...new Set(input.helpers || [])];
+  if (helpers.length && !input.assignee) return { ok: false, error: 'Pick an owner before adding helpers.' };
+  if (helpers.length > HELPERS_MAX) return { ok: false, error: `Up to ${HELPERS_MAX} people can help on one task.` };
+  for (const h of helpers) {
+    if (!inTeam(ctx, h)) return { ok: false, error: `${h} isn’t on this team.` };
+    if (h === input.assignee) return { ok: false, error: `${nameIn(ctx, h)} already owns this task.` };
+  }
   // Sample data only: on GitHub the number comes back from GitHub (it is shared with pull requests).
   const number = tasks.reduce((m, t) => Math.max(m, t.number), 0) + 1;
   const warning = dueWarning(input.due, phase, ctx.today);
   const task: Task = {
     number, title, assignee: input.assignee, due: input.due, phase: phase?.number ?? 0, area: input.area || 'site', state: 'todo',
-    createdBy: actor.login, checklist: [], history: [{ when: stamp(ctx), text: 'created it', by: actor.login }],
+    ...(helpers.length ? { helpers } : {}), ...(body ? { body } : {}),
+    createdBy: actor.login, checklist: checklist.map((text) => ({ text, done: false })), history: [{ when: stamp(ctx), text: 'created it', by: actor.login }],
   };
   return { ok: true, value: [...tasks, task], activity: `added #${number} ${title}`, warning };
 }

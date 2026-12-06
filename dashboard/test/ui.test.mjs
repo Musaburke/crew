@@ -140,17 +140,22 @@ const section = (page, name) => page.locator('section.panel', { has: page.locato
 
   // New task: empty title errors; member can only pick Nobody / themselves.
   await page.click('button:has-text("New task")');
-  await page.click('form.new-task button:has-text("Add task")');
+  await page.click('form.task-card button:has-text("Add task")');
   check('new task: empty title error', (await page.locator('.form-error').textContent()).includes('title'));
   check('new task: the error shows once (no error toast too)', (await page.locator('.toast.error').count()) === 0);
-  check('new task: title stops at 120 characters', (await page.getAttribute('form.new-task input', 'maxlength')) === '120');
-  await page.click('form.new-task .labelled:has-text("Who") .field-btn');
+  check('new task: a card in the middle, page behind blurred', (await page.locator('.modal-scrim.blur').count()) === 1 && (await page.locator('form.task-card[role="dialog"]').count()) === 1);
+  check('new task: title and phase marked required, the rest optional', (await page.locator('form.task-card .req').count()) === 3 && (await page.locator('form.task-card .opt').count()) === 5);
+  check('new task: helpers wait for an owner', (await page.locator('form.task-card').textContent()).includes('Pick an owner first'));
+  check('new task: title stops at 120 characters', (await page.getAttribute('form.task-card input', 'maxlength')) === '120');
+  await page.click('form.task-card .labelled:has-text("Owner") .field-btn');
   const opts = await page.locator('.listbox li').allTextContents();
   check('new task: member sees only Nobody + self', opts.length === 2 && opts.join().includes('Amira'), opts.join('|'));
   await page.keyboard.press('Escape');
-  await page.fill('form.new-task input', '   Fix the footer   ');
-  await page.click('form.new-task button:has-text("Add task")');
+  await page.fill('form.task-card input', '   Fix the footer   ');
+  await page.fill('form.task-card textarea >> nth=1', 'Links work\nLooks right on phones');
+  await page.click('form.task-card button:has-text("Add task")');
   check('new task: added with clean title', (await toast(page)).includes('added #23 Fix the footer'), await toast(page));
+  check('new task: card closed after adding', (await page.locator('form.task-card').count()) === 0);
 
   // Expand a task.
   await page.click('#task-21 .task-toggle');
@@ -264,7 +269,7 @@ for (const w of [1440, 390, 700]) {
   await page.waitForTimeout(300);
   check('phases: removed, its tasks wait under No phase', (await page.locator('h2:text-is("Launch beta")').count()) === 0 && (await page.locator('h2:text-is("Not in a phase yet")').count()) === 1);
   check('phases: the no-phase list sits under the phases, open tasks only', (await page.locator('.phase-cols .unphased').count()) === 0 && (await page.locator('.unphased .mini-card').count()) === 4);
-  check('roadmap: one row per phase', (await page.locator('.tl-row').count()) === 2);
+  check('roadmap: one step per phase, one marked You are here', (await page.locator('.step').count()) === 2 && (await page.locator('.step.here').count()) === 1);
   await page.evaluate(() => { location.hash = "prs/history"; }); await page.waitForTimeout(300);
   check('prs: history tab lists merged and closed', (await page.locator('#pr-history').count()) === 1 && (await page.locator('.rows li').count()) === 4);
   await page.evaluate(() => { location.hash = "mine"; }); await page.waitForTimeout(300);

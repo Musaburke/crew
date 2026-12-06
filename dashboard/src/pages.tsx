@@ -2,7 +2,7 @@ import type React from 'react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { addDays, andList, can, onTask, ownsTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import { andList, can, onTask, ownsTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
 import { type Activity, type Clash, type DonePR, type Note, type Person, type PR, type Task } from './demo';
 import { createPortal } from 'react-dom';
@@ -245,7 +245,6 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
 function People({ t, c }: { t: Task; c: Ctx }) {
   const helpers = t.helpers || [], equal = t.equal || [];
   const others = c.data.team.filter((p) => p.login !== t.assignee);
-  const ownerName = t.assignee === ME ? 'you' : firstName(t.assignee!);
   const save = (h: string[], e: string[]) => c.act({ name: 'setHelpers', n: t.number, helpers: h, equal: e.filter((x) => h.includes(x)) }, t.number);
   return (
     <Block icon="members" title="Working on it" count={1 + helpers.length}>
@@ -260,7 +259,7 @@ function People({ t, c }: { t: Task; c: Ctx }) {
             <li key={h}>
               <Avatar login={h} main={c.main} size={24} />
               <span>{h === ME ? 'You' : firstName(h)}</span>
-              <label className="tick"><input type="checkbox" checked={equal.includes(h)} onChange={(e) => save(helpers, e.target.checked ? [...equal, h] : equal.filter((x) => x !== h))} /><span className="box" aria-hidden="true"><Icon name="check" size={12} /></span>Same rights as {ownerName}</label>
+              <label className="tick" title="Can change the status, date, checklist and helpers. Only the owner or a lead hands the task on."><input type="checkbox" checked={equal.includes(h)} onChange={(e) => save(helpers, e.target.checked ? [...equal, h] : equal.filter((x) => x !== h))} /><span className="box" aria-hidden="true"><Icon name="check" size={12} /></span>Same rights as the owner</label>
             </li>
           ))}
         </ul>
@@ -448,34 +447,69 @@ export function Mine(c: Ctx) {
 }
 
 // ---------------- Tasks ----------------
+/** Add a task: a big card in the middle, the page behind blurred. Required fields carry a *, the rest say optional. */
 function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
   const lead = c.actor.role === 'lead';
+  const hasPhases = c.data.phases.length > 0;
   const [title, setTitle] = useState('');
   const [who, setWho] = useState('');
+  const [helpers, setHelpers] = useState('');
   const [due, setDueV] = useState<string | null>(null);
   const [phase, setPhaseV] = useState(planPhases(c.data.phases).find((p) => p.due && daysUntil(p.due) >= 0)?.number || c.data.phases[0]?.number || 0);
+  const [body, setBody] = useState('');
+  const [checks, setChecks] = useState('');
   const [error, setError] = useState('');
+  const ref = useModal<HTMLFormElement>(true);
+  useEffect(() => {
+    // Escape closes an open menu or calendar first; only then the card.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.pop')) { e.stopPropagation(); onDone(); } };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [onDone]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    // The error shows once, here by the field, not in a toast as well.
-    const err = c.act({ name: 'createTask', title, assignee: who || null, due, phase }, undefined, { quiet: true });
+    const helperList = who ? helpers.split(',').filter(Boolean).filter((h) => h !== who) : [];
+    const checklist = checks.split('\n').map((x) => x.trim()).filter(Boolean);
+    // The error shows once, here in the card, not in a toast as well.
+    const err = c.act({ name: 'createTask', title, assignee: who || null, due, phase, body: body.trim() || undefined, checklist: checklist.length ? checklist : undefined, helpers: helperList.length ? helperList : undefined }, undefined, { quiet: true });
     if (err) setError(err);
     else onDone();
   };
   const ph = phaseOf(c.data, phase);
-  return (
-    <form className="panel new-task" onSubmit={submit} aria-labelledby="new-title" noValidate>
-      <PanelHead id="new-title" title="New task" />
-      <div className="new-grid">
-        <label className="labelled grow"><span>Title <small className="count" aria-live="polite">{title.length > TITLE_MAX - 30 ? `${title.length} / ${TITLE_MAX}` : ''}</small></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="What needs doing?" autoFocus aria-invalid={!!error} aria-describedby={error ? 'new-err' : undefined} /></label>
-        <div className="labelled"><span>Who</span><Select label="Who" value={who} options={personOptions(c.data.team, true, c.main, lead ? undefined : [c.actor.login])} onChange={setWho} /></div>
-        <div className="labelled"><span>Due</span><DatePicker label="Due date" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'No date')} onChange={setDueV} mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined} /></div>
-        {c.data.phases.length > 0 && <div className="labelled"><span>Phase</span><Select label="Phase" value={phase} options={phaseOptions(c.data)} onChange={setPhaseV} /></div>}
-      </div>
-      {!lead && <p className="panel-note">As a member you can add tasks for yourself or leave them free. A lead can assign them to others.</p>}
-      {error && <p className="form-error" id="new-err" role="alert">{error}</p>}
-      <div className="form-actions"><button className="btn small" type="submit">Add task</button><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button></div>
-    </form>
+  const Req = () => <b className="req" aria-hidden="true">*</b>;
+  const Opt = () => <em className="opt">optional</em>;
+  return createPortal(
+    <>
+      <div className="modal-scrim blur" onClick={onDone} />
+      <form ref={ref} className="confirm task-card glass" role="dialog" aria-modal="true" aria-labelledby="new-title" onSubmit={submit} noValidate>
+        <div className="task-card-head">
+          <h2 id="new-title">New task</h2>
+          <p><b className="req" aria-hidden="true">*</b> required</p>
+        </div>
+        <label className="labelled"><span>Title <Req /> <small className="count" aria-live="polite">{title.length > TITLE_MAX - 30 ? `${title.length} / ${TITLE_MAX}` : ''}</small></span>
+          <input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="What needs doing?" autoFocus required aria-required="true" aria-invalid={!!error && !title.trim()} /></label>
+        <div className="task-card-row">
+          {hasPhases
+            ? <div className="labelled"><span>Phase <Req /></span><Select label="Phase" value={phase} options={phaseOptions(c.data)} onChange={setPhaseV} /></div>
+            : <div className="labelled"><span>Phase</span><p className="task-card-note">No phases yet. A lead adds them on the Plan page.</p></div>}
+          <div className="labelled"><span>Due date <Opt /></span><DatePicker label="Due date" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'No date')} onChange={setDueV} mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined} /></div>
+        </div>
+        <div className="task-card-row">
+          <div className="labelled"><span>Owner <Opt /></span><Select label="Owner" value={who} options={personOptions(c.data.team, true, c.main, lead ? undefined : [c.actor.login])} onChange={(v) => { setWho(v); if (!v) setHelpers(''); }} /></div>
+          <div className="labelled"><span>Helpers <Opt /></span>
+            {who
+              ? <Select multi none="" label="Helpers" value={helpers.split(',').filter((h) => h && h !== who).join(',')} placeholder="Nobody" options={personOptions(c.data.team.filter((p) => p.login !== who), false, c.main)} onChange={(v) => setHelpers(String(v))} />
+              : <p className="task-card-note">Pick an owner first.</p>}
+          </div>
+        </div>
+        <label className="labelled"><span>Description <Opt /></span><textarea className="text-field" rows={3} value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} placeholder="What it is, and how you'll know it's done" /></label>
+        <label className="labelled"><span>Checklist <Opt /></span><textarea className="text-field" rows={3} value={checks} onChange={(e) => setChecks(e.target.value)} placeholder={'One step per line'} /></label>
+        {!lead && <p className="panel-note">As a member you can own a task yourself or leave it free. A lead can give it to someone else.</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <div className="form-actions"><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">Add task</button></div>
+      </form>
+    </>,
+    document.body,
   );
 }
 
@@ -668,49 +702,39 @@ function PrHistory({ main, list }: { main: string; list: DonePR[] }) {
 }
 
 // ---------------- Plan: timeline with a Today line, then a column per phase ----------------
-const short = (iso: string) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const stateIcon = (t: Task) => (t.state === 'done' ? '✓' : t.due && daysUntil(t.due) < 0 ? '!' : t.state === 'todo' ? '' : '•');
 
-function Timeline({ tasks, phases: raw }: { tasks: Task[]; phases: Phase[] }) {
-  const phases = planPhases(raw.filter((p) => p.due)); // a milestone with no due date has no place on a timeline
+/** The roadmap: the phases in order as equal steps, never a calendar, so 2 phases or 10 read the same.
+ * Phases come one after another; the work that runs side by side is the tasks inside a phase. */
+function PhaseSteps({ tasks, phases: raw }: { tasks: Task[]; phases: Phase[] }) {
+  const phases = planPhases(raw);
   if (!phases.length) return null;
-  const start = phases[0].start;
-  const lastDue = phases[phases.length - 1].due;
-  // At least two weeks wide, so a short plan reads as short bars, not one bar stretched across the page.
-  const end = [addDays(lastDue, 1), addDays(start, 14)].sort().at(-1)!;
-  const span = Math.max(1, daysBetween(start, end));
-  const pos = (iso: string) => Math.min(100, Math.max(0, (daysBetween(start, iso) / span) * 100));
-  const MIN = 2.5; // a 0-day phase still gets a visible bar
-  // Today outside the plan is said in words, so the line never sits on a phase it isn't in.
-  const before = daysBetween(store.snap.today, start) > 0;
-  const after = daysBetween(lastDue, store.snap.today) > 0;
+  const today = store.snap.today;
+  const stat = phases.map((p) => phaseStatus(p, tasks, today, p.start));
+  // You are here: the first phase that isn't finished (all done, or its deadline passed with nothing in it).
+  let here = phases.findIndex((p, i) => stat[i] !== 'Done' && !(stat[i] === 'No tasks' && p.due && daysUntil(p.due) < 0));
+  if (here < 0) here = phases.length - 1;
   return (
-    <div className="timeline" role="img" aria-label={`Timeline. Today is ${short(store.snap.today)}. ` + phases.map((p) => `${p.title}: ${phaseStatus(p, tasks, store.snap.today, p.start)}, deadline ${short(p.due)}`).join('. ')}>
-      {(before || after) && <p className="tl-outside">{before ? `The plan starts ${short(start)}, in ${daysBetween(store.snap.today, start)} days.` : `The plan ended ${short(lastDue)}, ${daysBetween(lastDue, store.snap.today)} days ago.`}</p>}
-      {/* One row per phase: its name on the left, its bar on the right, so two phases can never sit on each other. */}
-      <div className="tl-rows">
-        {phases.map((p, i) => {
-          const from = pos(p.start);
-          const width = Math.max(MIN, pos(addDays(p.due, 1)) - from);
-          const list = tasks.filter((t) => t.phase === p.number);
-          const done = list.filter((t) => t.state === 'done').length;
-          const st = phaseStatus(p, tasks, store.snap.today, p.start);
-          const left = Math.min(from, 100 - width);
-          const dateAfter = left + width < 86; // the deadline sits after the bar, or inside its end when there's no room
-          return (
-            <div key={p.number} className={`tl-row ${STATUS_TONE[st]}`}>
-              <div className="tl-name"><b>{i + 1}. {p.title}</b><span><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {done} of {list.length} done</span></div>
-              <div className="tl-lane">
-                <span className="tl-bar" style={{ left: `${left}%`, width: `${width}%` }}><span className="tl-fill" style={{ width: `${(done / Math.max(1, list.length)) * 100}%` }} /></span>
-                <span className={`tl-date${dateAfter ? '' : ' inside'}`} style={dateAfter ? { left: `calc(${left + width}% + 10px)` } : { right: `calc(${100 - left - width}% + 10px)` }}>{short(p.due)}</span>
-              </div>
-            </div>
-          );
-        })}
-        {!before && !after && <div className="tl-today-lane" aria-hidden="true"><div className="tl-today" style={{ left: `${pos(store.snap.today)}%` }}><span>Today</span></div></div>}
-      </div>
-      <div className="tl-axis" aria-hidden="true"><span>{short(start)}</span><span>{short(end)}</span></div>
-    </div>
+    <ol className="steps" aria-label="Phases in order">
+      {phases.map((p, i) => {
+        const list = tasks.filter((t) => t.phase === p.number);
+        const done = list.filter((t) => t.state === 'done').length;
+        const st = stat[i];
+        const past = i < here;
+        return (
+          <li key={p.number} className={`step ${STATUS_TONE[st]}${i === here ? ' here' : ''}${past ? ' past' : ''}`} aria-current={i === here ? 'step' : undefined}>
+            <span className="step-dot" aria-hidden="true">{st === 'Done' ? <Icon name="check" size={14} /> : i + 1}</span>
+            <span className="step-words">
+              {i === here && <span className="step-here">You are here</span>}
+              <b>{p.title}</b>
+              <span><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {p.due ? dueWord(p.due).replace('Due', 'Deadline') : 'No deadline'}</span>
+              <span className={`bar ${STATUS_TONE[st]}`} role="img" aria-label={`${done} of ${list.length} done`}><span style={{ width: `${(done / Math.max(1, list.length)) * 100}%` }} /></span>
+              <span className="step-count">{list.length ? `${done} of ${list.length} done` : 'No tasks yet'}</span>
+            </span>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -840,23 +864,16 @@ function MiniCard({ c, t }: { c: Ctx; t: Task }) {
   );
 }
 
-/** Tasks in no phase: a slim list under the phases, open ones only. Done ones wait behind a button. */
+/** Open tasks that aren't in a phase (made before any phase, by Claude, or left when a phase was removed).
+ * Done ones aren't here: they're in Tasks › Done. */
 function Unphased({ c, list }: { c: Ctx; list: Task[] }) {
-  const [showDone, setShowDone] = useState(false);
   const openOnes = list.filter((t) => t.state !== 'done').sort(byDue);
-  const doneOnes = list.filter((t) => t.state === 'done');
+  if (!openOnes.length) return null;
   return (
     <section className="panel unphased" aria-labelledby="unphased-title">
-      <PanelHead id="unphased-title" title="Not in a phase yet" count={openOnes.length || undefined}>
-        {doneOnes.length > 0 && <button type="button" className="link-btn" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>{showDone ? 'Hide done' : `Show ${doneOnes.length} done`}</button>}
-      </PanelHead>
-      {openOnes.length > 0 && <p className="unphased-line">{c.actor.role === 'lead' ? 'Open a task to put it in a phase.' : 'A lead puts these into phases.'}</p>}
-      {(openOnes.length > 0 || showDone) && (
-        <ul className="mini-cards unphased-list">
-          {openOnes.map((t) => <li key={t.number}><MiniCard c={c} t={t} /></li>)}
-          {showDone && doneOnes.map((t) => <li key={t.number}><MiniCard c={c} t={t} /></li>)}
-        </ul>
-      )}
+      <PanelHead id="unphased-title" title="Not in a phase yet" count={openOnes.length} />
+      <p className="unphased-line">{c.actor.role === 'lead' ? 'Open a task and pick its phase.' : 'A lead puts these into phases.'}</p>
+      <ul className="mini-cards unphased-list">{openOnes.map((t) => <li key={t.number}><MiniCard c={c} t={t} /></li>)}</ul>
     </section>
   );
 }
@@ -889,22 +906,7 @@ export function Plan(c: Ctx) {
             <li className="done">Done</li><li className="track">On track</li><li className="risk">At risk</li><li className="late">Late</li>
           </ul>
         </PanelHead>
-        <Timeline tasks={c.tasks} phases={c.data.phases} />
-        <ol className="tl-list">
-          {phases.map((p, i) => {
-            const st = phaseStatus(p, c.tasks, store.snap.today, p.start);
-            const list = c.tasks.filter((t) => t.phase === p.number);
-            const todayHere = daysUntil(p.due) >= 0 && (i === 0 || daysUntil(phases[i - 1].due) < 0);
-            return (
-              <li key={p.number} className={STATUS_TONE[st]}>
-                {todayHere && <span className="tl-list-today">Today · {short(store.snap.today)}</span>}
-                <span className="tl-dot" />
-                <b>{i + 1}. {p.title}</b>
-                <span><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {list.filter((t) => t.state === 'done').length} of {list.length} done · deadline {short(p.due)}</span>
-              </li>
-            );
-          })}
-        </ol>
+        <PhaseSteps tasks={c.tasks} phases={c.data.phases} />
       </section>
       <div className="phase-cols">
         {phases.map((p, i) => {

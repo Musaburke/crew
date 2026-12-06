@@ -8,7 +8,7 @@ const STEPS_ALL: Step[] = [
   { route: 'overview', target: '.tiles', title: 'Overview', text: 'The numbers first. Each tile opens its page. “Needs you” lists anything waiting on you, like a review or a note.' },
   { route: 'mine', target: '.main .panel', title: 'My tasks', text: 'Everything assigned to you, soonest first. Open a task to see its checklist, notes and history.' },
   { route: 'tasks', target: '.main .panel', title: 'Tasks', text: 'Take a free task, set your dates, or hand your work to someone. Other people’s tasks are locked; ask them, or a lead, to change them.' },
-  { route: 'plan', target: '.timeline', mobileTarget: '.tl-list', title: 'Plan', text: 'The phases on a timeline. The line marks today, and each phase says whether it is on track, at risk or late.' },
+  { route: 'plan', target: '.steps', title: 'Plan', text: 'The phases in order. “You are here” marks the current one, and each phase says whether it is on track, at risk or late.' },
   { route: 'members', target: '.map', title: 'Members', text: 'How the team connects: who shares a file, who asked who for a review, who works in the same area.' },
   { route: 'notes', target: '.note-tabs', title: 'Notes and handoffs', text: 'Notes for you, and the handoffs each Claude leaves when a chat ends, so nobody loses their place.' },
   { target: '.me .swatch', mobileTarget: '.mobile-top .swatch', title: 'Your colours', text: 'Pick a colour pair for yourself. Your teammates keep theirs, so everyone is easy to spot.' },

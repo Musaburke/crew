@@ -70,8 +70,10 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
 
   switch (a.name) {
     case 'createTask': {
-      const body = writeDue('', a.due);
-      const made = await gh.rest('POST', 'issues', { title: r.value.tasks.at(-1)!.title, body, assignees: a.assignee ? [a.assignee] : [], ...(a.phase ? { milestone: a.phase } : {}) });
+      const t = r.value.tasks.at(-1)!;
+      const text = [safeText(t.body || ''), (t.checklist || []).map((i) => `- [ ] ${safeText(i.text)}`).join('\n')].filter(Boolean).join('\n\n');
+      const body = writeWith(writeDue(text, a.due), t.assignee, t.helpers || [], []);
+      const made = await gh.rest('POST', 'issues', { title: t.title, body, assignees: t.assignee ? [t.assignee, ...(t.helpers || [])] : [], ...(a.phase ? { milestone: a.phase } : {}) });
       return { ...done, activity: `added #${made.number} ${made.title}`, number: made.number };
     }
     case 'setPlan': {

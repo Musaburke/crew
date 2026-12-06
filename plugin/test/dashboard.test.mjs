@@ -128,6 +128,15 @@ test('allowlist: issues, comments, milestones and the plan only', () => {
   assert.ok(!allowedQuery('mutation { deleteIssue(input: {issueId: "x"}) { clientMutationId } }'));
 });
 
+test('parseAction: a new task’s optional extras must have the right shape', () => {
+  const base = { name: 'createTask', title: 'x', assignee: null, due: null, phase: 0 };
+  assert.deepEqual(parseAction({ ...base, body: 'b', checklist: ['a'], helpers: ['cy'] }), { ...base, body: 'b', checklist: ['a'], helpers: ['cy'] });
+  assert.deepEqual(parseAction(base), base);
+  assert.equal(parseAction({ ...base, helpers: ['not a login'] }), null);
+  assert.equal(parseAction({ ...base, checklist: 'a' }), null);
+  assert.equal(parseAction({ ...base, body: 5 }), null);
+});
+
 test('parseAction: refuses anything but the known shapes', () => {
   assert.deepEqual(parseAction({ name: 'setDue', n: 3, due: '2026-12-10' }), { name: 'setDue', n: 3, due: '2026-12-10' });
   assert.equal(parseAction({ name: 'setDue', n: 3, due: 'soon' }), null);
@@ -185,6 +194,18 @@ test('perform: runs the rules on fresh data, then writes the smallest change', a
   ({ gh, writes } = fakeGitHub());
   out = await perform(gh, repo, { name: 'createPhase', title: 'Two', due: '2026-12-30', goal: '' }, { now: NOW });
   assert.equal(out.ok, false, 'only a lead adds phases');
+});
+
+test('perform: a new task with helpers, a description and a checklist is one issue', async () => {
+  let { gh, writes } = fakeGitHub();
+  let out = await perform(gh, repo, { name: 'createTask', title: 'Footer', assignee: 'ana', due: null, phase: 1 }, { now: NOW });
+  assert.equal(out.ok, false, 'ben, a member, can’t give a task to ana');
+  out = await perform(gh, repo, { name: 'createTask', title: 'Footer', assignee: 'ben', due: '2026-12-12', phase: 1, body: 'Links <!-- x -->', checklist: ['One', 'Two'], helpers: ['ana'] }, { now: NOW });
+  assert.equal(out.ok, true, out.error);
+  const [method, path, body] = writes.at(-1);
+  assert.equal(`${method} ${path}`, 'POST issues');
+  assert.deepEqual(body.assignees, ['ben', 'ana']);
+  assert.equal(body.body, '<!-- crew:with owner=ben -->\n<!-- crew:due 2026-12-12 -->\nLinks &lt;!-- x --&gt;\n\n- [ ] One\n- [ ] Two');
 });
 
 test('perform: a lead renames or removes a phase; a member can’t', async () => {

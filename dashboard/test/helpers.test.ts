@@ -1,7 +1,7 @@
 // Several people on one task: an owner, helpers, and helpers the owner made equal.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assign, can, onTask, ownsTask, setDue, setHelpers, setState, type Ctx, type Task } from '../../core/logic.ts';
+import { assign, can, createTask, onTask, ownsTask, setDue, setHelpers, setState, type Ctx, type Task } from '../../core/logic.ts';
 import { readWith, writeWith } from '../../core/markers.ts';
 
 const ctx: Ctx = {
@@ -60,4 +60,16 @@ test('the owner line in the issue body round-trips and leaves the rest alone', (
   const w = writeWith(body, 'amira', ['priya'], ['priya']);
   assert.deepEqual(readWith(w), { owner: 'amira', equal: ['priya'] });
   assert.equal(writeWith(w, 'amira', [], []), body);
+});
+
+test('new task: a member can own it and add helpers, but can’t give it to someone else', () => {
+  const ph = { ...ctx, phases: [{ number: 1, title: 'One', due: '2026-12-20', goal: '' }] };
+  const mine = createTask([], { title: 'Footer', assignee: 'amira', due: null, phase: 1, helpers: ['priya'], body: 'Links', checklist: ['a', ' ', 'b'] }, amira, ph);
+  assert.ok(mine.ok);
+  assert.deepEqual(mine.ok && mine.value[0].helpers, ['priya']);
+  assert.deepEqual(mine.ok && mine.value[0].checklist?.map((i) => i.text), ['a', 'b']);
+  assert.equal(createTask([], { title: 'Footer', assignee: 'priya', due: null, phase: 1 }, amira, ph).ok, false);
+  assert.equal(createTask([], { title: 'Footer', assignee: null, due: null, phase: 1, helpers: ['priya'] }, amira, ph).ok, false, 'helpers need an owner');
+  assert.equal(createTask([], { title: 'Footer', assignee: 'amira', due: null, phase: 0 }, amira, ph).ok, false, 'once there are phases, pick one');
+  assert.ok(createTask([], { title: 'Footer', assignee: 'priya', due: null, phase: 1, helpers: ['amira'] }, { login: 'jon', role: 'lead' }, ph).ok, 'a lead can give it to anyone');
 });

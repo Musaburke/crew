@@ -636,6 +636,39 @@ function createTask(tasks, input, actor, ctx) {
 		ok: false,
 		error: "That isn’t a real date."
 	};
+	const body = (input.body || "").replace(/\r\n?/g, "\n").trim();
+	if (body.length > 4e3) return {
+		ok: false,
+		error: `Keep the description under ${NOTE_MAX} characters.`
+	};
+	const checklist = (input.checklist || []).map((x) => cleanTitle(x)).filter(Boolean);
+	if (checklist.length > 30) return {
+		ok: false,
+		error: `Up to 30 checklist items.`
+	};
+	if (checklist.some((x) => x.length > 200)) return {
+		ok: false,
+		error: `Keep each checklist item under 200 characters.`
+	};
+	const helpers = [...new Set(input.helpers || [])];
+	if (helpers.length && !input.assignee) return {
+		ok: false,
+		error: "Pick an owner before adding helpers."
+	};
+	if (helpers.length > 5) return {
+		ok: false,
+		error: `Up to 5 people can help on one task.`
+	};
+	for (const h of helpers) {
+		if (!inTeam(ctx, h)) return {
+			ok: false,
+			error: `${h} isn’t on this team.`
+		};
+		if (h === input.assignee) return {
+			ok: false,
+			error: `${nameIn(ctx, h)} already owns this task.`
+		};
+	}
 	const number = tasks.reduce((m, t) => Math.max(m, t.number), 0) + 1;
 	const warning = dueWarning(input.due, phase, ctx.today);
 	const task = {
@@ -646,8 +679,13 @@ function createTask(tasks, input, actor, ctx) {
 		phase: phase?.number ?? 0,
 		area: input.area || "site",
 		state: "todo",
+		...helpers.length ? { helpers } : {},
+		...body ? { body } : {},
 		createdBy: actor.login,
-		checklist: [],
+		checklist: checklist.map((text) => ({
+			text,
+			done: false
+		})),
 		history: [{
 			when: stamp(ctx),
 			text: "created it",
@@ -1704,7 +1742,10 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 			title: a.title,
 			assignee: a.assignee,
 			due: a.due,
-			phase: a.phase
+			phase: a.phase,
+			body: a.body,
+			checklist: a.checklist,
+			helpers: a.helpers
 		}, actor, ctx));
 		case "postNote": return onNotes(b, postNote(b.notes, {
 			text: a.text,
@@ -1843,12 +1884,19 @@ function parseAction(x) {
 		}
 		case "createTask": {
 			const title = str(o.title, 400), assignee = who(o.assignee), due = date(o.due), phase = num(o.phase);
+			const body = o.body === void 0 ? void 0 : str(o.body, 4e3);
+			const strings = (v, max, len, re) => v === void 0 ? void 0 : Array.isArray(v) && v.length <= max && v.every((x) => typeof x === "string" && x.length <= len && (!re || re.test(x))) ? v : null;
+			const checklist = strings(o.checklist, 30, 200), helpers = strings(o.helpers, 8, 39, /^[A-Za-z0-9-]{1,39}$/);
+			if (body === null || checklist === null || helpers === null) return null;
 			return title !== null && assignee !== void 0 && due !== void 0 && phase !== null ? {
 				name: "createTask",
 				title,
 				assignee,
 				due,
-				phase
+				phase,
+				...body ? { body } : {},
+				...checklist?.length ? { checklist } : {},
+				...helpers?.length ? { helpers } : {}
 			} : null;
 		}
 		case "postNote": {
@@ -2176,11 +2224,12 @@ async function perform(gh, repo, a, opts = {}) {
 	};
 	switch (a.name) {
 		case "createTask": {
-			const body = writeDue("", a.due);
+			const t = r.value.tasks.at(-1);
+			const body = writeWith(writeDue([safeText(t.body || ""), (t.checklist || []).map((i) => `- [ ] ${safeText(i.text)}`).join("\n")].filter(Boolean).join("\n\n"), a.due), t.assignee, t.helpers || [], []);
 			const made = await gh.rest("POST", "issues", {
-				title: r.value.tasks.at(-1).title,
+				title: t.title,
 				body,
-				assignees: a.assignee ? [a.assignee] : [],
+				assignees: t.assignee ? [t.assignee, ...t.helpers || []] : [],
 				...a.phase ? { milestone: a.phase } : {}
 			});
 			return {

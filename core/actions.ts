@@ -8,7 +8,7 @@ export type ActionInput =
   | { name: 'cancelOffer'; n: number }
   | { name: 'setDue'; n: number; due: string | null }
   | { name: 'setPhase'; n: number; phase: number }
-  | { name: 'createTask'; title: string; assignee: string | null; due: string | null; phase: number }
+  | { name: 'createTask'; title: string; assignee: string | null; due: string | null; phase: number; body?: string; checklist?: string[]; helpers?: string[] }
   | { name: 'postNote'; text: string; to: string; about?: string; replyTo?: string }
   | { name: 'createPhase'; title: string; due: string; goal: string }
   /** n is the phase's milestone number. */
@@ -42,7 +42,7 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
     case 'cancelOffer': return onTasks(b, cancelOffer(b.tasks, a.n, actor, ctx));
     case 'setDue': return onTasks(b, setDue(b.tasks, a.n, a.due, actor, ctx));
     case 'setPhase': return onTasks(b, setPhase(b.tasks, a.n, a.phase, actor, ctx));
-    case 'createTask': return onTasks(b, createTask(b.tasks, { title: a.title, assignee: a.assignee, due: a.due, phase: a.phase }, actor, ctx));
+    case 'createTask': return onTasks(b, createTask(b.tasks, { title: a.title, assignee: a.assignee, due: a.due, phase: a.phase, body: a.body, checklist: a.checklist, helpers: a.helpers }, actor, ctx));
     case 'postNote': return onNotes(b, postNote(b.notes, { text: a.text, to: a.to, about: a.about, replyTo: a.replyTo }, actor, b.tasks, ctx));
     case 'setState': return onTasks(b, setState(b.tasks, a.n, a.state, actor, ctx, confirmed));
     case 'tick': return onTasks(b, tick(b.tasks, a.n, a.index, a.done, actor, ctx));
@@ -98,7 +98,13 @@ export function parseAction(x: unknown): ActionInput | null {
     case 'setPhase': { const phase = num(o.phase); return n !== null && phase !== null ? { name: 'setPhase', n, phase } : null; }
     case 'createTask': {
       const title = str(o.title, 400), assignee = who(o.assignee), due = date(o.due), phase = num(o.phase);
-      return title !== null && assignee !== undefined && due !== undefined && phase !== null ? { name: 'createTask', title, assignee, due, phase } : null;
+      // Optional extras: missing is fine, the wrong shape refuses the whole action.
+      const body = o.body === undefined ? undefined : str(o.body, 4000);
+      const strings = (v: unknown, max: number, len: number, re?: RegExp) => (v === undefined ? undefined : Array.isArray(v) && v.length <= max && v.every((x) => typeof x === 'string' && x.length <= len && (!re || re.test(x))) ? (v as string[]) : null);
+      const checklist = strings(o.checklist, 30, 200), helpers = strings(o.helpers, 8, 39, /^[A-Za-z0-9-]{1,39}$/);
+      if (body === null || checklist === null || helpers === null) return null;
+      return title !== null && assignee !== undefined && due !== undefined && phase !== null
+        ? { name: 'createTask', title, assignee, due, phase, ...(body ? { body } : {}), ...(checklist?.length ? { checklist } : {}), ...(helpers?.length ? { helpers } : {}) } : null;
     }
     case 'postNote': {
       const text = str(o.text, 8000), to = typeof o.to === 'string' && /^(all|[A-Za-z0-9-]{1,39}(,[A-Za-z0-9-]{1,39}){0,7})$/.test(o.to) ? o.to : null, about = o.about === undefined ? undefined : str(o.about, 300);
