@@ -179,6 +179,21 @@ Find the cheapest flight between two airports on a date, and show it plainly.
 - One issue per task, started with /crew:start
 - Shared types live in src/lib/types.ts: talk first before changing them`;
 
+/** Earlier saves of the plan, newest first, for the demo's Plan history. */
+const ago = (h: number) => new Date(Date.now() - h * 3600000).toISOString();
+export const demoPlanHistory = [
+  { sha: 'd3', by: 'jon', at: ago(5), message: 'Update the project plan', text: demoPlanDoc },
+  { sha: 'd2', by: 'jon', at: ago(52), message: 'Update the project plan', text: demoPlanDoc.replace('- Email alerts when a price drops\n', '').replace("- Prices in the traveller's currency", "- Prices in pounds") },
+  { sha: 'd1', by: 'amira', at: ago(140), message: 'Add the plan', text: `# Flight finder
+## Goal
+Find cheap flights.
+## In scope
+- Search by airports and date
+- Prices in pounds
+## Not now
+- Hotels and packages` },
+];
+
 export const demoActivity: Activity[] = [
   { who: 'amira', kind: 'commit', text: 'Show stops and flight time on each row', ago: 4 },
   { who: 'jon', kind: 'commit', text: 'Cache prices for 10 minutes', ago: 22 },

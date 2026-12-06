@@ -26,3 +26,17 @@ test('the plan is tidied, capped, and an unchanged save does nothing', () => {
   assert.equal(setPlanDoc('', 'x'.repeat(PLAN_MAX + 1), jon, ctx).ok, false);
   assert.equal(setPlanDoc('', 42, jon, ctx).ok, false);
 });
+
+test('a save based on an older plan is refused, so a teammate’s change is never overwritten', () => {
+  const r = setPlanDoc('# Theirs\n', '# Mine', jon, ctx, '# Before\n');
+  assert.equal(r.ok, false);
+  assert.match(r.ok ? '' : r.error || '', /changed the plan while you were editing/);
+  assert.ok(setPlanDoc('# Before\n', '# Mine', jon, ctx, '# Before').ok);
+});
+
+test('plan history diff marks added and removed lines', async () => {
+  const { diffLines } = await import('../../core/diff.ts');
+  assert.deepEqual(diffLines('a\nb\nc', 'a\nx\nc').map((l) => l.kind + l.text), ['samea', 'delb', 'addx', 'samec']);
+  assert.deepEqual(diffLines('', 'a').map((l) => l.kind), ['add']);
+  assert.deepEqual(diffLines('a', ''), [{ kind: 'del', text: 'a' }]);
+});

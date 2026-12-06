@@ -21,6 +21,7 @@ const ROUTES: [string, RegExp][] = [
   ['DELETE', /^issues\/comments\/\d+\/reactions\/\d+$/],
   // The written plan, and nothing else in the repo: read it, save it, or (when main is locked) propose it in a PR.
   ['GET', /^contents\/docs\/plan\.md(\?ref=[\w./-]+)?$/],
+  ['GET', /^commits\?path=docs\/plan\.md&per_page=\d{1,3}$/],
   ['PUT', /^contents\/docs\/plan\.md$/],
   ['GET', /^git\/ref\/heads\/[\w./-]+$/],
   ['POST', /^git\/refs$/],

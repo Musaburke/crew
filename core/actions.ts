@@ -16,7 +16,8 @@ export type ActionInput =
   | { name: 'deleteNote'; id: string }
   | { name: 'markRead'; id: string; read: boolean }
   | { name: 'setProfile'; display: string; colour: string | null }
-  | { name: 'setPlan'; text: string };
+  /** base: the plan as it was when the edit started, so a teammate's change in between is never overwritten. */
+  | { name: 'setPlan'; text: string; base?: string };
 export type ActionName = ActionInput['name'];
 
 export interface Board { tasks: Task[]; notes: Note[]; phases: Phase[]; planDoc?: string }
@@ -51,7 +52,7 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
       return r.ok ? { ...r, value: { ...b, phases: r.value } } : r;
     }
     case 'setPlan': {
-      const r = setPlanDoc(b.planDoc || '', a.text, actor, ctx);
+      const r = setPlanDoc(b.planDoc || '', a.text, actor, ctx, a.base);
       return r.ok ? { ...r, value: { ...b, planDoc: r.value } } : r;
     }
   }
@@ -85,7 +86,13 @@ export function parseAction(x: unknown): ActionInput | null {
       const replyTo = o.replyTo === undefined ? undefined : id(o.replyTo);
       return text !== null && to !== null && about !== null && replyTo !== null ? { name: 'postNote', text, to, ...(about ? { about } : {}), ...(replyTo ? { replyTo } : {}) } : null;
     }
-    case 'setPlan': { const text = str(o.text, 40000); return text !== null ? { name: 'setPlan', text } : null; }
+    case 'setPlan': {
+      const text = str(o.text, 40000);
+      if (text === null) return null;
+      if (o.base === undefined) return { name: 'setPlan', text };
+      const base = str(o.base, 40000);
+      return base !== null ? { name: 'setPlan', text, base } : null;
+    }
     case 'createPhase': {
       const title = str(o.title, 400), due = date(o.due), goal = str(o.goal ?? '', 1000);
       return title !== null && typeof due === 'string' && goal !== null ? { name: 'createPhase', title, due, goal } : null;

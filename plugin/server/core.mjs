@@ -10,6 +10,7 @@ var ROUTES = [
 	["POST", /^issues\/comments\/\d+\/reactions$/],
 	["DELETE", /^issues\/comments\/\d+\/reactions\/\d+$/],
 	["GET", /^contents\/docs\/plan\.md(\?ref=[\w./-]+)?$/],
+	["GET", /^commits\?path=docs\/plan\.md&per_page=\d{1,3}$/],
 	["PUT", /^contents\/docs\/plan\.md$/],
 	["GET", /^git\/ref\/heads\/[\w./-]+$/],
 	["POST", /^git\/refs$/],
@@ -748,7 +749,7 @@ function checkProfile(input) {
 }
 var PLAN_MAX = 4e4;
 /** A lead rewrites the written project plan (docs/plan.md). Members read it. */
-function setPlanDoc(current, text, actor, ctx) {
+function setPlanDoc(current, text, actor, ctx, base) {
 	const allowed = can(actor, "editPlan", null, ctx);
 	if (!allowed.ok) return {
 		ok: false,
@@ -757,6 +758,10 @@ function setPlanDoc(current, text, actor, ctx) {
 	if (typeof text !== "string") return {
 		ok: false,
 		error: "Write the plan first."
+	};
+	if (base !== void 0 && base.trim() !== current.trim()) return {
+		ok: false,
+		error: "Someone changed the plan while you were editing. Your draft is kept: copy what you need, press Cancel to see their version, then edit again."
 	};
 	const next = text.replace(/\r\n/g, "\n").replace(/\s+$/, "") + "\n";
 	if (next.length > 4e4) return {
@@ -1488,7 +1493,7 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 			} : r;
 		}
 		case "setPlan": {
-			const r = setPlanDoc(b.planDoc || "", a.text, actor, ctx);
+			const r = setPlanDoc(b.planDoc || "", a.text, actor, ctx, a.base);
 			return r.ok ? {
 				...r,
 				value: {
@@ -1570,9 +1575,16 @@ function parseAction(x) {
 		}
 		case "setPlan": {
 			const text = str(o.text, 4e4);
-			return text !== null ? {
+			if (text === null) return null;
+			if (o.base === void 0) return {
 				name: "setPlan",
 				text
+			};
+			const base = str(o.base, 4e4);
+			return base !== null ? {
+				name: "setPlan",
+				text,
+				base
 			} : null;
 		}
 		case "createPhase": {
@@ -2076,4 +2088,26 @@ function issuePatch(before, after, issue) {
 	if (after.phase !== before.phase) patch.milestone = after.phase || null;
 	return patch;
 }
-export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, stripMarkers, writeDue, writeTick };
+// ../core/plan.ts
+/** The last 30 saves of docs/plan.md on main, newest first. */
+async function planHistory(gh) {
+	return (await gh.rest("GET", "commits?path=docs/plan.md&per_page=30") || []).map((c) => ({
+		sha: String(c.sha),
+		by: c.author?.login || c.commit?.author?.name || "someone",
+		at: c.commit?.author?.date || c.commit?.committer?.date || "",
+		message: String(c.commit?.message || "").split("\n")[0].slice(0, 120)
+	}));
+}
+var fromB64 = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g, "")), (c) => c.charCodeAt(0)));
+/** docs/plan.md as it was at one commit; '' if the file did not exist there. */
+async function planAt(gh, sha) {
+	if (!/^[0-9a-f]{7,40}$/i.test(sha)) throw new GitHubError("That isn’t a version of the plan.", 400);
+	try {
+		const r = await gh.rest("GET", `contents/docs/plan.md?ref=${sha}`);
+		return r?.content ? fromB64(r.content) : "";
+	} catch (e) {
+		if (e instanceof GitHubError && e.status === 404) return "";
+		throw e;
+	}
+}
+export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, stripMarkers, writeDue, writeTick };

@@ -5,7 +5,8 @@ import { Icon } from './Icons';
 import { addDays, can, daysBetween, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
 import { type Activity, type Clash, type Note, type Person, type PR, type Task } from './demo';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
+import { PlanHistory } from './PlanHistory';
 import { Markdown } from './Markdown';
 import { useModal } from './useModal';
 import { store } from './store';
@@ -274,57 +275,145 @@ export function Overview(c: Ctx) {
   const inPhase = current ? tasks.filter((t) => t.phase === current.number) : [];
   const done = inPhase.filter((t) => t.state === 'done').length;
   const status = current ? phaseStatus(current, tasks, store.snap.today, current.start) : 'No tasks';
+  const layout = useLayout();
   const tiles = [
     { label: 'Needs you', value: items.length, to: 'overview', tone: 'accent', hint: 'Listed below' },
     { label: 'Due this week', value: week.length, to: 'mine', tone: '', hint: mineWeek === 1 ? '1 is yours' : `${mineWeek} are yours` },
     { label: 'Open pull requests', value: c.data.prs.length, to: 'prs', tone: '', hint: `${c.data.prs.filter((p) => p.reviewer === ME).length} waiting on you` },
     { label: 'Free tasks', value: unassigned.length, to: 'tasks/unassigned', tone: '', hint: 'Nobody has these yet' },
   ];
-  return (
-    <>
-      <PageHead icon="overview" title="Overview" desc="What needs you, and what the team did today." />
-      {c.setup}
+  const blocks: Record<Block, React.ReactNode> = {
+    tiles: (
       <div className="tiles">
         {tiles.map((t) => (
-          <a key={t.label} className={`tile ${t.tone}`} href={`#${t.to}`} onClick={(e) => { if (t.to === 'overview') { e.preventDefault(); document.getElementById('needs-title')?.scrollIntoView({ behavior: 'smooth' }); } }}>
+          <a key={t.label} className={`tile ${t.tone}`} href={`#${t.to}`} tabIndex={layout.editing ? -1 : undefined} onClick={(e) => { if (layout.editing) { e.preventDefault(); return; } if (t.to === 'overview') { e.preventDefault(); document.getElementById('needs-title')?.scrollIntoView({ behavior: 'smooth' }); } }}>
             <span className="tile-value">{t.value}</span>
             <span className="tile-label">{t.label}</span>
             <span className="tile-hint">{t.hint}</span>
           </a>
         ))}
       </div>
-      <div className="split">
-        <section className="panel" aria-labelledby="needs-title">
-          <PanelHead id="needs-title" title="Needs you" count={items.length} tone="accent" />
-          {items.length ? (
-            <ul className="needs-list">
-              {items.map((i) => <li key={i.key} className={i.tone}><i /><span>{i.text}</span><button type="button" className="link-btn" onClick={() => go(i.to)}>View</button></li>)}
-            </ul>
-          ) : <p className="empty">Nothing is waiting on you.</p>}
-        </section>
-        <section className="panel" aria-labelledby="act-title">
-          <PanelHead id="act-title" title="Team activity" />
-          <ul className="activity">
-            {activity.slice(0, 8).map((a, i) => (
-              <li key={i}>
-                <Avatar login={a.who} main={main} size={26} />
-                <span className="act-words"><b>{a.kind === 'handoff' ? `${firstName(a.who)}’s Claude` : nameOf(a.who)}</b> {a.text}</span>
-                <time>{a.ago ? agoWord(a.ago) : 'just now'}</time>
-              </li>
-            ))}
+    ),
+    needs: (
+      <section className="panel" aria-labelledby="needs-title">
+        <PanelHead id="needs-title" title="Needs you" count={items.length} tone="accent" />
+        {items.length ? (
+          <ul className="needs-list">
+            {items.map((i) => <li key={i.key} className={i.tone}><i /><span>{i.text}</span><button type="button" className="link-btn" onClick={() => go(i.to)}>View</button></li>)}
           </ul>
-        </section>
-      </div>
-      {current && <section className="panel phase-card" aria-labelledby="phase-title">
+        ) : <p className="empty">Nothing is waiting on you.</p>}
+      </section>
+    ),
+    activity: (
+      <section className="panel" aria-labelledby="act-title">
+        <PanelHead id="act-title" title="Team activity" />
+        <ul className="activity">
+          {activity.slice(0, 8).map((a, i) => (
+            <li key={i}>
+              <Avatar login={a.who} main={main} size={26} />
+              <span className="act-words"><b>{a.kind === 'handoff' ? `${firstName(a.who)}’s Claude` : nameOf(a.who)}</b> {a.text}</span>
+              <time>{a.ago ? agoWord(a.ago) : 'just now'}</time>
+            </li>
+          ))}
+        </ul>
+      </section>
+    ),
+    phase: current ? (
+      <section className="panel phase-card" aria-labelledby="phase-title">
         <PanelHead id="phase-title" title={`Current phase: ${current.title}`}>
           <button type="button" className="link-btn" onClick={() => go('plan')}>Open plan</button>
         </PanelHead>
         <p className="panel-note"><span className={`status ${STATUS_TONE[status]}`}>{status}</span> {current.goal} {dueWord(current.due).replace('Due', 'Deadline')}.</p>
         <div className={`bar ${STATUS_TONE[status]}`} role="img" aria-label={`${done} of ${inPhase.length} tasks done`}><span style={{ width: `${(done / Math.max(1, inPhase.length)) * 100}%` }} /></div>
         <p className="bar-words">{done} of {inPhase.length} tasks done</p>
-      </section>}
+      </section>
+    ) : null,
+  };
+  return (
+    <>
+      <PageHead icon="overview" title="Overview" desc="What needs you, and what the team did today.">
+        {layout.editing ? (
+          <>
+            {!layout.isDefault && <button type="button" className="link-btn" onClick={layout.reset}>Reset</button>}
+            <button type="button" className="btn small" onClick={() => layout.setEditing(false)}>Done</button>
+          </>
+        ) : <button type="button" className="link-btn ov-custom" onClick={() => layout.setEditing(true)}><Icon name="layout" size={16} /> Customise</button>}
+      </PageHead>
+      {layout.editing && <p className="ov-hint" role="status">Move blocks up or down, or hide the ones you don’t need. Only you see this layout.</p>}
+      {c.setup}
+      <OverviewBlocks layout={layout} blocks={blocks} />
     </>
   );
+}
+
+/** The Overview's blocks, in the person's own order. Saved in this browser for this repo and person only. */
+type Block = 'tiles' | 'needs' | 'activity' | 'phase';
+const BLOCKS: Block[] = ['tiles', 'needs', 'activity', 'phase'];
+const BLOCK_NAME: Record<Block, string> = { tiles: 'The numbers', needs: 'Needs you', activity: 'Team activity', phase: 'Current phase' };
+/** Needs you is the point of the page: it can move, never hide. */
+const KEEP: Block[] = ['needs'];
+type Layout = ReturnType<typeof useLayout>;
+
+function useLayout() {
+  const key = `crew:overview:${store.snap.repo.owner}/${store.snap.repo.name}:${ME}`;
+  const read = () => {
+    try {
+      const v = JSON.parse(localStorage.getItem(key) || 'null');
+      const order = Array.isArray(v?.order) ? (v.order as string[]).filter((b): b is Block => BLOCKS.includes(b as Block)) : [];
+      const full = [...new Set([...order, ...BLOCKS])];
+      const hidden = Array.isArray(v?.hidden) ? (v.hidden as string[]).filter((b): b is Block => BLOCKS.includes(b as Block) && !KEEP.includes(b as Block)) : [];
+      return { order: full, hidden };
+    } catch { return { order: BLOCKS, hidden: [] as Block[] }; }
+  };
+  const [state, setState] = useState(read);
+  const [editing, setEditing] = useState(false);
+  // A smooth swap where the browser can do it; an instant one on reduced motion or older browsers.
+  const change = (next: { order: Block[]; hidden: Block[] }) => {
+    const apply = () => { setState(next); localStorage.setItem(key, JSON.stringify(next)); };
+    const doc = document as Document & { startViewTransition?: (f: () => void) => unknown };
+    if (!doc.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return apply();
+    const t = doc.startViewTransition(() => flushSync(apply)) as { ready?: Promise<void>; finished?: Promise<void>; updateCallbackDone?: Promise<void> } | undefined;
+    // A skipped animation (tab hidden, a quick second click) is fine: the change itself has already happened.
+    t?.ready?.catch(() => {}); t?.finished?.catch(() => {}); t?.updateCallbackDone?.catch(() => {});
+  };
+  const move = (b: Block, by: -1 | 1) => {
+    const o = [...state.order]; const i = o.indexOf(b); const j = i + by;
+    if (j < 0 || j >= o.length) return;
+    [o[i], o[j]] = [o[j], o[i]];
+    change({ ...state, order: o });
+  };
+  const toggle = (b: Block) => change({ ...state, hidden: state.hidden.includes(b) ? state.hidden.filter((x) => x !== b) : [...state.hidden, b] });
+  const reset = () => { change({ order: BLOCKS, hidden: [] }); };
+  const isDefault = state.order.join() === BLOCKS.join() && !state.hidden.length;
+  return { ...state, editing, setEditing, move, toggle, reset, isDefault };
+}
+
+function OverviewBlocks({ layout, blocks }: { layout: Layout; blocks: Record<Block, React.ReactNode> }) {
+  const shown = layout.order.filter((b) => blocks[b] && (layout.editing || !layout.hidden.includes(b)));
+  const one = (b: Block) => {
+    if (!layout.editing) return <div key={b} className="ov-block" style={{ viewTransitionName: `ov-${b}` } as React.CSSProperties}>{blocks[b]}</div>;
+    const i = shown.indexOf(b);
+    const off = layout.hidden.includes(b);
+    return (
+      <div key={b} className={`ov-block editing${off ? ' off' : ''}`} style={{ viewTransitionName: `ov-${b}` } as React.CSSProperties}>
+        <div className="ov-bar" role="group" aria-label={BLOCK_NAME[b]}>
+          {off && <span className="ov-off">Hidden: {BLOCK_NAME[b]}</span>}
+          <button type="button" className="ov-btn" onClick={() => layout.move(b, -1)} disabled={i === 0} aria-label={`Move ${BLOCK_NAME[b]} up`}><Icon name="up" size={16} /></button>
+          <button type="button" className="ov-btn" onClick={() => layout.move(b, 1)} disabled={i === shown.length - 1} aria-label={`Move ${BLOCK_NAME[b]} down`}><Icon name="down" size={16} /></button>
+          {!KEEP.includes(b) && <button type="button" className="ov-btn text" onClick={() => layout.toggle(b)} aria-pressed={off}>{off ? 'Show' : 'Hide'}</button>}
+        </div>
+        <div className="ov-content" inert aria-hidden={off || undefined}>{blocks[b]}</div>
+      </div>
+    );
+  };
+  // Needs you and Team activity sit side by side when they are next to each other, as they do by default.
+  const out: React.ReactNode[] = [];
+  for (let i = 0; i < shown.length; i++) {
+    const a = shown[i], b = shown[i + 1];
+    if (b && ((a === 'needs' && b === 'activity') || (a === 'activity' && b === 'needs'))) { out.push(<div key={`${a}-${b}`} className="split">{one(a)}{one(b)}</div>); i++; }
+    else out.push(one(a));
+  }
+  return <>{out}</>;
 }
 
 // ---------------- My tasks ----------------
@@ -646,26 +735,47 @@ function PlanStart({ c, onAdd }: { c: Ctx; onAdd: () => void }) {
 /** The written project plan (docs/plan.md). Leads edit it here; saving commits it to main (a PR if main is locked). */
 function PlanDoc({ c }: { c: Ctx }) {
   const lead = c.actor.role === 'lead';
-  const [draft, setDraft] = useState<string | null>(null);
+  // An unsaved draft is kept in this browser, so closing the tab or a crash never loses a long edit.
+  const draftKey = `crew:plan-draft:${store.snap.repo.owner}/${store.snap.repo.name}`;
+  const [draft, setDraftState] = useState<string | null>(null);
+  const [restored, setRestored] = useState(false);
   const [error, setError] = useState('');
-  const save = () => { const e = c.act({ name: 'setPlan', text: draft || '' }); if (e) setError(e); else { setDraft(null); setError(''); } };
+  const [history, setHistory] = useState(false);
+  const [discard, setDiscard] = useState(false);
+  const [base, setBase] = useState('');
+  const setDraft = (v: string | null) => { setDraftState(v); setDiscard(false); if (v === null || v === c.data.planDoc) localStorage.removeItem(draftKey); else localStorage.setItem(draftKey, v); };
+  const startEdit = () => { const kept = localStorage.getItem(draftKey); setRestored(!!kept && kept !== c.data.planDoc); setDraftState(kept ?? c.data.planDoc); setBase(c.data.planDoc); };
+  const dirty = draft !== null && draft !== c.data.planDoc;
+  const cancel = () => {
+    if (error) { setDraftState(null); setError(''); setRestored(false); return; } // after a clash the draft stays stored, ready for the next Edit
+    if (dirty && !discard) { setDiscard(true); return; }
+    setDraft(null); setError(''); setRestored(false);
+  };
+  const save = () => { const e = c.act({ name: 'setPlan', text: draft || '', base }); if (e) setError(e); else { setDraft(null); setError(''); setRestored(false); } };
   return (
     <section className="panel plan-doc" aria-labelledby="doc-title">
       <PanelHead id="doc-title" title="Project plan">
-        {lead ? (draft === null && <button type="button" className="link-btn" onClick={() => setDraft(c.data.planDoc)}>{c.data.planDoc ? 'Edit' : 'Write the plan'}</button>) : <span className="panel-aside">Only a lead can change the plan</span>}
+        {draft === null && (
+          <span className="plan-doc-links">
+            {c.data.planDoc && <button type="button" className="link-btn" onClick={() => setHistory(true)}>History</button>}
+            {lead ? <button type="button" className="link-btn" onClick={startEdit}>{c.data.planDoc ? 'Edit' : 'Write the plan'}</button> : <span className="panel-aside">Only a lead can change it</span>}
+          </span>
+        )}
       </PanelHead>
       {draft !== null ? (
         <div className="plan-edit">
           <label className="sr-only" htmlFor="plan-text">Project plan</label>
-          <textarea id="plan-text" value={draft} onChange={(e) => setDraft(e.target.value)} rows={14} autoFocus placeholder={'What you are building, for whom, and by when.\n\n## Goals\n- …'} />
+          {restored && <p className="panel-note">Picked up your unsaved draft from last time.</p>}
+          <textarea id="plan-text" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }} rows={14} autoFocus placeholder={'What you are building, for whom, and by when.\n\n## Goals\n- …'} />
           <p className="panel-note">Markdown works: # for headings, - for lists. Saving updates docs/plan.md for the whole team.</p>
           {error && <p className="form-error" role="alert">{error}</p>}
           <div className="form-actions">
-            <button type="button" className="btn-quiet small" onClick={() => { setDraft(null); setError(''); }}>Cancel</button>
-            <button type="button" className="btn small" onClick={save}>Save plan</button>
+            <button type="button" className="btn-quiet small" onClick={cancel}>{discard ? 'Throw away changes?' : 'Cancel'}</button>
+            <button type="button" className="btn small" onClick={save} title="Save (⌘ Enter)">Save plan</button>
           </div>
         </div>
       ) : c.data.planDoc ? <Markdown text={c.data.planDoc} /> : <p className="panel-note">{lead ? 'No written plan yet. Write what you are building and by when, or tell Claude and it will draft one.' : 'No written plan yet.'}</p>}
+      {history && <PlanHistory live={c.live} main={c.main} lead={lead} current={c.data.planDoc} onRestore={(text) => c.act({ name: 'setPlan', text, base: c.data.planDoc })} onClose={() => setHistory(false)} />}
     </section>
   );
 }

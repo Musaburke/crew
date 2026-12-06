@@ -492,6 +492,8 @@ test('GitHub routes reach docs/plan.md and nothing else in the repo', () => {
   assert.ok(allowed('GET', 'contents/docs/plan.md'));
   assert.ok(allowed('GET', 'contents/docs/plan.md?ref=crew-plan-jon-abc'));
   assert.ok(allowed('PUT', 'contents/docs/plan.md'));
+  assert.ok(allowed('GET', 'commits?path=docs/plan.md&per_page=30'));
+  assert.ok(!allowed('GET', 'commits?path=src/secret.ts&per_page=30'));
   for (const p of ['contents/README.md', 'contents/docs/plan.md/../x', 'contents/.github/workflows/ci.yml', 'contents/docs/other.md']) assert.equal(allowed('PUT', p), false, p);
   assert.equal(allowed('DELETE', 'contents/docs/plan.md'), false);
   assert.equal(allowed('PUT', 'pulls/3/merge'), false);
@@ -501,6 +503,8 @@ test('parseAction takes a plan as text only, within the cap', () => {
   assert.deepEqual(parseAction({ name: 'setPlan', text: '# Hi' }), { name: 'setPlan', text: '# Hi' });
   assert.equal(parseAction({ name: 'setPlan', text: 7 }), null);
   assert.equal(parseAction({ name: 'setPlan', text: 'x'.repeat(40001) }), null);
+  assert.deepEqual(parseAction({ name: 'setPlan', text: 'a', base: 'b' }), { name: 'setPlan', text: 'a', base: 'b' });
+  assert.equal(parseAction({ name: 'setPlan', text: 'a', base: 3 }), null);
 });
 
 /** A fake GitHub that records every call. `protectedMain` refuses writes to main the way GitHub does. */

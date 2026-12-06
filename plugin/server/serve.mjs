@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { github, readSnapshot, perform, parseAction, GitHubError } from './core.mjs';
+import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt } from './core.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -50,6 +50,8 @@ export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toSt
       if (given.length !== key.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(key))) return send(401, { error: 'This dashboard link has expired. Ask Claude to open the dashboard again.' });
       try {
         if (req.method === 'GET' && url.pathname === '/api/snapshot') return send(200, await snapshot(url.searchParams.has('fresh')));
+        if (req.method === 'GET' && url.pathname === '/api/plan/history') return send(200, { versions: await planHistory(gh) });
+        if (req.method === 'GET' && url.pathname === '/api/plan/version') return send(200, { text: await planAt(gh, url.searchParams.get('sha') || '') });
         if (req.method === 'POST' && url.pathname === '/api/action') {
           const body = await readBody(req);
           const action = parseAction(body?.action);
