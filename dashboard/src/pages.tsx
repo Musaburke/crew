@@ -803,21 +803,41 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const box = useRef<HTMLTextAreaElement>(null);
-  const end = useRef<HTMLLIElement>(null);
+  const list = useRef<HTMLOListElement>(null);
+  const toEnd = () => { const l = list.current; if (l) l.scrollTop = l.scrollHeight; };
   const canDelete = (x: Note) => !x.deleted && (x.who === ME || c.actor.role === 'lead');
   // On a phone the sheet fits the part of the screen you can see, so Safari's bars and the keyboard never cover the reply box.
   useEffect(() => {
     const vv = window.visualViewport, el = ref.current;
     if (!vv || !el) return;
-    const fit = () => { el.style.setProperty('--vv-h', `${vv.height}px`); el.style.setProperty('--vv-top', `${vv.offsetTop}px`); };
+    const fit = () => {
+      // Keep the newest message in view when the keyboard opens or closes, if you were reading the end.
+      const l = list.current, atEnd = !l || l.scrollHeight - l.scrollTop - l.clientHeight < 80;
+      el.style.setProperty('--vv-h', `${vv.height}px`); el.style.setProperty('--vv-top', `${vv.offsetTop}px`);
+      if (atEnd) requestAnimationFrame(toEnd);
+    };
     fit();
     vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit);
-    return () => { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); };
+    // iPhone drags the page behind any touch that isn't scrolling something: only the message list and the reply box may move.
+    const onTouch = (e: TouchEvent) => {
+      const t = e.target as HTMLElement;
+      const l = list.current;
+      if (t.closest('textarea')) return;
+      if (l && l.contains(t) && l.scrollHeight > l.clientHeight) return;
+      if (e.cancelable) e.preventDefault();
+    };
+    document.addEventListener('touchmove', onTouch, { passive: false });
+    return () => { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); document.removeEventListener('touchmove', onTouch); };
   }, [ref]);
   // Opening a thread reads it: everything unread is marked read at once, and stays highlighted as new until you close it.
   const [fresh] = useState(() => new Set([n, ...replies].filter(unreadForMe).map((m) => m.id)));
   useEffect(() => { fresh.forEach((id) => c.act({ name: 'markRead', id, read: true })); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); if (reply) box.current?.focus(); }, [reply, replies.length]);
+  // Open at the newest message, like a chat. Reply focuses the box with a mouse; on a phone you tap it, so the keyboard
+  // doesn't cover the conversation the moment it opens.
+  useEffect(() => { toEnd(); }, [replies.length]);
+  useEffect(() => { if (reply && matchMedia('(hover: hover)').matches) box.current?.focus({ preventScroll: true }); }, [reply]);
+  // The reply box grows with what you type, up to about five lines.
+  useEffect(() => { const b = box.current; if (!b) return; b.style.height = 'auto'; b.style.height = `${Math.min(b.scrollHeight, 132)}px`; }, [text]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('keydown', onKey);
@@ -826,7 +846,7 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
   const send = (e?: FormEvent) => {
     e?.preventDefault();
     if (!text.trim()) return;
-    const err = c.act({ name: 'postNote', text, to: 'all', replyTo: n.id });
+    const err = c.act({ name: 'postNote', text, to: 'all', replyTo: n.id }, undefined, { quiet: true });
     if (err) setError(err);
     else { setText(''); setError(''); }
   };
@@ -844,12 +864,13 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
           </div>
           <button type="button" className="close" onClick={onClose}>Close</button>
         </div>
-        <ol className="thread-msgs">
+        <ol ref={list} className="thread-msgs">
           {msgs.map((m, i) => (
-            <li key={m.id} ref={i === msgs.length - 1 ? end : undefined} className={`msg${m.who === ME ? ' mine' : ''}${fresh.has(m.id) ? ' unread' : ''}`} style={{ ['--c' as string]: colourOf(m.who, c.main) }}>
+            <li key={m.id} className={`msg${m.who === ME ? ' mine' : ''}${fresh.has(m.id) ? ' unread' : ''}`} style={{ ['--c' as string]: colourOf(m.who, c.main) }}>
               <Avatar login={m.who} main={c.main} size={28} />
               <div className="msg-body">
-                <span className="msg-who"><b>{m.who === ME ? 'You' : whoWrote(m)}</b> · {m.ago ? agoWord(m.ago) : 'just now'}{i === 0 && m.to !== 'all' ? ` · to ${m.to === ME ? 'you' : firstName(m.to)}` : ''}{fresh.has(m.id) && <em className="msg-new">New</em>}</span>
+                <span className="msg-who"><b>{m.who === ME ? 'You' : whoWrote(m)}</b> · {m.ago ? agoWord(m.ago) : 'just now'}{i === 0 && m.to !== 'all' ? ` · to ${m.to === ME ? 'you' : firstName(m.to)}` : ''}{fresh.has(m.id) && <em className="msg-new">New</em>}
+                  {canDelete(m) && <button type="button" className="msg-delete" onClick={() => c.act({ name: 'deleteNote', id: m.id })} aria-label={`Delete ${m.who === ME ? 'your' : `${whoWrote(m)}’s`} ${i === 0 ? 'note' : 'reply'}`}>Delete</button>}</span>
                 {m.deleted ? <p className="note-gone">{goneWord(m)}</p> : <>
                   {i === 0 ? <><p className="msg-title">{m.title}</p>{m.text && <p>{m.text}</p>}</> : <p>{[m.title, m.text].filter(Boolean).join('\n')}</p>}
                   {m.handoff && (
@@ -860,18 +881,13 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
                     </dl>
                   )}
                 </>}
-                {canDelete(m) && (
-                  <span className="msg-actions">
-                    {canDelete(m) && <button type="button" className="link-btn quiet" onClick={() => c.act({ name: 'deleteNote', id: m.id })} aria-label={`Delete ${m.who === ME ? 'your' : `${whoWrote(m)}’s`} ${i === 0 ? 'note' : 'reply'}`}>Delete</button>}
-                  </span>
-                )}
               </div>
             </li>
           ))}
         </ol>
         {n.deleted ? <p className="panel-note thread-closed">This note was deleted, so it can’t take replies.</p> : (
           <form className="thread-reply" onSubmit={send}>
-            <textarea ref={box} className="text-field" rows={2} value={text} placeholder={`Reply to ${people.filter((l) => l !== ME).map((l) => firstName(l)).join(', ') || 'the thread'}`} aria-label="Reply" aria-invalid={!!error}
+            <textarea ref={box} className="text-field" rows={1} value={text} placeholder={`Reply to ${people.filter((l) => l !== ME).map((l) => firstName(l)).join(', ') || 'the thread'}`} aria-label="Reply" aria-invalid={!!error}
               onChange={(e) => { setText(e.target.value); setError(''); }}
               onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(); }} />
             <button className="btn small" type="submit" disabled={!text.trim()}>Send</button>

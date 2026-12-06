@@ -294,8 +294,10 @@ export function App() {
     if (!r.ok) return r.error || 'Something is missing.';
     if (r.unchanged) return null;
     setNotes(r.value.notes);
-    const quiet = a.name === 'markRead'; // reading a note is yours alone: no toast, no activity line
-    if (!quiet) log('note', r.activity);
+    // Reading a note is yours alone: no toast. A reply sent from the thread shows up in the chat itself, so no toast
+    // there either (a failure still shows).
+    const quiet = a.name === 'markRead' || (a.name === 'postNote' && Boolean(a.replyTo) && Boolean(opts.quiet));
+    if (a.name !== 'markRead') log('note', r.activity);
     if (live) { save(a, true, undefined, r, opts.undo ? undefined : { before, after: r.value }, quiet); return null; }
     if (quiet) return null;
     if (a.name === 'postNote') {
