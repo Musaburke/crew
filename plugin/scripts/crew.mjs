@@ -17,7 +17,7 @@ const argv = process.argv.slice(2);
 const cmd = argv[0];
 const flag = (name) => argv.includes(`--${name}`);
 const opt = (name) => { const i = argv.indexOf(`--${name}`); return i > -1 ? argv[i + 1] : undefined; };
-const pos = argv.slice(1).filter((a, i, all) => !a.startsWith('--') && !(all[i - 1] || '').match(/^--(note-file|answers|title)$/));
+const pos = argv.slice(1).filter((a, i, all) => !a.startsWith('--') && !(all[i - 1] || '').match(/^--(note-file|answers|title|to|about|reply|file)$/));
 
 const say = (s = '') => process.stdout.write(`${s}\n`);
 function fail(msg, code = 1) { say(msg); process.exit(code); }
@@ -507,6 +507,34 @@ const commands = {
     say(`Created ${made.phases} phase${made.phases === 1 ? '' : 's'} and ${made.tasks} task${made.tasks === 1 ? '' : 's'}${made.reused ? ` (${made.reused} already there, kept)` : ''}. They show in the dashboard within 30 seconds.\n${lines.join('\n')}`);
   },
 
+  /** Leave a note on the crew board: crew note "<text>" --to <login|all> [--about #N] [--reply <id>].
+   * A note to one person @mentions them, so GitHub notifies them. If GitHub can't be reached it waits in the outbox. */
+  async note() {
+    need(root);
+    const text = pos.join(' ').trim() || (opt('file') ? fs.readFileSync(opt('file'), 'utf8') : '');
+    const to = String(opt('to') || '').replace(/^@/, '');
+    if (!text || (!to && !opt('reply'))) fail('Usage: crew note "<text>" --to <github login|all> [--about #N] [--reply <note id>]');
+    const leaks = findSecretsInText(text);
+    if (leaks.length) fail(`Not posted: the note looks like it holds a secret (${leaks.map((l) => l.kind).join(', ')}). Notes are readable by everyone with access to the repo.`, 8);
+    const about = opt('about') ? `#${String(opt('about')).replace(/^#/, '')}` : undefined;
+    const notes = await import('./notes.mjs');
+    const entry = { cid: notes.newCid(), kind: 'note', text, to: to || 'all', ...(about ? { about } : {}), ...(opt('reply') ? { replyTo: String(opt('reply')) } : {}) };
+    const r = await notes.send(root, entry);
+    if (r.ok) return say(`Posted to the crew board${to && to !== 'all' ? ` (GitHub will notify ${to})` : ''}.`);
+    if (!r.keep) fail(`Not posted: ${r.error}`);
+    notes.queue(root, entry);
+    say(`GitHub couldn't be reached (${r.error}). Saved in the outbox; crew sends it at the next chat start, never twice.`);
+  },
+
+  /** Send whatever is waiting in the outbox (notes and handoffs that failed). Session start runs this. */
+  async outbox() {
+    if (!root || !loadConfig(root)) return;
+    const notes = await import('./notes.mjs');
+    if (flag('list')) return say(JSON.stringify(notes.readOutbox(root), null, 2));
+    const r = await notes.flush(root);
+    if (process.stdout.isTTY || flag('verbose')) say(`Sent ${r.sent}; ${r.left} still waiting.`);
+  },
+
   /** Is this computer ready for crew? Prints nothing but "ready" when it is. */
   async ready() {
     const r = readiness();
@@ -590,6 +618,10 @@ Commands:
                     (asks before running new or changed crew.json commands: --trust-commands)
   merge [--urgent]  squash-merge your approved, green PR
   guard [mode]      ask | warn | off, for edits outside your area
+  note "<text>" --to <login|all> [--about #N] [--reply <id>]
+                    leave a note on the crew board (one person gets a GitHub ping)
+  outbox            send notes and handoffs that could not be posted yet
+  dashboard         open the team dashboard
   labels            create crew's GitHub labels
   doctor            check your setup
   statusline --install | --uninstall

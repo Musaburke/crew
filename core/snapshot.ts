@@ -249,9 +249,12 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     const readBy = [...eyes.keys()].filter((l) => isTeam(l) && l !== lower(who)).map((l) => canon(l)!);
     const deleted = m.attrs.deleted === '1';
     const replyTo = /^\d{1,15}$/.test(m.attrs.reply || '') ? m.attrs.reply : undefined;
+    const body = rest.join('\n').trim();
+    const handoff = kind === 'handoff' && !deleted ? readHandoff(body) : undefined;
+    const cid = /^[a-z0-9]{6,32}$/.test(m.attrs.cid || '') ? m.attrs.cid : undefined;
     notes.push({
-      id, kind, who: who!, to, about: m.attrs.about || undefined, title: deleted ? '' : first.trim().slice(0, 90) || 'Note', text: deleted ? '' : rest.join('\n').trim(), ago: minutesAgo(c.createdAt, now),
-      ...(m.attrs.by === 'claude' ? { claude: true } : {}), ...(replyTo ? { replyTo } : {}), ...(readBy.length ? { readBy } : {}),
+      id, kind, who: who!, to, about: m.attrs.about || undefined, title: deleted ? '' : first.trim().slice(0, 90) || 'Note', text: deleted ? '' : body, ago: minutesAgo(c.createdAt, now),
+      ...(m.attrs.by === 'claude' ? { claude: true } : {}), ...(handoff ? { handoff } : {}), ...(cid ? { cid } : {}), ...(replyTo ? { replyTo } : {}), ...(readBy.length ? { readBy } : {}),
       ...(deleted ? { deleted: true, deletedBy: canon(c.editor?.login) || who! } : {}),
     });
     const text = deleted ? 'deleted a note' : kind === 'handoff' ? 'left a handoff' : replyTo ? 'replied to a note' : `left a note${to === 'all' ? '' : ` for ${team.get(lower(to))?.name || to}`}`;
@@ -322,4 +325,14 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     activity: activity.slice(0, 40), planDoc: r.plan?.text || '', branches: (r.refs?.nodes || []).map((b: any) => b.name), board: boardIssue?.number ?? null, problems,
   };
   return { snap, raw };
+}
+
+/** A handoff's three parts, from lines that start "Done:", "Next:" and "Watch out:". Changed and Uncommitted lines
+ * join Done and Watch out, so the dashboard's three headings hold everything. */
+export function readHandoff(text: string): { done: string; next: string; watch: string } | undefined {
+  const get = (label: string) => new RegExp(`^${label}:\\s*(.*)$`, 'mi').exec(text)?.[1].trim() || '';
+  const done = [get('Done'), get('Changed') && `Changed: ${get('Changed')}`].filter(Boolean).join(' · ');
+  const watch = [get('Watch out'), get('Uncommitted') && `Not committed yet: ${get('Uncommitted')}`].filter(Boolean).join(' · ');
+  const next = get('Next');
+  return done || next || watch ? { done: done || '—', next: next || '—', watch: watch || 'Nothing.' } : undefined;
 }

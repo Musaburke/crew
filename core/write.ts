@@ -120,6 +120,62 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
   }
 }
 
+/** A note from the command line (crew note) or a chat's handoff. `cid` is a random id written into the marker, so a
+ * retry from the outbox finds the first try and never posts twice. Notes follow the same rules as the dashboard's.
+ * A handoff mentions nobody, and edits this person's last handoff on the same task if that one is under an hour old. */
+export interface CliNote { cid: string; kind: 'note' | 'handoff'; text: string; to: string; about?: string; replyTo?: string }
+export async function postOnce(gh: GitHub, repo: Repo, n: CliNote, opts: { now?: number } = {}): Promise<Outcome> {
+  if (!/^[a-z0-9]{6,32}$/.test(n.cid)) return { ok: false, error: 'A note needs a proper id.' };
+  const { snap, raw } = await readSnapshot(gh, repo, opts.now);
+  const already = snap.notes.find((x) => x.cid === n.cid);
+  if (already) return { ok: true, activity: 'already posted', id: already.id };
+  if (!raw.config) return { ok: false, error: 'This repo has no crew.json yet.' };
+  const members = membersOf(raw.config, raw.admins, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])));
+  const me = members.find((m) => m.login.toLowerCase() === snap.me.toLowerCase());
+  if (!me) return { ok: false, error: `You (${snap.me}) aren’t in this repo’s crew.json. Ask a lead to add you.` };
+  const actor = { login: me.login, role: me.role };
+  const ctx: Ctx = { today: snap.today, team: members, phases: snap.phases, now: new Date(opts.now ?? Date.now()).toISOString(), branches: snap.branches };
+  const text = n.text.replace(/\r\n?/g, '\n').trim();
+  if (n.kind === 'handoff') {
+    if (!text || text.length > 8000) return { ok: false, error: 'A handoff needs some text, up to 8000 characters.' };
+    const about = /^#\d{1,9}$/.test(n.about || '') ? n.about : undefined;
+    const last = snap.notes.find((x) => x.kind === 'handoff' && x.claude && !x.deleted && x.who.toLowerCase() === me.login.toLowerCase() && x.about === about && x.ago < 60);
+    const body = (t: string) => `${marker('note', { kind: 'handoff', to: 'all', about, by: 'claude', cid: n.cid })}\n${safeText(t)}`;
+    if (last) {
+      await gh.rest('PATCH', `issues/comments/${last.id}`, { body: body(mergeHandoff([last.title, last.text].join('\n'), text)) });
+      return { ok: true, activity: 'updated the handoff', id: last.id };
+    }
+    const board = await ensureBoard(gh, snap.board);
+    const made = await gh.rest('POST', `issues/${board}/comments`, { body: body(text) });
+    return { ok: true, activity: 'left a handoff', id: String(made.id) };
+  }
+  const r = runAction({ name: 'postNote', text, to: n.to, about: n.about, replyTo: n.replyTo }, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases }, actor, ctx);
+  if (!r.ok) return { ok: false, error: r.error || 'That note isn’t allowed.' };
+  const note = r.value.notes[0];
+  const board = await ensureBoard(gh, snap.board);
+  const ping = note.to !== 'all' ? `@${note.to} ` : '';
+  const made = await gh.rest('POST', `issues/${board}/comments`, { body: `${marker('note', { kind: 'note', to: note.to, about: note.about, reply: note.replyTo, cid: n.cid })}\n${ping}${safeText([note.title, note.text].filter(Boolean).join('\n'))}` });
+  return { ok: true, activity: r.activity, id: String(made.id) };
+}
+
+/** Two chats' handoffs on one task within the hour become one: commits and changed files add up, Next and Watch out
+ * come from the newer chat unless it wrote none, and Uncommitted is always the newer (it is what is left now). */
+export function mergeHandoff(older: string, newer: string): string {
+  const LABELS = ['Done', 'Next', 'Watch out', 'Changed', 'Uncommitted'];
+  const parse = (t: string) => Object.fromEntries(LABELS.map((l) => [l, new RegExp(`^${l}:\\s*(.*)$`, 'mi').exec(t)?.[1].trim() || '']));
+  const a = parse(older), b = parse(newer);
+  const empty = (v: string) => !v || /^(no commits this chat|not written down|nothing noted)/.test(v);
+  const out: Record<string, string> = {
+    Done: empty(a.Done) ? b.Done : empty(b.Done) ? a.Done : `${a.Done}; ${b.Done}`,
+    Next: empty(b.Next) ? a.Next || b.Next : b.Next,
+    'Watch out': empty(b['Watch out']) ? a['Watch out'] || b['Watch out'] : b['Watch out'],
+    Changed: [...new Set([a.Changed, b.Changed].filter(Boolean).flatMap((v) => v.split(', ')))].join(', '),
+    Uncommitted: b.Uncommitted,
+  };
+  const head = newer.split('\n')[0];
+  return [head, ...LABELS.filter((l) => out[l]).map((l) => `${l}: ${out[l].slice(0, 600)}`)].join('\n');
+}
+
 /** The crew board's number, making and pinning it first if the team has none yet. */
 async function ensureBoard(gh: GitHub, board: number | null): Promise<number> {
   if (board) return board;

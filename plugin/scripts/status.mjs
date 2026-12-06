@@ -1,6 +1,7 @@
 // Collects what everyone is doing from GitHub and git, finds clashes, and renders it as text.
 // Used by the session-start hook, the status line (through the cache), /crew:status and the CLI.
 import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, FENCE_START, FENCE_END } from './lib.mjs';
+import { readUnread } from './notes.mjs';
 
 const LIMIT = 100;
 const PR_FIELDS = 'number,title,author,headRefName,isDraft,files,reviewRequests,reviewDecision,reviews,statusCheckRollup,updatedAt,url,labels,body';
@@ -124,16 +125,18 @@ export async function collect(root, { fetch = true } = {}) {
   status.repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
   if (!status.me) return status;
 
-  const [prs, doing, upNext, unreviewed, merged] = await Promise.all([
+  const [prs, doing, upNext, unreviewed, merged, unread] = await Promise.all([
     gh(['pr', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', PR_FIELDS], root, 20000),
     gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,assignees,updatedAt,labels,url'], root, 20000)
       .then((l) => l && l.filter((i) => i.assignees.length && (i.labels || []).some((x) => STATE_LABELS.includes(x.name)))),
     // Filtered here, not with --search: GitHub's search index lags by minutes. Only issues a teammate wrote:
     // on a public repo anyone can open one, and its title reaches every teammate's Claude.
-    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,labels,url,assignees,author'], root, 20000).then((l) => l && l.filter((i) => !i.assignees.length && isTeam(cfg, i.author?.login) && !i.labels.some((x) => ['blocked', 'doing'].includes(x.name))).slice(0, 6)),
+    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,labels,url,assignees,author'], root, 20000).then((l) => l && l.filter((i) => !i.assignees.length && isTeam(cfg, i.author?.login) && !i.labels.some((x) => ['blocked', 'doing', 'crew:board'].includes(x.name))).slice(0, 6)),
     gh(['pr', 'list', '--state', 'merged', '--label', 'crew:unreviewed', '--limit', '10', '--json', 'number,title,author,url,mergedAt'], root),
     gh(['pr', 'list', '--state', 'merged', '--limit', '5', '--json', 'number,title,author,mergedAt,url'], root),
+    readUnread(root, status.me, (l) => isTeam(cfg, l), runAsync),
   ]);
+  status.unread = (unread || []).map((u) => ({ ...u, from: nameOf(cfg, u.from) }));
   if (!prs) status.problems.push('Could not read pull requests from GitHub (offline, or no access).');
   if ((prs || []).length >= LIMIT) status.problems.push(`Showing the ${LIMIT} most recent open pull requests only.`);
 
@@ -277,6 +280,8 @@ export function urgentItems(s) {
   for (const r of s.reviewsForMe || []) out.push({ key: `review:${r.number}`, text: `**Review for you:** PR #${r.number} ${t(r.title)}, by ${clean(r.by, 40)}. Run /crew:review ${r.number}.` });
   for (const r of s.ready || []) out.push({ key: `ready:${r.number}`, text: `**Ready to merge:** your PR #${r.number}. Run /crew:merge.` });
   for (const u of s.unreviewed || []) out.push({ key: `unreviewed:${u.number}`, text: `**Merged without review:** PR #${u.number} ${t(u.title)}, by ${clean(u.by, 40)}. Someone should review it.` });
+  for (const n of (s.unread || []).slice(0, 3)) out.push({ key: `note:${n.id}`, text: `**Note from ${clean(n.from, 40)}**${n.to === 'all' ? ' to everyone' : ''}: "${clean(n.title, 90)}". Say "open the dashboard" to read or reply.` });
+  if ((s.unread || []).length > 3) out.push({ key: `notes:${s.unread.map((n) => n.id).join(',')}`, text: `${s.unread.length - 3} more unread notes in the dashboard.` });
   const up = s.unpushed;
   if (up?.count && up.since && Date.now() - new Date(up.since).getTime() > UNPUSHED_MIN * 60000)
     out.push({ key: `unpushed:${s.branch}:${up.since}`, text: `**Unpushed work:** ${up.count} commit${up.count > 1 ? 's' : ''} on your branch since ${relativeTime(up.since)}. Push (git push) so the team can see it.` });
@@ -315,6 +320,7 @@ export function line(s) {
   if (s.unreviewed?.length) bits.push(`${s.unreviewed.length} merged unreviewed`);
   if (s.mainChanged?.length) bits.push(`⚠ ${s.main || 'main'} changed ${s.mainChanged[0].file.split('/').pop()}`);
   else if (s.sharedChanged?.length) bits.push(`shared ${s.sharedChanged[0].file.split('/').pop()} changed`);
+  if (s.unread?.length) bits.push(`✉ ${s.unread.length}`);
   if (s.unpushed?.count) bits.push(`${s.unpushed.count} unpushed`);
   if (s.behind > 0) bits.push(`${s.main || 'main'} +${s.behind}`);
   bits.push(`guard ${s.guard || 'ask'}`);

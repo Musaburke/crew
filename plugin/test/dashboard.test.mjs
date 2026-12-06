@@ -1,7 +1,8 @@
 // The dashboard's shared core (bundled into plugin/server/core.mjs) and the local server's safety checks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSnapshot, issuePatch, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf } from '../server/core.mjs';
+import { buildSnapshot, issuePatch, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff } from '../server/core.mjs';
+import { buildHandoff, readScratch, unreadFrom, flush, queue, readOutbox } from '../scripts/notes.mjs';
 import { start } from '../server/serve.mjs';
 import { opener, readiness } from '../scripts/crew.mjs';
 
@@ -374,4 +375,102 @@ test('round B: live undo: the opposite change, or none when there is no safe one
   assert.deepEqual(reverseOf({ name: 'postNote', text: 'x', to: 'all' }, b, b, '55'), { name: 'deleteNote', id: '55' });
   assert.equal(reverseOf({ name: 'createTask', title: 'x', assignee: null, due: null, phase: 1 }, b, b), null);
   assert.equal(reverseOf({ name: 'respond', n: 1, accept: true }, b, b), null);
+});
+
+test('round C: crew note posts once, pings one person, follows the dashboard rules', async () => {
+  let { gh, writes } = fakeGitHub();
+  let out = await postOnce(gh, repo, { cid: 'abc123def', kind: 'note', text: 'Pull main\nTypes changed', to: 'ana', about: '#1' }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.equal(writes[0][1], 'issues/9/comments');
+  assert.match(writes[0][2].body, /cid=abc123def/);
+  assert.match(writes[0][2].body, /\n@ana Pull main\nTypes changed$/);
+  assert.doesNotMatch(writes[0][2].body, /by=claude/, 'a note from crew note is the person’s own');
+
+  ({ gh, writes } = fakeGitHub());
+  out = await postOnce(gh, repo, { cid: 'abc123def', kind: 'note', text: 'Hi all', to: 'all' }, { now: NOW });
+  assert.doesNotMatch(writes[0][2].body, /\n@/, 'a note to everyone mentions nobody');
+
+  ({ gh, writes } = fakeGitHub());
+  out = await postOnce(gh, repo, { cid: 'abc123def', kind: 'note', text: 'x', to: 'mallory' }, { now: NOW });
+  assert.equal(out.ok, false, 'only teammates');
+  assert.equal(writes.length, 0);
+
+  const d = fixture();
+  d.repository.board.nodes[0].comments.nodes.push(comment(30, 'ben', `${marker('note', { kind: 'note', to: 'ana', cid: 'abc123def' })}\n@ana Pull main`));
+  ({ gh, writes } = fakeGitHub(d));
+  out = await postOnce(gh, repo, { cid: 'abc123def', kind: 'note', text: 'Pull main', to: 'ana' }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.equal(out.id, '30');
+  assert.equal(writes.length, 0, 'a retry finds the first try and posts nothing');
+});
+
+test('round C: a handoff mentions nobody and edits the last one under an hour old', async () => {
+  const text = 'Handoff on #1\nDone: Add search\nNext: wire results\nWatch out: flaky test\nChanged: src/a.ts\nUncommitted: src/b.ts (only on this computer)';
+  let { gh, writes } = fakeGitHub();
+  let out = await postOnce(gh, repo, { cid: 'h1h1h1h1', kind: 'handoff', text, to: 'all', about: '#1' }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.match(writes[0][2].body, /kind=handoff to=all about=%231 by=claude cid=h1h1h1h1/);
+  assert.doesNotMatch(writes[0][2].body, /\n@/);
+
+  const d = fixture();
+  d.repository.board.nodes[0].comments.nodes.push(comment(40, 'ben', `${marker('note', { kind: 'handoff', to: 'all', about: '#1', by: 'claude', cid: 'old0001' })}\nHandoff on #1\nDone: a`, '2026-12-06T11:30:00Z'));
+  ({ gh, writes } = fakeGitHub(d));
+  out = await postOnce(gh, repo, { cid: 'h2h2h2h2', kind: 'handoff', text, to: 'all', about: '#1' }, { now: NOW });
+  assert.deepEqual(writes.map((w) => [w[0], w[1]]), [['PATCH', 'issues/comments/40']], 'under an hour: the last handoff is edited');
+  assert.match(writes[0][2].body, /Done: a; Add search\n/, 'the earlier chat’s work is kept');
+
+  d.repository.board.nodes[0].comments.nodes.at(-1).createdAt = '2026-12-06T10:30:00Z';
+  ({ gh, writes } = fakeGitHub(d));
+  await postOnce(gh, repo, { cid: 'h3h3h3h3', kind: 'handoff', text, to: 'all', about: '#1' }, { now: NOW });
+  assert.equal(writes[0][0], 'POST', 'over an hour: a new one');
+
+  const { snap } = buildSnapshot(d, repo, NOW);
+  const h = snap.notes.find((n) => n.id === '40');
+  assert.deepEqual([h.kind, h.claude, h.cid], ['handoff', true, 'old0001']);
+  assert.deepEqual(readHandoff(text), { done: 'Add search · Changed: src/a.ts', next: 'wire results', watch: 'flaky test · Not committed yet: src/b.ts (only on this computer)' });
+});
+
+test('round C: handoffs only when the chat did work on a task branch', () => {
+  const base = { commits: [], changed: [], uncommitted: [], scratch: { next: '', watch: '' }, main: 'main' };
+  assert.equal(buildHandoff({ ...base, branch: 'ben/1-search' }), null, 'no work, no handoff');
+  assert.equal(buildHandoff({ ...base, branch: 'main', commits: ['x'] }), null, 'not on main');
+  assert.equal(buildHandoff({ ...base, branch: 'scratch', commits: ['x'] }), null, 'not on a non-task branch');
+  const h = buildHandoff({ ...base, branch: 'ben/1-search', commits: ['Add form', 'Add results'], changed: ['src/a.ts'], uncommitted: ['src/b.ts'], scratch: readScratch('- Next: style it\nWatch out: API is slow') });
+  assert.equal(h.about, '#1');
+  assert.equal(h.text, 'Handoff on #1\nDone: Add form; Add results\nNext: style it\nWatch out: API is slow\nChanged: src/a.ts\nUncommitted: src/b.ts (only on this computer)');
+});
+
+test('round C: unread counts notes to me or everyone, not mine, handoffs, read or old ones', () => {
+  const now = Date.parse('2026-12-06T12:00:00Z');
+  const c = (id, login, attrs, o = {}) => ({ databaseId: id, author: { login }, createdAt: '2026-12-06T10:00:00Z', body: `${marker('note', attrs)}\n@ben Hello there\nmore`, reactions: { nodes: [] }, ...o });
+  const team = (l) => ['ana', 'ben', 'cy'].includes(l);
+  const got = unreadFrom([
+    c(1, 'ana', { kind: 'note', to: 'ben' }),
+    c(2, 'cy', { kind: 'note', to: 'all' }),
+    c(3, 'ben', { kind: 'note', to: 'all' }),
+    c(4, 'ana', { kind: 'handoff', to: 'all' }),
+    c(5, 'ana', { kind: 'note', to: 'cy' }),
+    c(6, 'ana', { kind: 'note', to: 'ben' }, { reactions: { nodes: [{ user: { login: 'ben' } }] } }),
+    c(7, 'ana', { kind: 'note', to: 'ben', deleted: 1 }),
+    c(8, 'mallory', { kind: 'note', to: 'ben' }),
+    c(9, 'ana', { kind: 'note', to: 'ben' }, { createdAt: '2026-11-01T10:00:00Z' }),
+  ], 'ben', team, now);
+  assert.deepEqual(got.map((n) => [n.id, n.to, n.title]), [['1', 'you', 'Hello there'], ['2', 'all', 'Hello there']]);
+});
+
+test('round C: the outbox keeps what failed to send and drops what GitHub refused', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const os = await import('node:os');
+  const dir = mkdtempSync((await import('node:path')).join(os.tmpdir(), 'crew-outbox-'));
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  queue(dir, { cid: 'aaaaaa1', kind: 'note', text: 'a', to: 'all' });
+  queue(dir, { cid: 'bbbbbb2', kind: 'note', text: 'b', to: 'all' });
+  queue(dir, { cid: 'aaaaaa1', kind: 'note', text: 'a', to: 'all' });
+  assert.equal(readOutbox(dir).length, 2, 'queued once per id');
+  // No gh token / remote in a temp repo: every send is kept for later, never lost.
+  const r = await flush(dir);
+  assert.equal(r.sent, 0);
+  assert.equal(readOutbox(dir).length, 2);
+  assert.equal(readOutbox(dir)[0].tries, 1);
 });
