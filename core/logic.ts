@@ -16,14 +16,24 @@ export interface Task {
   createdBy?: string; body?: string; checklist?: { text: string; done: boolean }[]; history?: HistoryItem[]; branch?: string; pr?: number; offer?: Offer;
   /** GitHub's last-changed time for this issue: every write is checked against it, so nothing is overwritten silently. */
   updatedAt?: string; shared?: string[];
+  /** The last time someone said no to taking this, with their optional reason (shown to whoever asked). */
+  declined?: { by: string; from: string; reason: string; when: string };
+  /** When it was closed (done), for folding old notes into it. */
+  closedAt?: string;
 }
 export interface Phase { number: number; title: string; due: string; goal: string; start?: string }
 export interface Note {
   id: string; kind: 'decision' | 'note' | 'handoff'; who: string; to: string; about?: string; title: string; text: string; ago: number;
   handoff?: { done: string; next: string; watch: string }; claude?: boolean;
+  /** A reply points at the note it answers (always the first note of the thread: one level only). */
+  replyTo?: string;
+  /** Deleted notes stay as a placeholder, so their replies still have a home. */
+  deleted?: boolean; deletedBy?: string;
+  /** Who has marked it read (a 👀 reaction on GitHub). */
+  readBy?: string[];
 }
 export interface Ctx { today: string; team: Member[]; phases: Phase[]; now?: string; branches?: string[] }
-export type Action = 'assign' | 'take' | 'handoff' | 'setDue' | 'setPhase' | 'create' | 'editPlan' | 'postNote';
+export type Action = 'assign' | 'take' | 'handoff' | 'setDue' | 'setPhase' | 'create' | 'editPlan' | 'postNote' | 'setState' | 'tick';
 
 export type Change<T> =
   | { ok: true; value: T; activity: string; warning?: string; unchanged?: boolean }
@@ -33,6 +43,9 @@ export type Change<T> =
 export const TITLE_MAX = 120;
 export const NOTE_MAX = 4000;
 export const NOTE_TITLE_MAX = 90;
+export const REASON_MAX = 280;
+export const NAME_MAX = 40;
+export const STATES: TaskState[] = ['todo', 'doing', 'paused', 'review', 'done'];
 const ACTIVE: TaskState[] = ['doing', 'paused', 'review'];
 
 // ---------- dates ----------
@@ -59,7 +72,10 @@ export const historyText = (h: HistoryItem, name: (login: string) => string) => 
 /** Can this person do this? Always gives a plain reason when not. */
 export function can(actor: Actor, action: Action, task: Task | null, ctx: Ctx, to?: string | null): { ok: boolean; reason: string } {
   const yes = { ok: true, reason: '' };
-  if (task && task.state === 'done' && action !== 'postNote') return { ok: false, reason: 'This task is done, so it can’t be changed.' };
+  if (task && task.state === 'done' && action !== 'postNote') {
+    if (action === 'setState') return actor.role === 'lead' ? yes : { ok: false, reason: 'Only a lead can reopen a done task.' };
+    return { ok: false, reason: 'This task is done, so it can’t be changed.' };
+  }
   if (actor.role === 'lead') return yes;
   const owner = task?.assignee ?? null;
   const ownerName = nameIn(ctx, owner);
@@ -81,6 +97,10 @@ export function can(actor: Actor, action: Action, task: Task | null, ctx: Ctx, t
     case 'setDue':
       if (owner === actor.login) return yes;
       return { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change its date.` : 'Only a lead can set a date on a free task.' };
+    case 'setState':
+    case 'tick':
+      if (owner === actor.login) return yes;
+      return { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can ${action === 'tick' ? 'tick its checklist' : 'change its status'}.` : 'Nobody has this task yet. Take it first.' };
     case 'setPhase':
     case 'editPlan':
       return { ok: false, reason: 'Only a lead can change the plan.' };
@@ -160,7 +180,7 @@ export function assign(tasks: Task[], n: number, to: string | null, actor: Actor
 }
 
 /** The person asked answers a request: accept takes the task over, decline leaves it with its owner. */
-export function respondOffer(tasks: Task[], n: number, accept: boolean, actor: Actor, ctx: Ctx): Change<Task[]> {
+export function respondOffer(tasks: Task[], n: number, accept: boolean, actor: Actor, ctx: Ctx, reason = ''): Change<Task[]> {
   const t = find(tasks, n);
   if (!t) return { ok: false, error: `There is no task #${n}.` };
   if (!t.offer) return { ok: false, error: 'There is no request on this task any more.' };
@@ -168,8 +188,11 @@ export function respondOffer(tasks: Task[], n: number, accept: boolean, actor: A
   if (t.state === 'done') return { ok: false, error: 'This task is done, so it can’t be changed.' };
   const from = nameIn(ctx, t.offer.from);
   if (!accept) {
-    const activity = `said no to taking #${n} from ${from}`;
-    return { ok: true, value: replace(tasks, withHistory({ ...t, offer: undefined }, ctx, `said no to taking #${n} from {to}`, actor.login, t.offer.from)), activity };
+    const why = cleanTitle(reason);
+    if (why.length > REASON_MAX) return { ok: false, error: `Keep the reason under ${REASON_MAX} characters.` };
+    const activity = `said no to taking #${n} from ${from}${why ? `: ${why}` : ''}`;
+    const declined = { by: actor.login, from: t.offer.from, reason: why, when: stamp(ctx) };
+    return { ok: true, value: replace(tasks, withHistory({ ...t, offer: undefined, declined }, ctx, `said no to taking #${n} from {to}${why ? `: ${why}` : ''}`, actor.login, t.offer.from)), activity };
   }
   // The task may have moved on since the request was sent: a new owner, or the sender left the team.
   if (!offerCurrent(t, ctx)) return { ok: false, error: 'This request is out of date: the task changed since it was sent.' };
@@ -214,6 +237,43 @@ export function setPhase(tasks: Task[], n: number, phase: number, actor: Actor, 
   return { ok: true, value: replace(tasks, withHistory({ ...t, phase }, ctx, activity, actor.login)), activity, warning };
 }
 
+const STATE_WORDS: Record<TaskState, string> = { todo: 'set #N back to not started', doing: 'started #N', paused: 'paused #N', review: 'put #N up for review', done: 'marked #N done' };
+/**
+ * The owner or a lead changes a task's status. Done closes the issue and asks first if checklist items are left.
+ * Only a lead reopens a done task.
+ */
+export function setState(tasks: Task[], n: number, state: TaskState, actor: Actor, ctx: Ctx, confirmed = false): Change<Task[]> {
+  const t = find(tasks, n);
+  if (!t) return { ok: false, error: `There is no task #${n}.` };
+  if (!STATES.includes(state)) return { ok: false, error: 'That isn’t a status.' };
+  const allowed = can(actor, 'setState', t, ctx);
+  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  if (state === t.state) return { ok: true, value: tasks, activity: '', unchanged: true };
+  const left = (t.checklist || []).filter((i) => !i.done).length;
+  if (state === 'done' && left && !confirmed) {
+    return { ok: false, confirmTitle: `Mark #${n} done?`, confirmYes: 'Mark done', confirm: `${left} checklist item${left === 1 ? ' is' : 's are'} not ticked. Mark it done anyway?` };
+  }
+  const words = t.state === 'done' ? `reopened #${n}` : STATE_WORDS[state].replace('#N', `#${n}`);
+  const next = withHistory({ ...t, state, closedAt: state === 'done' ? stamp(ctx) : undefined }, ctx, words, actor.login);
+  return { ok: true, value: replace(tasks, next), activity: words };
+}
+
+/** Tick or untick one checklist line (the owner or a lead). Only that line of the issue body changes. */
+export function tick(tasks: Task[], n: number, index: number, done: boolean, actor: Actor, ctx: Ctx): Change<Task[]> {
+  const t = find(tasks, n);
+  if (!t) return { ok: false, error: `There is no task #${n}.` };
+  const list = t.checklist || [];
+  const item = list[index];
+  if (!item) return { ok: false, error: 'That checklist item isn’t there any more.' };
+  const allowed = can(actor, 'tick', t, ctx);
+  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  if (item.done === done) return { ok: true, value: tasks, activity: '', unchanged: true };
+  const label = item.text.length > 60 ? item.text.slice(0, 59) + '…' : item.text;
+  const activity = `${done ? 'ticked' : 'unticked'} “${label}” on #${n}`;
+  const next = withHistory({ ...t, checklist: list.map((x, i) => (i === index ? { ...x, done } : x)) }, ctx, activity, actor.login);
+  return { ok: true, value: replace(tasks, next), activity };
+}
+
 export const cleanTitle = (s: unknown) => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim() : '');
 
 export function createTask(tasks: Task[], input: { title: unknown; assignee: string | null; due: string | null; phase: number; area?: string }, actor: Actor, ctx: Ctx): Change<Task[]> {
@@ -238,10 +298,11 @@ export function createTask(tasks: Task[], input: { title: unknown; assignee: str
 }
 
 // ---------- notes ----------
-export function postNote(notes: Note[], input: { text: unknown; to: string; about?: string }, actor: Actor, tasks: Task[], ctx: Ctx): Change<Note[]> {
+export function postNote(notes: Note[], input: { text: unknown; to: string; about?: string; replyTo?: string }, actor: Actor, tasks: Task[], ctx: Ctx): Change<Note[]> {
   const raw = typeof input.text === 'string' ? input.text.replace(/\r\n?/g, '\n').trim() : '';
   if (!raw) return { ok: false, error: 'Write something first.' };
   if (raw.length > NOTE_MAX) return { ok: false, error: `Notes can be up to ${NOTE_MAX} characters.` };
+  if (input.replyTo) return reply(notes, raw, input.replyTo, actor, ctx);
   if (input.to !== 'all' && !inTeam(ctx, input.to)) return { ok: false, error: 'Pick who the note is for.' };
   if (input.to === actor.login) return { ok: false, error: 'Pick someone else, or Everyone.' };
   if (input.about?.startsWith('branch:')) {
@@ -257,8 +318,63 @@ export function postNote(notes: Note[], input: { text: unknown; to: string; abou
   const [first, ...rest] = raw.split('\n');
   const title = first.length > NOTE_TITLE_MAX ? first.slice(0, NOTE_TITLE_MAX - 1).trimEnd() + '…' : first;
   const text = (first.length > NOTE_TITLE_MAX ? first + '\n' : '') + rest.join('\n').trim();
-  const note: Note = { id: `n${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, kind: 'note', who: actor.login, to: input.to, about: input.about || undefined, title, text: text.trim(), ago: 0 };
+  const note: Note = { id: noteId(), kind: 'note', who: actor.login, to: input.to, about: input.about || undefined, title, text: text.trim(), ago: 0 };
   return { ok: true, value: [note, ...notes], activity: `left a note${input.to === 'all' ? '' : ` for ${nameIn(ctx, input.to)}`}` };
+}
+
+const noteId = () => `n${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+/** A reply joins the thread of the note it answers (one level: a reply to a reply joins the same thread). It goes
+ * to the note's author, or back to whoever the note was for when the author replies. */
+function reply(notes: Note[], raw: string, replyTo: string, actor: Actor, ctx: Ctx): Change<Note[]> {
+  const hit = notes.find((n) => n.id === replyTo);
+  const root = hit?.replyTo ? notes.find((n) => n.id === hit.replyTo) : hit;
+  if (!root) return { ok: false, error: 'That note isn’t there any more.' };
+  if (root.deleted) return { ok: false, error: 'That note was deleted, so it can’t take replies.' };
+  const back = root.who === actor.login ? root.to : root.who;
+  const to = back !== 'all' && back !== actor.login && inTeam(ctx, back) ? back : 'all';
+  const [first, ...rest] = raw.split('\n');
+  const title = first.length > NOTE_TITLE_MAX ? first.slice(0, NOTE_TITLE_MAX - 1).trimEnd() + '…' : first;
+  const text = ((first.length > NOTE_TITLE_MAX ? first + '\n' : '') + rest.join('\n')).trim();
+  const note: Note = { id: noteId(), kind: 'note', who: actor.login, to, about: root.about, title, text, ago: 0, replyTo: root.id };
+  return { ok: true, value: [note, ...notes], activity: `replied to ${root.who === actor.login ? 'their own note' : `${nameIn(ctx, root.who)}’s note`}` };
+}
+
+/** The author or a lead deletes a note. It stays as "deleted note" so its replies keep their place. */
+export function deleteNote(notes: Note[], id: string, actor: Actor, ctx: Ctx): Change<Note[]> {
+  const n = notes.find((x) => x.id === id);
+  if (!n) return { ok: false, error: 'That note isn’t there any more.' };
+  if (n.deleted) return { ok: true, value: notes, activity: '', unchanged: true };
+  if (n.who !== actor.login && actor.role !== 'lead') return { ok: false, error: `Only ${nameIn(ctx, n.who)} or a lead can delete this note.` };
+  const next = notes.map((x) => (x.id === id ? { ...x, deleted: true, deletedBy: actor.login, title: '', text: '', handoff: undefined } : x));
+  return { ok: true, value: next, activity: n.who === actor.login ? 'deleted a note' : `deleted ${nameIn(ctx, n.who)}’s note` };
+}
+
+/** Mark a note read or unread for yourself (a 👀 reaction on GitHub). Never edits the note. */
+export function markRead(notes: Note[], id: string, read: boolean, actor: Actor): Change<Note[]> {
+  const n = notes.find((x) => x.id === id);
+  if (!n || n.deleted) return { ok: false, error: 'That note isn’t there any more.' };
+  if (n.who === actor.login) return { ok: false, error: 'This is your own note.' };
+  const has = (n.readBy || []).includes(actor.login);
+  if (has === read) return { ok: true, value: notes, activity: '', unchanged: true };
+  const readBy = read ? [...(n.readBy || []), actor.login] : (n.readBy || []).filter((l) => l !== actor.login);
+  return { ok: true, value: notes.map((x) => (x.id === id ? { ...x, readBy } : x)), activity: read ? 'marked a note read' : 'marked a note unread' };
+}
+
+/** A display name (1–40 characters) and a colour. The GitHub login always shows under the name. */
+export function checkProfile(input: { name: unknown; colour: unknown }): Change<{ name: string; colour: string | null }> {
+  const name = cleanTitle(input.name);
+  if (!name) return { ok: false, error: 'Write a name.' };
+  if (name.length > NAME_MAX) return { ok: false, error: `Keep your name under ${NAME_MAX} characters.` };
+  const colour = input.colour == null ? null : typeof input.colour === 'string' && /^#[0-9a-f]{6}$/i.test(input.colour) ? input.colour.toLowerCase() : undefined;
+  if (colour === undefined) return { ok: false, error: 'That colour isn’t a colour.' };
+  return { ok: true, value: { name, colour }, activity: 'changed their profile' };
+}
+
+/** Notes about a task that has been done for 7 days or more fold into that task, off the Notes lists. */
+export function isFolded(n: Note, tasks: Task[], today: string): boolean {
+  const m = /^#(\d+)$/.exec(n.about || '');
+  const t = m ? find(tasks, Number(m[1])) : null;
+  return Boolean(t && t.state === 'done' && t.closedAt && daysBetween(t.closedAt.slice(0, 10), today) >= 7);
 }
 
 // ---------- undo ----------

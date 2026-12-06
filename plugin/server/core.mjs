@@ -1,10 +1,14 @@
 // ../core/gh.ts
 var ROUTES = [
+	["GET", /^issues\/\d+$/],
 	["POST", /^issues$/],
 	["PATCH", /^issues\/\d+$/],
 	["POST", /^issues\/\d+\/comments$/],
 	["POST", /^milestones$/],
-	["PATCH", /^milestones\/\d+$/]
+	["PATCH", /^milestones\/\d+$/],
+	["PATCH", /^issues\/comments\/\d+$/],
+	["POST", /^issues\/comments\/\d+\/reactions$/],
+	["DELETE", /^issues\/comments\/\d+\/reactions\/\d+$/]
 ];
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
 var allowed = (method, path) => ROUTES.some(([m, re]) => m === method && re.test(path));
@@ -39,7 +43,7 @@ function github(token, repo, f = fetch, api = "https://api.github.com") {
 			res = await f(url, {
 				method,
 				headers,
-				body: JSON.stringify(body)
+				...body === void 0 ? {} : { body: JSON.stringify(body) }
 			});
 		} catch {
 			throw new GitHubError(friendly(0, ""));
@@ -65,6 +69,13 @@ function github(token, repo, f = fetch, api = "https://api.github.com") {
 	};
 }
 var NOTE_MAX = 4e3;
+var STATES = [
+	"todo",
+	"doing",
+	"paused",
+	"review",
+	"done"
+];
 var ACTIVE = [
 	"doing",
 	"paused",
@@ -86,10 +97,16 @@ function can(actor, action, task, ctx, to) {
 		ok: true,
 		reason: ""
 	};
-	if (task && task.state === "done" && action !== "postNote") return {
-		ok: false,
-		reason: "This task is done, so it can’t be changed."
-	};
+	if (task && task.state === "done" && action !== "postNote") {
+		if (action === "setState") return actor.role === "lead" ? yes : {
+			ok: false,
+			reason: "Only a lead can reopen a done task."
+		};
+		return {
+			ok: false,
+			reason: "This task is done, so it can’t be changed."
+		};
+	}
 	if (actor.role === "lead") return yes;
 	const owner = task?.assignee ?? null;
 	const ownerName = nameIn(ctx, owner);
@@ -131,6 +148,13 @@ function can(actor, action, task, ctx, to) {
 			return {
 				ok: false,
 				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change its date.` : "Only a lead can set a date on a free task."
+			};
+		case "setState":
+		case "tick":
+			if (owner === actor.login) return yes;
+			return {
+				ok: false,
+				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can ${action === "tick" ? "tick its checklist" : "change its status"}.` : "Nobody has this task yet. Take it first."
 			};
 		case "setPhase":
 		case "editPlan": return {
@@ -252,7 +276,7 @@ function assign(tasks, n, to, actor, ctx, confirmed = false) {
 	};
 }
 /** The person asked answers a request: accept takes the task over, decline leaves it with its owner. */
-function respondOffer(tasks, n, accept, actor, ctx) {
+function respondOffer(tasks, n, accept, actor, ctx, reason = "") {
 	const t = find(tasks, n);
 	if (!t) return {
 		ok: false,
@@ -272,13 +296,25 @@ function respondOffer(tasks, n, accept, actor, ctx) {
 	};
 	const from = nameIn(ctx, t.offer.from);
 	if (!accept) {
-		const activity = `said no to taking #${n} from ${from}`;
+		const why = cleanTitle(reason);
+		if (why.length > 280) return {
+			ok: false,
+			error: `Keep the reason under 280 characters.`
+		};
+		const activity = `said no to taking #${n} from ${from}${why ? `: ${why}` : ""}`;
+		const declined = {
+			by: actor.login,
+			from: t.offer.from,
+			reason: why,
+			when: stamp(ctx)
+		};
 		return {
 			ok: true,
 			value: replace(tasks, withHistory({
 				...t,
-				offer: void 0
-			}, ctx, `said no to taking #${n} from {to}`, actor.login, t.offer.from)),
+				offer: void 0,
+				declined
+			}, ctx, `said no to taking #${n} from {to}${why ? `: ${why}` : ""}`, actor.login, t.offer.from)),
 			activity
 		};
 	}
@@ -391,6 +427,94 @@ function setPhase(tasks, n, phase, actor, ctx) {
 		warning
 	};
 }
+var STATE_WORDS = {
+	todo: "set #N back to not started",
+	doing: "started #N",
+	paused: "paused #N",
+	review: "put #N up for review",
+	done: "marked #N done"
+};
+/**
+* The owner or a lead changes a task's status. Done closes the issue and asks first if checklist items are left.
+* Only a lead reopens a done task.
+*/
+function setState(tasks, n, state, actor, ctx, confirmed = false) {
+	const t = find(tasks, n);
+	if (!t) return {
+		ok: false,
+		error: `There is no task #${n}.`
+	};
+	if (!STATES.includes(state)) return {
+		ok: false,
+		error: "That isn’t a status."
+	};
+	const allowed = can(actor, "setState", t, ctx);
+	if (!allowed.ok) return {
+		ok: false,
+		error: allowed.reason
+	};
+	if (state === t.state) return {
+		ok: true,
+		value: tasks,
+		activity: "",
+		unchanged: true
+	};
+	const left = (t.checklist || []).filter((i) => !i.done).length;
+	if (state === "done" && left && !confirmed) return {
+		ok: false,
+		confirmTitle: `Mark #${n} done?`,
+		confirmYes: "Mark done",
+		confirm: `${left} checklist item${left === 1 ? " is" : "s are"} not ticked. Mark it done anyway?`
+	};
+	const words = t.state === "done" ? `reopened #${n}` : STATE_WORDS[state].replace("#N", `#${n}`);
+	return {
+		ok: true,
+		value: replace(tasks, withHistory({
+			...t,
+			state,
+			closedAt: state === "done" ? stamp(ctx) : void 0
+		}, ctx, words, actor.login)),
+		activity: words
+	};
+}
+/** Tick or untick one checklist line (the owner or a lead). Only that line of the issue body changes. */
+function tick(tasks, n, index, done, actor, ctx) {
+	const t = find(tasks, n);
+	if (!t) return {
+		ok: false,
+		error: `There is no task #${n}.`
+	};
+	const list = t.checklist || [];
+	const item = list[index];
+	if (!item) return {
+		ok: false,
+		error: "That checklist item isn’t there any more."
+	};
+	const allowed = can(actor, "tick", t, ctx);
+	if (!allowed.ok) return {
+		ok: false,
+		error: allowed.reason
+	};
+	if (item.done === done) return {
+		ok: true,
+		value: tasks,
+		activity: "",
+		unchanged: true
+	};
+	const label = item.text.length > 60 ? item.text.slice(0, 59) + "…" : item.text;
+	const activity = `${done ? "ticked" : "unticked"} “${label}” on #${n}`;
+	return {
+		ok: true,
+		value: replace(tasks, withHistory({
+			...t,
+			checklist: list.map((x, i) => i === index ? {
+				...x,
+				done
+			} : x)
+		}, ctx, activity, actor.login)),
+		activity
+	};
+}
 var cleanTitle = (s) => typeof s === "string" ? s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim() : "";
 function createTask(tasks, input, actor, ctx) {
 	const title = cleanTitle(input.title);
@@ -455,6 +579,7 @@ function postNote(notes, input, actor, tasks, ctx) {
 		ok: false,
 		error: `Notes can be up to ${NOTE_MAX} characters.`
 	};
+	if (input.replyTo) return reply(notes, raw, input.replyTo, actor, ctx);
 	if (input.to !== "all" && !inTeam(ctx, input.to)) return {
 		ok: false,
 		error: "Pick who the note is for."
@@ -484,7 +609,7 @@ function postNote(notes, input, actor, tasks, ctx) {
 	return {
 		ok: true,
 		value: [{
-			id: `n${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+			id: noteId(),
 			kind: "note",
 			who: actor.login,
 			to: input.to,
@@ -494,6 +619,123 @@ function postNote(notes, input, actor, tasks, ctx) {
 			ago: 0
 		}, ...notes],
 		activity: `left a note${input.to === "all" ? "" : ` for ${nameIn(ctx, input.to)}`}`
+	};
+}
+var noteId = () => `n${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+/** A reply joins the thread of the note it answers (one level: a reply to a reply joins the same thread). It goes
+* to the note's author, or back to whoever the note was for when the author replies. */
+function reply(notes, raw, replyTo, actor, ctx) {
+	const hit = notes.find((n) => n.id === replyTo);
+	const root = hit?.replyTo ? notes.find((n) => n.id === hit.replyTo) : hit;
+	if (!root) return {
+		ok: false,
+		error: "That note isn’t there any more."
+	};
+	if (root.deleted) return {
+		ok: false,
+		error: "That note was deleted, so it can’t take replies."
+	};
+	const back = root.who === actor.login ? root.to : root.who;
+	const to = back !== "all" && back !== actor.login && inTeam(ctx, back) ? back : "all";
+	const [first, ...rest] = raw.split("\n");
+	const title = first.length > 90 ? first.slice(0, 89).trimEnd() + "…" : first;
+	const text = ((first.length > 90 ? first + "\n" : "") + rest.join("\n")).trim();
+	return {
+		ok: true,
+		value: [{
+			id: noteId(),
+			kind: "note",
+			who: actor.login,
+			to,
+			about: root.about,
+			title,
+			text,
+			ago: 0,
+			replyTo: root.id
+		}, ...notes],
+		activity: `replied to ${root.who === actor.login ? "their own note" : `${nameIn(ctx, root.who)}’s note`}`
+	};
+}
+/** The author or a lead deletes a note. It stays as "deleted note" so its replies keep their place. */
+function deleteNote(notes, id, actor, ctx) {
+	const n = notes.find((x) => x.id === id);
+	if (!n) return {
+		ok: false,
+		error: "That note isn’t there any more."
+	};
+	if (n.deleted) return {
+		ok: true,
+		value: notes,
+		activity: "",
+		unchanged: true
+	};
+	if (n.who !== actor.login && actor.role !== "lead") return {
+		ok: false,
+		error: `Only ${nameIn(ctx, n.who)} or a lead can delete this note.`
+	};
+	return {
+		ok: true,
+		value: notes.map((x) => x.id === id ? {
+			...x,
+			deleted: true,
+			deletedBy: actor.login,
+			title: "",
+			text: "",
+			handoff: void 0
+		} : x),
+		activity: n.who === actor.login ? "deleted a note" : `deleted ${nameIn(ctx, n.who)}’s note`
+	};
+}
+/** Mark a note read or unread for yourself (a 👀 reaction on GitHub). Never edits the note. */
+function markRead(notes, id, read, actor) {
+	const n = notes.find((x) => x.id === id);
+	if (!n || n.deleted) return {
+		ok: false,
+		error: "That note isn’t there any more."
+	};
+	if (n.who === actor.login) return {
+		ok: false,
+		error: "This is your own note."
+	};
+	if ((n.readBy || []).includes(actor.login) === read) return {
+		ok: true,
+		value: notes,
+		activity: "",
+		unchanged: true
+	};
+	const readBy = read ? [...n.readBy || [], actor.login] : (n.readBy || []).filter((l) => l !== actor.login);
+	return {
+		ok: true,
+		value: notes.map((x) => x.id === id ? {
+			...x,
+			readBy
+		} : x),
+		activity: read ? "marked a note read" : "marked a note unread"
+	};
+}
+/** A display name (1–40 characters) and a colour. The GitHub login always shows under the name. */
+function checkProfile(input) {
+	const name = cleanTitle(input.name);
+	if (!name) return {
+		ok: false,
+		error: "Write a name."
+	};
+	if (name.length > 40) return {
+		ok: false,
+		error: `Keep your name under 40 characters.`
+	};
+	const colour = input.colour == null ? null : typeof input.colour === "string" && /^#[0-9a-f]{6}$/i.test(input.colour) ? input.colour.toLowerCase() : void 0;
+	if (colour === void 0) return {
+		ok: false,
+		error: "That colour isn’t a colour."
+	};
+	return {
+		ok: true,
+		value: {
+			name,
+			colour
+		},
+		activity: "changed their profile"
 	};
 }
 /** A lead adds a phase (a GitHub milestone): a title, a deadline and a one-line goal. */
@@ -596,6 +838,18 @@ function readChecklist(body) {
 		done: m[1] !== " "
 	}));
 }
+/** The body with only one checklist line ticked or unticked (counted the way readChecklist counts). Null if that
+* line isn't there. Everything else stays byte for byte. */
+function writeTick(body, index, done) {
+	let i = -1;
+	let hit = false;
+	const out = (body || "").replace(/^(\s*[-*] \[)( |x|X)(\] .+)$/gm, (line, a, _b, c) => {
+		if (++i !== index) return line;
+		hit = true;
+		return `${a}${done ? "x" : " "}${c}`;
+	});
+	return hit ? out : null;
+}
 // ../core/snapshot.ts
 var PALETTE = [
 	"#8fb8e8",
@@ -613,9 +867,13 @@ var STATE_LABELS = [
 	"paused",
 	"crew:review"
 ];
+var COMMENT = `databaseId body createdAt author { login } editor { login } reactions(content: EYES, first: 20) { nodes { databaseId user { login } } }`;
 var QUERY = `query Snapshot($owner: String!, $name: String!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
+    viewerPermission
+    collaborators(first: 50) { edges { permission node { login } } }
+    board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } } }
     defaultBranchRef { name target { ... on Commit { history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
     crew: object(expression: "HEAD:crew.json") { ... on Blob { text } }
     plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
@@ -627,8 +885,8 @@ var QUERY = `query Snapshot($owner: String!, $name: String!) {
       assignees(first: 5) { nodes { login } }
       labels(first: 20) { nodes { name } }
       milestone { number }
-      comments(last: 60) { nodes { databaseId body createdAt author { login } reactions(content: EYES, first: 10) { nodes { user { login } } } } }
-      timelineItems(last: 30, itemTypes: [ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT]) { nodes {
+      comments(last: 40) { nodes { ${COMMENT} } }
+      timelineItems(last: 20, itemTypes: [ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT]) { nodes {
         __typename
         ... on AssignedEvent { createdAt actor { login } assignee { ... on User { login } } }
         ... on UnassignedEvent { createdAt actor { login } assignee { ... on User { login } } }
@@ -707,14 +965,23 @@ function parseConfig(text) {
 		return null;
 	}
 }
-/** Leads come from crew.json's leads list. With no list (older setups), everyone on the team is a lead. */
-function membersOf(cfg) {
+/** Leads: crew.json's leads list, plus the repo's admins and maintainers. With no list (older setups), everyone on
+* the team is a lead. Names: a person's own profile name on the board wins over crew.json. */
+function membersOf(cfg, admins = /* @__PURE__ */ new Set(), names = /* @__PURE__ */ new Map()) {
 	const leads = cfg.leads ? new Set(cfg.leads.map(lower)) : null;
 	return cfg.people.map((p) => ({
 		login: p.github,
-		name: p.name,
-		role: !leads || leads.has(lower(p.github)) ? "lead" : "member"
+		name: names.get(lower(p.github)) || p.name,
+		role: !leads || leads.has(lower(p.github)) || admins.has(lower(p.github)) ? "lead" : "member"
 	}));
+}
+/** Repo admins and maintainers, lower-case. The viewer's own permission always counts, even when the collaborator
+* list can't be read (it needs push access). */
+function adminsOf(r, me) {
+	const out = /* @__PURE__ */ new Set();
+	for (const e of r?.collaborators?.edges || []) if (["ADMIN", "MAINTAIN"].includes(e?.permission) && e.node?.login) out.add(lower(e.node.login));
+	if (["ADMIN", "MAINTAIN"].includes(r?.viewerPermission)) out.add(lower(me));
+	return out;
 }
 async function readSnapshot(gh, repo, now = Date.now()) {
 	return buildSnapshot(await gh.graphql(QUERY, {
@@ -729,7 +996,22 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	const problems = [];
 	const cfg = parseConfig(r.crew?.text);
 	if (!cfg) problems.push("This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.");
-	const members = cfg ? membersOf(cfg) : [];
+	const inCfg = (l) => Boolean(l && cfg?.people.some((p) => lower(p.github) === lower(l)));
+	const boardIssue = (r.board?.nodes || []).find((i) => inCfg(i.author?.login)) || null;
+	const boardComments = boardIssue?.comments?.nodes || [];
+	const profileOf = /* @__PURE__ */ new Map();
+	for (const c of boardComments) {
+		const m = readMarker(c.body);
+		if (m?.kind !== "profile" || !inCfg(c.author?.login)) continue;
+		const name = String(m.attrs.name || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 40);
+		profileOf.set(lower(c.author.login), {
+			id: String(c.databaseId),
+			name,
+			colour: /^#[0-9a-f]{6}$/i.test(m.attrs.colour || "") ? m.attrs.colour.toLowerCase() : ""
+		});
+	}
+	const admins = adminsOf(r, me);
+	const members = cfg ? membersOf(cfg, admins, new Map([...profileOf].filter(([, p]) => p.name).map(([k, p]) => [k, p.name]))) : [];
 	const team = new Map(members.map((m) => [lower(m.login), m]));
 	const canon = (l) => l ? team.get(lower(l))?.login || l : null;
 	const isTeam = (l) => Boolean(l && team.has(lower(l)));
@@ -748,11 +1030,13 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	});
 	const raw = {
 		issues: /* @__PURE__ */ new Map(),
-		config: cfg
+		config: cfg,
+		reactions: /* @__PURE__ */ new Map(),
+		profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])),
+		admins
 	};
 	const prsRaw = r.pullRequests?.nodes || [];
 	const issues = r.issues?.nodes || [];
-	const boardIssue = issues.find((i) => i.state === "OPEN" && i.labels.nodes.some((l) => l.name === "crew:board") && isTeam(i.author?.login));
 	if (issues.length >= 100) problems.push("Showing the 100 most recently changed issues only.");
 	const prFor = (n) => prsRaw.find((p) => issueOfBranch(p.headRefName) === n || closes(p.body) === n);
 	const tasks = [];
@@ -824,6 +1108,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			});
 		}
 		let offer;
+		let declined;
 		for (const c of i.comments?.nodes || []) {
 			const m = readMarker(c.body);
 			const author = canon(c.author?.login);
@@ -841,12 +1126,19 @@ function buildSnapshot(data, repo, now = Date.now()) {
 					to: offer.to
 				});
 			} else if (m.kind === "answer" && offer && lower(offer.to) === lower(author)) {
+				const reason = m.attrs.v === "accept" ? "" : String(m.attrs.reason || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 280);
 				history.push({
 					when: c.createdAt,
-					text: m.attrs.v === "accept" ? `took over #${i.number} from {to}` : `said no to taking #${i.number} from {to}`,
+					text: m.attrs.v === "accept" ? `took over #${i.number} from {to}` : `said no to taking #${i.number} from {to}${reason ? `: ${reason}` : ""}`,
 					by: author,
 					to: offer.from
 				});
+				declined = m.attrs.v === "accept" ? void 0 : {
+					by: author,
+					from: offer.from,
+					reason,
+					when: c.createdAt
+				};
 				offer = void 0;
 			} else if (m.kind === "cancel" && offer && (lower(offer.from) === lower(author) || isLead(author))) {
 				history.push({
@@ -882,34 +1174,51 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			pr: pr?.number,
 			offer,
 			updatedAt: i.updatedAt,
+			...declined ? { declined } : {},
+			...state === "done" && i.closedAt ? { closedAt: i.closedAt } : {},
 			...assignees.length > 1 ? { shared: assignees } : {}
 		});
 	}
-	for (const c of boardIssue?.comments?.nodes || []) {
+	for (const c of boardComments) {
 		const m = readMarker(c.body);
 		const who = canon(c.author?.login);
 		if (!m || m.kind !== "note" || !isTeam(who)) continue;
+		const id = String(c.databaseId);
 		const to = m.attrs.to === "all" ? "all" : canon(login(m.attrs.to)) || "all";
-		const [first = "", ...rest] = stripMarkers(c.body).split("\n");
+		const [first = "", ...rest] = stripMarkers(c.body).replace(/^@[A-Za-z0-9-]{1,39}\s+/, "").split("\n");
 		const kind = m.attrs.kind === "handoff" || m.attrs.kind === "decision" ? m.attrs.kind : "note";
+		const eyes = /* @__PURE__ */ new Map();
+		for (const r of c.reactions?.nodes || []) if (r.user?.login) eyes.set(lower(r.user.login), r.databaseId);
+		raw.reactions.set(id, eyes);
+		const readBy = [...eyes.keys()].filter((l) => isTeam(l) && l !== lower(who)).map((l) => canon(l));
+		const deleted = m.attrs.deleted === "1";
+		const replyTo = /^\d{1,15}$/.test(m.attrs.reply || "") ? m.attrs.reply : void 0;
 		notes.push({
-			id: String(c.databaseId),
+			id,
 			kind,
 			who,
 			to,
 			about: m.attrs.about || void 0,
-			title: first.trim().slice(0, 90) || "Note",
-			text: rest.join("\n").trim(),
+			title: deleted ? "" : first.trim().slice(0, 90) || "Note",
+			text: deleted ? "" : rest.join("\n").trim(),
 			ago: minutesAgo(c.createdAt, now),
-			...m.attrs.by === "claude" ? { claude: true } : {}
+			...m.attrs.by === "claude" ? { claude: true } : {},
+			...replyTo ? { replyTo } : {},
+			...readBy.length ? { readBy } : {},
+			...deleted ? {
+				deleted: true,
+				deletedBy: canon(c.editor?.login) || who
+			} : {}
 		});
+		const text = deleted ? "deleted a note" : kind === "handoff" ? "left a handoff" : replyTo ? "replied to a note" : `left a note${to === "all" ? "" : ` for ${team.get(lower(to))?.name || to}`}`;
 		activity.push({
-			who,
+			who: deleted ? canon(c.editor?.login) || who : who,
 			kind: kind === "handoff" ? "handoff" : "note",
-			text: kind === "handoff" ? "left a handoff" : `left a note${to === "all" ? "" : ` for ${team.get(lower(to))?.name || to}`}`,
+			text,
 			ago: minutesAgo(c.createdAt, now)
 		});
 	}
+	for (const n of notes) if (n.replyTo && !notes.some((x) => x.id === n.replyTo)) delete n.replyTo;
 	notes.sort((a, b) => a.ago - b.ago);
 	const prs = [];
 	const detail = {};
@@ -918,7 +1227,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		login: m.login,
 		name: m.name,
 		role: m.role,
-		colour: PALETTE[idx % PALETTE.length],
+		colour: profileOf.get(lower(m.login))?.colour || PALETTE[idx % PALETTE.length],
 		state: "idle",
 		lastPush: "",
 		issue: null,
@@ -1059,11 +1368,20 @@ var onTasks = (b, r) => r.ok ? {
 		tasks: r.value
 	}
 } : r;
+var onNotes = (b, r) => r.ok ? {
+	...r,
+	value: {
+		...b,
+		notes: r.value
+	}
+} : r;
+/** Actions about one task carry its number; the server checks that issue's version before writing. */
+var taskOf = (a) => "n" in a ? a.n : null;
 /** Run one action on a board. Never changes the input. */
 function runAction(a, b, actor, ctx, confirmed = false) {
 	switch (a.name) {
 		case "assign": return onTasks(b, assign(b.tasks, a.n, a.to, actor, ctx, confirmed));
-		case "respond": return onTasks(b, respondOffer(b.tasks, a.n, a.accept, actor, ctx));
+		case "respond": return onTasks(b, respondOffer(b.tasks, a.n, a.accept, actor, ctx, a.reason));
 		case "cancelOffer": return onTasks(b, cancelOffer(b.tasks, a.n, actor, ctx));
 		case "setDue": return onTasks(b, setDue(b.tasks, a.n, a.due, actor, ctx));
 		case "setPhase": return onTasks(b, setPhase(b.tasks, a.n, a.phase, actor, ctx));
@@ -1073,18 +1391,28 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 			due: a.due,
 			phase: a.phase
 		}, actor, ctx));
-		case "postNote": {
-			const r = postNote(b.notes, {
-				text: a.text,
-				to: a.to,
-				about: a.about
-			}, actor, b.tasks, ctx);
+		case "postNote": return onNotes(b, postNote(b.notes, {
+			text: a.text,
+			to: a.to,
+			about: a.about,
+			replyTo: a.replyTo
+		}, actor, b.tasks, ctx));
+		case "setState": return onTasks(b, setState(b.tasks, a.n, a.state, actor, ctx, confirmed));
+		case "tick": return onTasks(b, tick(b.tasks, a.n, a.index, a.done, actor, ctx));
+		case "deleteNote": return onNotes(b, deleteNote(b.notes, a.id, actor, ctx));
+		case "markRead": return onNotes(b, markRead(b.notes, a.id, a.read, actor));
+		case "setProfile": {
+			if (!ctx.team.some((m) => m.login === actor.login)) return {
+				ok: false,
+				error: "Only people on the team have a profile here."
+			};
+			const r = checkProfile({
+				name: a.display,
+				colour: a.colour
+			});
 			return r.ok ? {
 				...r,
-				value: {
-					...b,
-					notes: r.value
-				}
+				value: b
 			} : r;
 		}
 		case "createPhase": {
@@ -1113,6 +1441,7 @@ function parseAction(x) {
 	const num = (v) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v < 1e9 ? v : null;
 	const str = (v, max) => typeof v === "string" && v.length <= max ? v : null;
 	const who = (v) => v === null ? null : typeof v === "string" && /^[A-Za-z0-9-]{1,39}$/.test(v) ? v : void 0;
+	const id = (v) => typeof v === "string" && /^\d{1,15}$/.test(v) ? v : null;
 	const date = (v) => v === null ? null : typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : void 0;
 	const n = num(o.n);
 	switch (o.name) {
@@ -1124,11 +1453,15 @@ function parseAction(x) {
 				to
 			} : null;
 		}
-		case "respond": return n !== null && typeof o.accept === "boolean" ? {
-			name: "respond",
-			n,
-			accept: o.accept
-		} : null;
+		case "respond": {
+			const reason = o.reason === void 0 ? void 0 : str(o.reason, 400);
+			return n !== null && typeof o.accept === "boolean" && reason !== null ? {
+				name: "respond",
+				n,
+				accept: o.accept,
+				...reason ? { reason } : {}
+			} : null;
+		}
 		case "cancelOffer": return n !== null ? {
 			name: "cancelOffer",
 			n
@@ -1161,11 +1494,13 @@ function parseAction(x) {
 		}
 		case "postNote": {
 			const text = str(o.text, 8e3), to = str(o.to, 39), about = o.about === void 0 ? void 0 : str(o.about, 300);
-			return text !== null && to !== null && about !== null ? {
+			const replyTo = o.replyTo === void 0 ? void 0 : id(o.replyTo);
+			return text !== null && to !== null && about !== null && replyTo !== null ? {
 				name: "postNote",
 				text,
 				to,
-				...about ? { about } : {}
+				...about ? { about } : {},
+				...replyTo ? { replyTo } : {}
 			} : null;
 		}
 		case "createPhase": {
@@ -1177,8 +1512,99 @@ function parseAction(x) {
 				goal
 			} : null;
 		}
+		case "setState": return n !== null && STATES.includes(o.state) ? {
+			name: "setState",
+			n,
+			state: o.state
+		} : null;
+		case "tick": {
+			const index = num(o.index);
+			return n !== null && index !== null && index < 500 && typeof o.done === "boolean" ? {
+				name: "tick",
+				n,
+				index,
+				done: o.done
+			} : null;
+		}
+		case "deleteNote": {
+			const i = id(o.id);
+			return i ? {
+				name: "deleteNote",
+				id: i
+			} : null;
+		}
+		case "markRead": {
+			const i = id(o.id);
+			return i && typeof o.read === "boolean" ? {
+				name: "markRead",
+				id: i,
+				read: o.read
+			} : null;
+		}
+		case "setProfile": {
+			const display = str(o.display, 200), colour = o.colour === null ? null : typeof o.colour === "string" && /^#[0-9a-f]{6}$/i.test(o.colour) ? o.colour : void 0;
+			return display !== null && colour !== void 0 ? {
+				name: "setProfile",
+				display,
+				colour
+			} : null;
+		}
 	}
 	return null;
+}
+/**
+* Undo in the real dashboard: the opposite change, sent through the same rules on what GitHub has now, so it is
+* refused with a reason if the task moved on. Null when a change has no safe opposite (a new task, an accepted
+* request, a deleted note): those are said plainly instead of offering Undo.
+* `before` and `after` are the board either side of the change; `madeId` is the id GitHub gave a new note.
+*/
+function reverseOf(a, before, after, madeId) {
+	const t = "n" in a ? before.tasks.find((x) => x.number === a.n) : void 0;
+	const now = "n" in a ? after.tasks.find((x) => x.number === a.n) : void 0;
+	switch (a.name) {
+		case "assign":
+			if (!t || !now) return null;
+			if (now.offer && !t.offer) return {
+				name: "cancelOffer",
+				n: a.n
+			};
+			return t.offer || t.assignee === now.assignee ? null : {
+				name: "assign",
+				n: a.n,
+				to: t.assignee
+			};
+		case "setDue": return t ? {
+			name: "setDue",
+			n: a.n,
+			due: t.due
+		} : null;
+		case "setPhase": return t && t.phase ? {
+			name: "setPhase",
+			n: a.n,
+			phase: t.phase
+		} : null;
+		case "setState": return t ? {
+			name: "setState",
+			n: a.n,
+			state: t.state
+		} : null;
+		case "tick": return {
+			name: "tick",
+			n: a.n,
+			index: a.index,
+			done: !a.done
+		};
+		case "markRead": return {
+			name: "markRead",
+			id: a.id,
+			read: !a.read
+		};
+		case "postNote": return madeId ? {
+			name: "deleteNote",
+			id: madeId
+		} : null;
+		default: return null;
+	}
 }
 // ../core/write.ts
 var STATE_LABEL = {
@@ -1195,12 +1621,30 @@ var ALL_STATE_LABELS = [
 var safeText = (s) => s.replace(/<!--/g, "&lt;!--").replace(/-->/g, "--&gt;");
 var PIN = "mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }";
 async function perform(gh, repo, a, opts = {}) {
-	const { snap, raw } = await readSnapshot(gh, repo, opts.now);
+	const t0 = opts.now ?? Date.now();
+	const recent = opts.cached && t0 - opts.cached.at < 1e4 ? opts.cached : null;
+	let { snap, raw } = recent || await readSnapshot(gh, repo, opts.now);
+	const n = taskOf(a);
+	let fresh = null;
+	if (n !== null && recent) {
+		let got = null;
+		try {
+			got = await gh.rest("GET", `issues/${n}`);
+		} catch (e) {
+			if (!(e instanceof GitHubError && e.status === 404)) throw e;
+		}
+		if (got && got.updated_at === raw.issues.get(n)?.updatedAt) fresh = {
+			body: got.body || "",
+			labels: (got.labels || []).map((l) => typeof l === "string" ? l : l.name),
+			updatedAt: got.updated_at
+		};
+		else ({snap, raw} = await readSnapshot(gh, repo, opts.now));
+	}
 	if (!raw.config) return {
 		ok: false,
 		error: "This repo has no crew.json yet, so crew can’t check who may do what."
 	};
-	const members = membersOf(raw.config);
+	const members = membersOf(raw.config, raw.admins, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])));
 	const me = members.find((m) => m.login.toLowerCase() === snap.me.toLowerCase());
 	if (!me) return {
 		ok: false,
@@ -1217,7 +1661,6 @@ async function perform(gh, repo, a, opts = {}) {
 		now: new Date(opts.now ?? Date.now()).toISOString(),
 		branches: snap.branches
 	};
-	const n = "n" in a ? a.n : null;
 	if (n !== null) {
 		const issue = raw.issues.get(n);
 		if (!issue) return {
@@ -1272,32 +1715,64 @@ async function perform(gh, repo, a, opts = {}) {
 			return done;
 		}
 		case "postNote": {
-			let board = snap.board;
-			if (!board) {
-				const made = await gh.rest("POST", "issues", {
-					title: "crew board",
-					labels: [BOARD_LABEL],
-					body: `${marker("board")}\nThe team's notes from the crew dashboard live here as comments. Leave this issue open.`
-				});
-				board = made.number;
-				try {
-					await gh.graphql(PIN, { id: made.node_id });
-				} catch {}
-			}
+			const board = await ensureBoard(gh, snap.board);
 			const note = r.value.notes[0];
 			const text = [note.title, note.text].filter(Boolean).join("\n");
-			await gh.rest("POST", `issues/${board}/comments`, { body: `${marker("note", {
+			const ping = note.to !== "all" ? `@${note.to} ` : "";
+			const made = await gh.rest("POST", `issues/${board}/comments`, { body: `${marker("note", {
 				kind: "note",
-				to: a.to,
-				about: a.about
-			})}\n${safeText(text)}` });
+				to: note.to,
+				about: note.about,
+				reply: note.replyTo
+			})}\n${ping}${safeText(text)}` });
+			return {
+				...done,
+				id: String(made.id)
+			};
+		}
+		case "deleteNote": {
+			const note = snap.notes.find((x) => x.id === a.id);
+			await gh.rest("PATCH", `issues/comments/${a.id}`, { body: `${marker("note", {
+				kind: note.kind,
+				to: note.to,
+				about: note.about,
+				reply: note.replyTo,
+				deleted: 1
+			})}\nDeleted.` });
+			return done;
+		}
+		case "markRead":
+			if (a.read) await gh.rest("POST", `issues/comments/${a.id}/reactions`, { content: "eyes" });
+			else {
+				const mine = raw.reactions.get(a.id)?.get(snap.me.toLowerCase());
+				if (mine) await gh.rest("DELETE", `issues/comments/${a.id}/reactions/${mine}`);
+			}
+			return done;
+		case "setProfile": {
+			const board = await ensureBoard(gh, snap.board);
+			const p = {
+				name: a.display.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim(),
+				colour: a.colour || void 0
+			};
+			const body = `${marker("profile", p)}\n${safeText(p.name)}’s crew profile.`;
+			const mine = raw.profiles.get(snap.me.toLowerCase());
+			if (mine) await gh.rest("PATCH", `issues/comments/${mine}`, { body });
+			else await gh.rest("POST", `issues/${board}/comments`, { body });
 			return done;
 		}
 		default: {
 			const before = snap.tasks.find((t) => t.number === n);
 			const after = r.value.tasks.find((t) => t.number === n);
-			const issue = raw.issues.get(n);
-			if (a.name === "respond") await gh.rest("POST", `issues/${n}/comments`, { body: `${marker("answer", { v: a.accept ? "accept" : "decline" })}\n${a.accept ? "Accepted: taking this over." : "Said no to taking this over."}` });
+			const known = raw.issues.get(n);
+			const issue = fresh ? {
+				...known,
+				...fresh
+			} : known;
+			const reason = a.name === "respond" && !a.accept ? after.declined?.reason || "" : "";
+			if (a.name === "respond") await gh.rest("POST", `issues/${n}/comments`, { body: `${marker("answer", {
+				v: a.accept ? "accept" : "decline",
+				reason
+			})}\n${a.accept ? "Accepted: taking this over." : `Said no to taking this over${reason ? `: ${safeText(reason)}` : "."}`}` });
 			if (a.name === "cancelOffer") await gh.rest("POST", `issues/${n}/comments`, { body: `${marker("cancel")}\nCancelled the request to take this over.` });
 			if (after.offer && after.offer.to !== before.offer?.to) {
 				const asker = members.find((m) => m.login === after.offer.from)?.name || after.offer.from;
@@ -1307,10 +1782,35 @@ async function perform(gh, repo, a, opts = {}) {
 				})}\n@${after.offer.to}, ${asker} asked you to take over this task. Answer in the crew dashboard; it stays theirs until you accept.` });
 			}
 			const patch = issuePatch(before, after, issue);
-			if (Object.keys(patch).length) await gh.rest("PATCH", `issues/${n}`, patch);
-			return done;
+			if (a.name === "tick") {
+				const body = writeTick(issue.body, a.index, a.done);
+				if (body === null) return {
+					ok: false,
+					error: `#${n}’s checklist changed on GitHub since you opened it. Showing the latest now.`
+				};
+				patch.body = body;
+			}
+			if (!Object.keys(patch).length) return done;
+			const saved = await gh.rest("PATCH", `issues/${n}`, patch);
+			return {
+				...done,
+				...saved?.updated_at ? { updatedAt: saved.updated_at } : {}
+			};
 		}
 	}
+}
+/** The crew board's number, making and pinning it first if the team has none yet. */
+async function ensureBoard(gh, board) {
+	if (board) return board;
+	const made = await gh.rest("POST", "issues", {
+		title: "crew board",
+		labels: [BOARD_LABEL],
+		body: `${marker("board")}\nThe team's notes from the crew dashboard live here as comments. Leave this issue open.`
+	});
+	try {
+		await gh.graphql(PIN, { id: made.node_id });
+	} catch {}
+	return made.number;
 }
 /** The fields of one issue that a change touched, and nothing else. Assignees are an exact list, never added to. */
 function issuePatch(before, after, issue) {
@@ -1327,4 +1827,4 @@ function issuePatch(before, after, issue) {
 	if (after.phase !== before.phase) patch.milestone = after.phase || null;
 	return patch;
 }
-export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, readChecklist, readDue, readMarker, readMarkers, readSnapshot, runAction, stripMarkers, writeDue };
+export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, readChecklist, readDue, readMarker, readMarkers, readSnapshot, reverseOf, runAction, stripMarkers, writeDue, writeTick };

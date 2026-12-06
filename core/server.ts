@@ -7,5 +7,5 @@ export { parseAction } from './actions';
 export { buildSnapshot, parseConfig, membersOf, QUERY } from './snapshot';
 export { issuePatch } from './write';
 export { allowed, allowedQuery } from './gh';
-export { marker, readMarker, readMarkers, readDue, writeDue, readChecklist, stripMarkers } from './markers';
-export { runAction } from './actions';
+export { marker, readMarker, readMarkers, readDue, writeDue, writeTick, readChecklist, stripMarkers } from './markers';
+export { runAction, reverseOf } from './actions';

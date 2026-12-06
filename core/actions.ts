@@ -1,35 +1,49 @@
 // Every change a person can make in the dashboard, by name. The page runs it on what it shows (instant answer,
 // confirm boxes); the server runs the same one again on fresh GitHub data before writing anything.
-import { assign, cancelOffer, createPhase, createTask, postNote, respondOffer, setDue, setPhase, type Actor, type Change, type Ctx, type Note, type Phase, type Task } from './logic';
+import { assign, cancelOffer, checkProfile, createPhase, createTask, deleteNote, markRead, postNote, respondOffer, setDue, setPhase, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
 
 export type ActionInput =
   | { name: 'assign'; n: number; to: string | null }
-  | { name: 'respond'; n: number; accept: boolean }
+  | { name: 'respond'; n: number; accept: boolean; reason?: string }
   | { name: 'cancelOffer'; n: number }
   | { name: 'setDue'; n: number; due: string | null }
   | { name: 'setPhase'; n: number; phase: number }
   | { name: 'createTask'; title: string; assignee: string | null; due: string | null; phase: number }
-  | { name: 'postNote'; text: string; to: string; about?: string }
-  | { name: 'createPhase'; title: string; due: string; goal: string };
+  | { name: 'postNote'; text: string; to: string; about?: string; replyTo?: string }
+  | { name: 'createPhase'; title: string; due: string; goal: string }
+  | { name: 'setState'; n: number; state: TaskState }
+  | { name: 'tick'; n: number; index: number; done: boolean }
+  | { name: 'deleteNote'; id: string }
+  | { name: 'markRead'; id: string; read: boolean }
+  | { name: 'setProfile'; display: string; colour: string | null };
 export type ActionName = ActionInput['name'];
 
 export interface Board { tasks: Task[]; notes: Note[]; phases: Phase[] }
 export type Result = Change<Board>;
 
 const onTasks = (b: Board, r: Change<Task[]>): Result => (r.ok ? { ...r, value: { ...b, tasks: r.value } } : r);
+const onNotes = (b: Board, r: Change<Note[]>): Result => (r.ok ? { ...r, value: { ...b, notes: r.value } } : r);
+/** Actions about one task carry its number; the server checks that issue's version before writing. */
+export const taskOf = (a: ActionInput): number | null => ('n' in a ? a.n : null);
 
 /** Run one action on a board. Never changes the input. */
 export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, confirmed = false): Result {
   switch (a.name) {
     case 'assign': return onTasks(b, assign(b.tasks, a.n, a.to, actor, ctx, confirmed));
-    case 'respond': return onTasks(b, respondOffer(b.tasks, a.n, a.accept, actor, ctx));
+    case 'respond': return onTasks(b, respondOffer(b.tasks, a.n, a.accept, actor, ctx, a.reason));
     case 'cancelOffer': return onTasks(b, cancelOffer(b.tasks, a.n, actor, ctx));
     case 'setDue': return onTasks(b, setDue(b.tasks, a.n, a.due, actor, ctx));
     case 'setPhase': return onTasks(b, setPhase(b.tasks, a.n, a.phase, actor, ctx));
     case 'createTask': return onTasks(b, createTask(b.tasks, { title: a.title, assignee: a.assignee, due: a.due, phase: a.phase }, actor, ctx));
-    case 'postNote': {
-      const r = postNote(b.notes, { text: a.text, to: a.to, about: a.about }, actor, b.tasks, ctx);
-      return r.ok ? { ...r, value: { ...b, notes: r.value } } : r;
+    case 'postNote': return onNotes(b, postNote(b.notes, { text: a.text, to: a.to, about: a.about, replyTo: a.replyTo }, actor, b.tasks, ctx));
+    case 'setState': return onTasks(b, setState(b.tasks, a.n, a.state, actor, ctx, confirmed));
+    case 'tick': return onTasks(b, tick(b.tasks, a.n, a.index, a.done, actor, ctx));
+    case 'deleteNote': return onNotes(b, deleteNote(b.notes, a.id, actor, ctx));
+    case 'markRead': return onNotes(b, markRead(b.notes, a.id, a.read, actor));
+    case 'setProfile': {
+      if (!ctx.team.some((m) => m.login === actor.login)) return { ok: false, error: 'Only people on the team have a profile here.' };
+      const r = checkProfile({ name: a.display, colour: a.colour });
+      return r.ok ? { ...r, value: b } : r;
     }
     case 'createPhase': {
       const r = createPhase(b.phases, { title: a.title, due: a.due, goal: a.goal }, actor, { ...ctx, phases: b.phases });
@@ -45,11 +59,15 @@ export function parseAction(x: unknown): ActionInput | null {
   const num = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 1e9 ? v : null);
   const str = (v: unknown, max: number) => (typeof v === 'string' && v.length <= max ? v : null);
   const who = (v: unknown) => (v === null ? null : typeof v === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(v) ? v : undefined);
+  const id = (v: unknown) => (typeof v === 'string' && /^\d{1,15}$/.test(v) ? v : null);
   const date = (v: unknown) => (v === null ? null : typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
   const n = num(o.n);
   switch (o.name) {
     case 'assign': { const to = who(o.to); return n !== null && to !== undefined ? { name: 'assign', n, to } : null; }
-    case 'respond': return n !== null && typeof o.accept === 'boolean' ? { name: 'respond', n, accept: o.accept } : null;
+    case 'respond': {
+      const reason = o.reason === undefined ? undefined : str(o.reason, 400);
+      return n !== null && typeof o.accept === 'boolean' && reason !== null ? { name: 'respond', n, accept: o.accept, ...(reason ? { reason } : {}) } : null;
+    }
     case 'cancelOffer': return n !== null ? { name: 'cancelOffer', n } : null;
     case 'setDue': { const due = date(o.due); return n !== null && due !== undefined ? { name: 'setDue', n, due } : null; }
     case 'setPhase': { const phase = num(o.phase); return n !== null && phase !== null ? { name: 'setPhase', n, phase } : null; }
@@ -59,12 +77,45 @@ export function parseAction(x: unknown): ActionInput | null {
     }
     case 'postNote': {
       const text = str(o.text, 8000), to = str(o.to, 39), about = o.about === undefined ? undefined : str(o.about, 300);
-      return text !== null && to !== null && about !== null ? { name: 'postNote', text, to, ...(about ? { about } : {}) } : null;
+      const replyTo = o.replyTo === undefined ? undefined : id(o.replyTo);
+      return text !== null && to !== null && about !== null && replyTo !== null ? { name: 'postNote', text, to, ...(about ? { about } : {}), ...(replyTo ? { replyTo } : {}) } : null;
     }
     case 'createPhase': {
       const title = str(o.title, 400), due = date(o.due), goal = str(o.goal ?? '', 1000);
       return title !== null && typeof due === 'string' && goal !== null ? { name: 'createPhase', title, due, goal } : null;
     }
+    case 'setState': return n !== null && STATES.includes(o.state as TaskState) ? { name: 'setState', n, state: o.state as TaskState } : null;
+    case 'tick': { const index = num(o.index); return n !== null && index !== null && index < 500 && typeof o.done === 'boolean' ? { name: 'tick', n, index, done: o.done } : null; }
+    case 'deleteNote': { const i = id(o.id); return i ? { name: 'deleteNote', id: i } : null; }
+    case 'markRead': { const i = id(o.id); return i && typeof o.read === 'boolean' ? { name: 'markRead', id: i, read: o.read } : null; }
+    case 'setProfile': {
+      const display = str(o.display, 200), colour = o.colour === null ? null : typeof o.colour === 'string' && /^#[0-9a-f]{6}$/i.test(o.colour) ? o.colour : undefined;
+      return display !== null && colour !== undefined ? { name: 'setProfile', display, colour } : null;
+    }
   }
   return null;
+}
+
+/**
+ * Undo in the real dashboard: the opposite change, sent through the same rules on what GitHub has now, so it is
+ * refused with a reason if the task moved on. Null when a change has no safe opposite (a new task, an accepted
+ * request, a deleted note): those are said plainly instead of offering Undo.
+ * `before` and `after` are the board either side of the change; `madeId` is the id GitHub gave a new note.
+ */
+export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: string): ActionInput | null {
+  const t = 'n' in a ? before.tasks.find((x) => x.number === a.n) : undefined;
+  const now = 'n' in a ? after.tasks.find((x) => x.number === a.n) : undefined;
+  switch (a.name) {
+    case 'assign':
+      if (!t || !now) return null;
+      if (now.offer && !t.offer) return { name: 'cancelOffer', n: a.n }; // it only sent a request: take the request back
+      return t.offer || t.assignee === now.assignee ? null : { name: 'assign', n: a.n, to: t.assignee };
+    case 'setDue': return t ? { name: 'setDue', n: a.n, due: t.due } : null;
+    case 'setPhase': return t && t.phase ? { name: 'setPhase', n: a.n, phase: t.phase } : null;
+    case 'setState': return t ? { name: 'setState', n: a.n, state: t.state } : null;
+    case 'tick': return { name: 'tick', n: a.n, index: a.index, done: !a.done };
+    case 'markRead': return { name: 'markRead', id: a.id, read: !a.read };
+    case 'postNote': return madeId ? { name: 'deleteNote', id: madeId } : null;
+    default: return null;
+  }
 }

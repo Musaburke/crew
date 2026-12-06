@@ -24,13 +24,15 @@ export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toSt
   const gh = github(token, repo);
   let last = Date.now();
   let cache = null; // { at, promise }: several tabs asking at once share one GitHub call
-  const snapshot = (fresh = false) => {
+  const read = (fresh = false) => {
     if (!fresh && cache && Date.now() - cache.at < 10000) return cache.promise;
-    const promise = readSnapshot(gh, repo).then((r) => r.snap);
-    cache = { at: Date.now(), promise };
+    const at = Date.now();
+    const promise = readSnapshot(gh, repo).then((r) => ({ ...r, at }));
+    cache = { at, promise };
     promise.catch(() => { cache = null; });
     return promise;
   };
+  const snapshot = (fresh = false) => read(fresh).then((r) => r.snap);
 
   const server = http.createServer(async (req, res) => {
     last = Date.now();
@@ -52,7 +54,9 @@ export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toSt
           const body = await readBody(req);
           const action = parseAction(body?.action);
           if (!action) return send(400, { ok: false, error: 'That change wasn’t understood.' });
-          const out = await perform(gh, repo, action, { base: typeof body.base === 'string' ? body.base : undefined, confirmed: body.confirmed === true });
+          // A snapshot read in the last 10 s does for the rule check; perform still reads the task's own version.
+          const cached = cache && Date.now() - cache.at < 10000 ? await cache.promise.catch(() => null) : null;
+          const out = await perform(gh, repo, action, { base: typeof body.base === 'string' ? body.base : undefined, confirmed: body.confirmed === true, cached });
           cache = null;
           // Saved: answer at once (the page already shows the change, and fetches GitHub's copy next).
           // Refused: send GitHub's current copy, so the page puts back what is really there.

@@ -56,3 +56,15 @@ export function writeDue(body: string | null | undefined, due: string | null): s
 export function readChecklist(body: string | null | undefined): { text: string; done: boolean }[] {
   return [...(body || '').matchAll(/^\s*[-*] \[( |x|X)\] (.+)$/gm)].map((m) => ({ text: m[2].trim(), done: m[1] !== ' ' }));
 }
+/** The body with only one checklist line ticked or unticked (counted the way readChecklist counts). Null if that
+ * line isn't there. Everything else stays byte for byte. */
+export function writeTick(body: string | null | undefined, index: number, done: boolean): string | null {
+  let i = -1;
+  let hit = false;
+  const out = (body || '').replace(/^(\s*[-*] \[)( |x|X)(\] .+)$/gm, (line, a: string, _b: string, c: string) => {
+    if (++i !== index) return line;
+    hit = true;
+    return `${a}${done ? 'x' : ' '}${c}`;
+  });
+  return hit ? out : null;
+}
