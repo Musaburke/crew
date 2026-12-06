@@ -8,7 +8,7 @@ allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs":*)
 
 1. **Scope.** `git diff --stat origin/<main>...HEAD` (main branch is in crew.json). If files outside the issue's area or shared files changed without an area:shared label, tell the user before going on.
 2. **Write it down.** Decisions made (a library, an API, a data shape, a trade-off): add an entry at the top of docs/decisions.md with date, who, what, why. Gotchas another Claude would trip over: top of docs/notes.md with the date. A changed shape: docs/contract.md. Commit these.
-3. **PR text.** Update the PR description (`gh pr edit --body-file`): keep "Closes #N", say what changed and how it was checked, using .github/pull_request_template.md.
+3. **PR text.** Update the PR description (`node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" gh pr edit --body-file <file>`): keep "Closes #N", say what changed and how it was checked, using .github/pull_request_template.md.
 4. **Finish.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" finish`. It merges the latest main, runs the commands in crew.json, pushes, marks the PR ready and requests review.
    - Exit 4, merge conflicts: resolve the ones in the user's own files. Conflicts in someone else's area or a shared file: stop and show the user; never guess. Lockfile: take main's version and reinstall. Commit, then run finish again.
    - Exit 5, a check failed: fix it, commit, run finish again.

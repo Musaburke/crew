@@ -12,13 +12,13 @@ The clash check is the point. Never skip it.
 2. **Pick the issue.**
    - The user named one: use it.
    - The user has paused work (their own entry says paused): offer to resume it first.
-   - Otherwise offer up to 3 from **Up next**, the user's own area first, and let them pick. No issue fits? Offer to write one with `gh issue create` (fill What, Done when, and the files it will likely touch in backticks).
+   - Otherwise offer up to 3 from **Up next**, the user's own area first, and let them pick. No issue fits? Offer to write one with `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" gh issue create` (fill What, Done when, and the files it will likely touch in backticks).
 3. **Read the notes:** AGENTS.md, docs/contract.md, docs/decisions.md, docs/notes.md (skim; they are short).
 4. **Clash check.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" clash <N>`. Also judge from the issue text and the code what it will touch.
    If anything overlaps someone else's open work, stop and tell the user in one short block: what overlaps, whose it is, and three choices:
    a. pick a different issue,
    b. wait for their PR to merge,
-   c. agree who does what: draft a short, friendly comment for their issue or PR, show it, and post it only when the user says so (`gh issue comment <their issue> --body-file <file>`).
+   c. agree who does what: draft a short, friendly comment for their issue or PR, show it, and post it only when the user says so (`node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" gh issue comment <their issue> --body-file <file>`).
    Go on only with the user's OK, then add `--ok-clash` below.
 5. **Shared files.** If the work needs a change to a file under "shared" in crew.json, say so. Suggest doing that change first as its own small issue labelled area:shared.
 6. **Claim it.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" start <N>`. It makes the branch, pushes, opens a draft PR and labels the issue doing. For an issue already assigned to the user, it resumes instead.

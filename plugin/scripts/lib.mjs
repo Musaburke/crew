@@ -2,12 +2,14 @@
 import { execFile, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { authFile } from './auth.mjs';
 
 const ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GH_NO_UPDATE_NOTIFIER: '1' };
 
-/** Run a command and return trimmed stdout, or null on any failure (missing binary, non-zero exit, timeout). */
-export function run(cmd, args, { cwd, timeout = 8000, trim = true } = {}) {
+function exec(cmd, args, { cwd, timeout = 8000, trim = true } = {}) {
   try {
     const out = execFileSync(cmd, args, { cwd, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: ENV, windowsHide: true });
     return trim ? out.trim() : out;
@@ -16,10 +18,41 @@ export function run(cmd, args, { cwd, timeout = 8000, trim = true } = {}) {
   }
 }
 
+const GHAPI = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ghapi.mjs');
+let ghChoice = null;
+/** What runs when crew calls "gh": the real GitHub CLI when it is signed in (or there is nothing better), else
+ * crew's stand-in (ghapi.mjs), which speaks the same arguments over the API with crew's own sign-in.
+ * Picked once per process. CREW_GH=gh or CREW_GH=api forces one. */
+export function ghBin() {
+  if (ghChoice) return ghChoice;
+  const real = { cmd: 'gh', pre: [] };
+  const stand = { cmd: process.execPath, pre: [GHAPI] };
+  if (process.env.CREW_GH === 'gh') return (ghChoice = real);
+  if (process.env.CREW_GH === 'api') return (ghChoice = stand);
+  if (exec('gh', ['auth', 'token'], { timeout: 3000 })) return (ghChoice = real);
+  if (fs.existsSync(authFile()) || process.env.GH_TOKEN || process.env.GITHUB_TOKEN) return (ghChoice = stand);
+  return (ghChoice = exec('gh', ['--version'], { timeout: 3000 }) ? real : stand);
+}
+export function resetGhChoice() { ghChoice = null; }
+/** [command, args] for a call that names "gh"; any other command is left alone. */
+export function resolveCmd(cmd, args) {
+  if (cmd !== 'gh') return [cmd, args];
+  const b = ghBin();
+  return [b.cmd, [...b.pre, ...args]];
+}
+
+/** Run a command and return trimmed stdout, or null on any failure (missing binary, non-zero exit, timeout).
+ * "gh" means the GitHub CLI or crew's stand-in for it (see ghBin). */
+export function run(cmd, args, opts) {
+  const [c, a] = resolveCmd(cmd, args);
+  return exec(c, a, opts);
+}
+
 /** Same as run, but async, so several gh calls can go at once. */
 export function runAsync(cmd, args, { cwd, timeout = 10000 } = {}) {
+  const [c, a] = resolveCmd(cmd, args);
   return new Promise((resolve) => {
-    execFile(cmd, args, { cwd, timeout, encoding: 'utf8', env: ENV, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) =>
+    execFile(c, a, { cwd, timeout, encoding: 'utf8', env: ENV, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) =>
       resolve(err ? null : stdout.trim()),
     );
   });
@@ -61,10 +94,20 @@ export function writeCache(root, name, data) {
   fs.renameSync(tmp, file); // atomic, so the status line never reads half a file
 }
 
+/** Did this person say no to crew in this repo (crew decline / crew forget)? Kept on their computer only. */
+export function declinedHere(root) {
+  const f = path.join(os.homedir(), '.claude', 'crew', 'declined.json');
+  if (!fs.existsSync(f)) return false;
+  const d = parseJson(fs.readFileSync(f, 'utf8')) || {};
+  const remote = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+  return Boolean(d[remote]?.declined || d[root]?.declined);
+}
+
 /** crew.json at the repo root, filled with defaults. null when the repo does not use crew. */
 export function loadConfig(root) {
   const file = path.join(root, 'crew.json');
   if (!fs.existsSync(file)) return null;
+  if (declinedHere(root)) return null; // this person turned crew off here: every hook and command stays quiet
   const cfg = parseJson(fs.readFileSync(file, 'utf8'));
   if (!cfg || typeof cfg !== 'object') return { error: 'crew.json is not valid JSON. Run /crew:doctor.' };
   cfg.mainBranch ||= 'main';

@@ -112,7 +112,6 @@ export async function collect(root, { fetch = true } = {}) {
   if (!cfg) { status.problems.push('This repo does not use crew yet. Run /crew:setup.'); return status; }
   if (cfg.error) { status.problems.push(cfg.error); return status; }
   const main = cfg.mainBranch;
-  if (!run('gh', ['--version'])) { status.problems.push('Install the GitHub CLI (gh) to see the team: https://cli.github.com'); }
   if (!git(['remote', 'get-url', 'origin'], { cwd: root })) { status.problems.push('No GitHub remote yet: git remote add origin <url>'); return status; }
   if (fetch) await runAsync('git', ['fetch', '--quiet', '--prune', 'origin'], { cwd: root, timeout: 6000 });
 

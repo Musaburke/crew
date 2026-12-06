@@ -30,12 +30,17 @@ In Claude Code, in your repo:
 ```
 /plugin marketplace add Musaburke/crew
 /plugin install crew@crew
-/crew:setup
 ```
 
-Setup asks who is on the team, who leads and, if you like, how the work splits into areas. It writes `crew.json`, `docs/`, PR and issue templates, the PR check and GitHub labels, and adds crew to the project's `.claude/settings.json` so teammates are asked to install it when they open the repo. Commit those files through a pull request.
+Then open a new chat. Claude asks **"Set up crew for this repo?"**. Say yes, and that is the setup:
 
-Needs Node 20+, git and the [GitHub CLI](https://cli.github.com). Missing ones are installed for you where possible, and signing in is one code pasted in the browser (`crew login`). Works on macOS, Linux and Windows.
+- crew writes `crew.json` (the team from the repo's collaborators, shared files and test commands from the code), `docs/`, PR and issue templates and the PR check, and commits them to `main` (a pull request instead if `main` is protected).
+- If you have no GitHub CLI signed in, you paste one code on GitHub and click **Authorize**. If the crew App isn't on the repo yet, its install page opens with the repo picked: click **Install**.
+- Teammates pull, open the repo in Claude Code and accept the crew plugin prompt.
+
+Say no and crew stays off in that repo and never asks again (it asks at most twice if you don't answer). crew never runs in a repo nobody said yes to. Change the team, leads or areas later by asking for "crew setup".
+
+Needs git. Node 20+ is downloaded into your own folder if it's missing (no password), and the GitHub CLI is optional: crew uses it when it's signed in, else its own sign-in. Works on macOS, Linux and Windows (WSL too).
 
 ## Using it
 
@@ -62,7 +67,7 @@ Each is also a slash command (`/crew:status`), and teammates without Claude Code
 
 Say "open the dashboard" and Claude opens it in your browser: Overview, your tasks, every task by person, pull requests, the plan as a roadmap, members and how their work overlaps, notes and history. Changes you make there (who has a task, dates, phases, new tasks, notes, accepting a handover) go straight to GitHub as you, so everyone sees the same thing.
 
-- **On your computer** by default: a local server signed in through your GitHub CLI. No token leaves your machine.
+- **On your computer** by default: a local server signed in as you (through gh, or crew's own sign-in). No token leaves your machine.
 - **Hosted, on any device** once a repo admin installs the [crew dashboard GitHub App](https://github.com/apps/crew-dashboard/installations/new) on the repo (once, only that repo). Then "open the dashboard" opens https://crew-dashboard.muburke07.workers.dev, everyone signs in with GitHub, and phones can add it to the Home Screen. It acts as each person with their own GitHub access, sees only repos the App is installed on, and stores nothing on the server: the sign-in lives in an encrypted cookie in your browser, and signing out revokes it.
 - GitHub is the only store: tasks are issues, phases are milestones, notes are comments on a pinned "crew board" issue.
 - Every change is checked against the team's rules again on fresh GitHub data before it's written, so nobody overwrites someone else's change.
@@ -99,7 +104,8 @@ Areas are optional: without them crew still spots clashes from files alone. [Ful
 
 - Light on tokens: the session-start summary is a few hundred tokens, and mid-session alerts add nothing unless something new needs you.
 
-- The plugin reads and writes through your own `git` and `gh`. The only other call is asking the hosted dashboard whether the crew App is installed on this repo (it sends the repo's name, never a token).
+- The plugin reads and writes through your own `git` and either `gh` or crew's own GitHub sign-in (kept in `~/.config/crew/auth.json`, readable only by you). The only other call is asking the hosted dashboard whether the crew App is installed on this repo (it sends the repo's name, never a token).
+- In a repo without `crew.json`, crew makes no network calls and writes nothing; the only thing it does is ask once. Your "no" is kept on your computer only (`~/.claude/crew/declined.json`).
 - The guard covers Claude's edits and git commands. It cannot stop someone pushing to `main` from outside Claude: turn on branch protection in GitHub for that (public repos, or private repos on a paid plan).
 - Without a review rule on the branch, crew reads approvals from each reviewer's latest review.
 

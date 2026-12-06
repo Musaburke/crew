@@ -8,5 +8,5 @@ allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" dashboard:*)
 
 1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" dashboard`.
 2. Say what it printed in one line. Nothing more: the dashboard explains itself.
-3. If it lists something missing (the GitHub CLI, or signing in): do every `run:` line yourself, then give each `the user types:` line exactly, as one paste-ready line, and say why in a few words (it needs their password or a browser sign-in). Then run step 1 again.
+3. If it lists something missing (signing in to GitHub): do every `run:` line yourself, then give each `the user types:` line exactly, as one paste-ready line, and say why in a few words (it needs their password or a browser sign-in). Then run step 1 again.
 4. If it opened the local one and the user wants the dashboard on their phone or without Claude: a repo admin installs the crew App once at https://github.com/apps/crew-dashboard/installations/new (pick only this repo). After that, "open the dashboard" opens the hosted page, which can be added to the Home Screen.

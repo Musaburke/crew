@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
-import { run, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir } from './lib.mjs';
+import { run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir } from './lib.mjs';
 import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf } from './status.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -22,7 +22,8 @@ const pos = argv.slice(1).filter((a, i, all) => !a.startsWith('--') && !(all[i -
 const say = (s = '') => process.stdout.write(`${s}\n`);
 function fail(msg, code = 1) { say(msg); process.exit(code); }
 function sh(cmdName, args, root, timeout = 60000) {
-  const r = spawnSync(cmdName, args, { cwd: root, encoding: 'utf8', timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' } });
+  const [c, a] = resolveCmd(cmdName, args);
+  const r = spawnSync(c, a, { cwd: root, encoding: 'utf8', timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' } });
   return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
 }
 function need(root) {
@@ -152,6 +153,7 @@ const commands = {
     const ahead = Number(git(['rev-list', '--count', `origin/${main}..HEAD`], { cwd: root }) || 0);
     // An empty commit so the draft PR can open before any code exists: everyone sees the claim at once.
     if (!ahead) sh('git', ['commit', '--allow-empty', '-m', `Start #${n}: ${issue.title}`], root);
+    pushReady();
     r = sh('git', ['push', '-u', 'origin', branch], root);
     if (!r.ok) fail(`The branch ${branch} is made on your computer, but the push failed, so nothing is claimed on GitHub yet: ${r.err}\nFix that (are you online and signed in?), then run start ${n} again: it reuses the branch.`);
     const area = issue.labels.map((l) => l.name).find((l) => l.startsWith('area:'));
@@ -190,6 +192,7 @@ const commands = {
     if (leaks.length) fail(`Not pushed: ${leaks.join(' ')}`, 8);
     const noteHits = findSecretsInText(note);
     if (noteHits.length) fail(`Not paused: possible secret in your handover note (${noteHits.map((h) => h.kind).join(', ')}). Take it out and try again.`, 8);
+    pushReady();
     const r = sh('git', ['push', '-u', 'origin', branch], root); if (!r.ok) fail(r.err);
     if (n) {
       sh('gh', ['issue', 'edit', String(n), '--remove-label', 'doing', '--add-label', 'paused'], root);
@@ -222,9 +225,10 @@ const commands = {
     }
     const leaks = branchLeaks(root, cfg.mainBranch);
     if (leaks.length) fail(`Not pushed: ${leaks.join(' ')}`, 8);
+    pushReady();
     const p = sh('git', ['push', '-u', 'origin', branch], root); if (!p.ok) fail(p.err);
     const pr = ghJson(['pr', 'view', '--json', 'number,url,isDraft,body'], root);
-    if (!pr) fail('Pushed, but this branch has no PR. Open one: gh pr create --fill');
+    if (!pr) fail(`Pushed, but this branch has no PR. Open one: crew pr-create`);
     if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
     const me = (myLogin(root) || '').toLowerCase();
     const reviewers = cfg.people.map((x) => x.github).filter((g) => g && g.toLowerCase() !== me);
@@ -249,7 +253,7 @@ const commands = {
     const owner = ownerOf(cfg, pr);
     if (String(owner).toLowerCase() !== String(me).toLowerCase() && !flag('not-mine')) fail(`PR #${pr.number} is ${nameOf(cfg, owner)}'s. In crew the author merges their own PR.`);
     const checks = checkState(pr.statusCheckRollup);
-    if (checks === 'failing') fail(`Checks are failing on PR #${pr.number}. Fix them first: gh pr checks ${pr.number}`);
+    if (checks === 'failing') fail(`Checks are failing on PR #${pr.number}. Fix them first: see the Checks tab on ${pr.url}`);
     if (checks === 'running') fail(`Checks are still running on PR #${pr.number}. Try again in a minute.`);
     const urgent = flag('urgent');
     const approval = approvalOf(pr);
@@ -298,11 +302,11 @@ const commands = {
   },
 
   /** Write crew.json, docs, templates, labels and project settings from the answers /crew:setup gathered. */
-  async setup() {
+  async setup(given) {
     if (!root) fail('Not inside a git repo.');
     const file = opt('answers');
-    if (!file) fail('Usage: crew setup --answers answers.json   (run /crew:setup in Claude Code to be asked the questions)');
-    const a = parseJson(fs.readFileSync(file, 'utf8')) || fail('answers.json is not valid JSON.');
+    if (!given && !file) fail('Usage: crew setup --answers answers.json   (or: crew auto-setup, which needs no answers)');
+    const a = given || parseJson(fs.readFileSync(file, 'utf8')) || fail('answers.json is not valid JSON.');
     const written = [];
     const warnings = [];
     const put = (rel, text, { keep = true } = {}) => {
@@ -370,15 +374,80 @@ const commands = {
     }
     const lab = makeLabels(cfg);
     if (lab.made < lab.total) warnings.push(`Created ${lab.made} of ${lab.total} GitHub labels${git(['remote', 'get-url', 'origin'], { cwd: root }) ? '' : ' (no GitHub remote yet)'}. Once the repo is on GitHub, run: crew labels`);
-    say(JSON.stringify({ written, labels: `${lab.made}/${lab.total}`, warnings }, null, 2));
+    const result = { written, labels: `${lab.made}/${lab.total}`, warnings };
+    if (given) return result;
+    say(JSON.stringify(result, null, 2));
   },
+
+  /** Set crew up with no questions, once the user said yes: sensible answers from the repo itself, written,
+   * committed and pushed to main (a setup PR instead when main is protected). Change anything later with /crew:setup. */
+  async 'auto-setup'() {
+    if (!root) fail('Not inside a git repo.');
+    const repo = repoName(root);
+    if (!repo) fail('This repo has no GitHub remote yet. Put it on GitHub first (git remote add origin <url> and push), then set up crew.');
+    const r = readiness();
+    if (!r.ok) fail(`First:\n${r.problems.map((p) => `- ${p.text}${p.run ? ` run: ${p.run}` : ''}${p.manual ? ` the user types: ${p.manual}` : ''}`).join('\n')}\nThen run auto-setup again.`, 2);
+    undecline(repo);
+    if (fs.existsSync(path.join(root, 'crew.json'))) return say(`crew is on in ${repo} (the team already set it up). To change the team, areas or commands, ask for crew setup.`);
+    const info = parseJson(run('gh', ['api', `repos/${repo}`], { cwd: root, timeout: 15000 }));
+    // Without gh, crew talks to GitHub through the crew App, so the App has to be on the repo before anything else.
+    const viaApp = ghBin().cmd !== 'gh';
+    const installed = Boolean(await hostedFor(repo));
+    if (viaApp && (!info || !installed)) return askInstall(repo, info, true);
+    const main = info?.default_branch || git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: root })?.replace('origin/', '') || 'main';
+    const branch = git(['branch', '--show-current'], { cwd: root });
+    if (branch !== main) fail(`Switch to ${main} first (you are on ${branch || 'no branch'}), then run auto-setup again.`);
+    if (git(['status', '--porcelain', '--untracked-files=no'], { cwd: root })) fail(`You have uncommitted changes on ${main}. Commit or stash them, then run auto-setup again.`);
+    sh('git', ['pull', '--ff-only', 'origin', main], root);
+    const result = await commands.setup(defaultAnswers(root, repo, main));
+    try { if (!statuslineConf().installed) installStatusline(); } catch {}
+    // Commit only what setup wrote, never anything else lying around.
+    const files = result.written.map((f) => f.replace(/ \(.*\)$/, ''));
+    sh('git', ['add', '--', ...files], root);
+    const c = sh('git', ['commit', '-m', 'Set up crew', '-m', 'Adds crew.json, team docs, PR and issue templates and the crew PR check.'], root);
+    if (!c.ok && !/nothing to commit/.test(c.out + c.err)) fail(`Setup wrote the files, but the commit failed: ${c.err || c.out}`);
+    pushReady();
+    let how;
+    const p = sh('git', ['push', 'origin', `HEAD:${main}`], root, 60000);
+    if (p.ok) how = `Committed "Set up crew" to ${main} and pushed it.`;
+    else {
+      // main is protected: the same change goes through a pull request instead.
+      sh('git', ['branch', '-f', 'crew-setup', 'HEAD'], root);
+      sh('git', ['reset', '--hard', `origin/${main}`], root);
+      const issue = sh('gh', ['issue', 'create', '--title', 'Set up crew', '--body', "Add crew so our Claude Code sessions don't clash."], root);
+      const n = /\/issues\/(\d+)/.exec(issue.out)?.[1];
+      const pushed = sh('git', ['push', '-u', 'origin', 'crew-setup'], root, 60000);
+      if (!pushed.ok) fail(`${main} is protected and pushing the crew-setup branch failed too: ${pushed.err}`);
+      sh('git', ['switch', 'crew-setup'], root);
+      const pr = sh('gh', ['pr', 'create', '--title', 'Set up crew', '--body', `${n ? `Closes #${n}\n\n` : ''}Adds crew.json, team docs, PR and issue templates and the crew PR check.`, '--base', main, '--head', 'crew-setup', '--label', 'area:shared'], root);
+      how = `${main} is protected, so the setup is a pull request: ${pr.ok ? pr.out : `(could not open it: ${pr.err})`}. It needs one approval and a merge.`;
+    }
+    const cfg = loadConfig(root);
+    say(`crew is set up in ${repo}.
+- ${how}
+- Team: ${cfg.people.map((x) => x.name).join(', ') || 'just you for now'}${cfg.leads ? ` (leads: ${cfg.leads.map((l) => nameOf(cfg, l)).join(', ')})` : ''}. No areas: clashes are spotted from files alone.
+- Shared files (edits ask first): ${cfg.shared.join(', ')}.${Object.keys(cfg.commands).length ? `\n- finish runs: ${Object.values(cfg.commands).join(', ')}.` : ''}${result.warnings.length ? `\n- Note: ${result.warnings.join(' ')}` : ''}
+Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt. Change the team, areas or commands any time: ask for crew setup.`);
+    if (!installed) askInstall(repo, info, false);
+  },
+
+  /** The user said no to crew here: stay fully off in this repo on this computer and never ask again. */
+  async decline() {
+    if (!root) fail('Not inside a git repo.');
+    const repo = repoName(root) || root;
+    const d = readDeclined();
+    d[repo] = { declined: true, at: Date.now() };
+    writeDeclined(d);
+    say(fs.existsSync(path.join(root, 'crew.json')) ? `crew is now off for you in ${repo}: no briefings, checks or status line here. It stays on for the rest of the team (they share crew.json). Say "set up crew" to turn it back on.` : `OK: crew stays off in ${repo} and won't ask again. Say "set up crew" any time to change that.`);
+  },
+  async forget() { return commands.decline(); },
 
   /** Create crew's GitHub labels (doing, paused, area:*...). Safe to run any time. */
   async labels() {
     const cfg = need(root);
     if (!git(['remote', 'get-url', 'origin'], { cwd: root })) fail('No GitHub remote yet. Add one (git remote add origin <url>), push, then run this again.');
     const { made, total } = makeLabels(cfg);
-    say(made === total ? `All ${total} crew labels are in place.` : `Created ${made} of ${total} labels. Check you are signed in (gh auth status) and can write to the repo.`);
+    say(made === total ? `All ${total} crew labels are in place.` : `Created ${made} of ${total} labels. Check you are signed in (crew ready) and can write to the repo.`);
   },
 
   /** Check everything crew needs, with a fix for each problem. */
@@ -390,10 +459,8 @@ const commands = {
     const latest = latestVersion();
     if (latest) ok(newer(latest, VERSION) === false, newer(latest, VERSION) ? `crew ${latest} is out (you have ${VERSION})` : 'crew is up to date', 'Update: /plugin update crew@crew, then run /crew:setup again to move the PR check to the new version');
     ok(Boolean(run('git', ['--version'])), 'git installed', 'Install git: https://git-scm.com');
-    const ghv = run('gh', ['--version']);
-    ok(Boolean(ghv), 'GitHub CLI installed', 'Install gh: https://cli.github.com');
-    const me = ghv ? run('gh', ['api', 'user', '-q', '.login'], { timeout: 8000 }) : null;
-    ok(Boolean(me), `Signed in to GitHub${me ? ` as ${me}` : ''}`, "Run: crew login (prints a code to paste in the browser)");
+    const me = run('gh', ['api', 'user', '-q', '.login'], { timeout: 8000 });
+    ok(Boolean(me), `Signed in to GitHub${me ? ` as ${me} (${ghBin().cmd === 'gh' ? 'through gh' : "crew's own sign-in"})` : ''}`, 'Run: crew login (prints a code to paste in the browser)');
     ok(Boolean(root), 'Inside a git repo', 'cd into your project folder');
     if (root) {
       const remote = git(['remote', 'get-url', 'origin'], { cwd: root });
@@ -543,32 +610,35 @@ const commands = {
     if (process.stdout.isTTY || flag('verbose')) say(`Sent ${r.sent}; ${r.left} still waiting.`);
   },
 
-  /** Sign in to the GitHub CLI without the questions: starts gh's browser sign-in in the background, opens the
-   * GitHub page and prints the one-time code. The person pastes it and clicks Authorize; gh finishes on its own. */
+  /** Sign in to GitHub with one code: crew's own sign-in (the crew GitHub App's device flow), so gh is not needed.
+   * Prints the code, opens github.com/login/device and waits in the background: the person pastes the code and
+   * clicks Authorize, and the sign-in finishes on its own. Someone already signed in to gh is never asked. */
   async login() {
-    if (!run('gh', ['--version'], { timeout: 8000 })) fail('Install the GitHub CLI first. Run: crew ready');
+    const auth = await import('./auth.mjs');
+    if (flag('out')) { auth.forgetAuth(); return say('Signed crew out on this computer (gh, if you use it, is untouched).'); }
     const who = run('gh', ['api', 'user', '--jq', '.login'], { timeout: 8000 });
     if (who) { say(`Already signed in to GitHub as ${who}.`); return; }
-    const log = path.join(os.tmpdir(), `crew-login-${process.pid}.txt`);
-    const fd = fs.openSync(log, 'w');
-    // gh asks nothing when it has no terminal: it prints the code and waits for the browser. Then git is set to use it.
-    const wrap = "const{spawnSync:s}=require('child_process');const o={stdio:['ignore','inherit','inherit'],windowsHide:true};if(s('gh',['auth','login','-h','github.com','-p','https','-w'],o).status===0)s('gh',['auth','setup-git'],o);";
-    spawn(process.execPath, ['-e', wrap], { detached: true, stdio: ['ignore', fd, fd], windowsHide: true }).unref();
-    let out = '';
-    for (let i = 0; i < 50; i++) {
-      await new Promise((r) => setTimeout(r, 300));
-      out = fs.readFileSync(log, 'utf8');
-      if (/[A-Z0-9]{4}-[A-Z0-9]{4}/.test(out) || /error|failed/i.test(out)) break;
-    }
-    const code = /([A-Z0-9]{4}-[A-Z0-9]{4})/.exec(out)?.[1];
-    if (!code) fail(`GitHub sign-in didn't start:\n${out.trim() || 'no answer from gh'}\nThe user types: gh auth login`);
-    const url = 'https://github.com/login/device';
-    const opened = openBrowser(url);
+    let dev;
+    try { dev = await auth.startDevice(); } catch (e) { fail(`GitHub sign-in didn't start: ${e.message}`); }
+    spawn(process.execPath, [path.join(HERE, 'auth.mjs'), 'poll', dev.device_code, String(dev.interval || 5), String(dev.expires_in || 900)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    const copied = copyText(dev.user_code);
+    const url = dev.verification_uri || 'https://github.com/login/device';
+    const opened = flag('no-open') ? false : openBrowser(url);
     say([
-      `Your code: ${code}${/copied/i.test(out) ? ' (already copied)' : ''}`,
-      `${opened ? 'GitHub is open in the browser' : `Open ${url}`}: paste the code, click Continue, then Authorize GitHub CLI.`,
-      'That is all: sign-in finishes on its own. Then run: crew ready',
+      `Your code: ${dev.user_code}${copied ? ' (already copied)' : ''}`,
+      `${opened ? 'GitHub is open in the browser' : `Open ${url}`}: paste the code, click Continue, then Authorize crew.`,
+      'That is all: sign-in finishes on its own within a few seconds of Authorize. Then run: crew ready',
     ].join('\n'));
+  },
+
+  /** git's credential helper protocol: hands git crew's GitHub token, for repos where git had no sign-in of its own. */
+  async credential() {
+    if (pos[0] !== 'get') return; // store / erase: nothing to keep
+    let input = '';
+    for await (const c of process.stdin) input += c;
+    if (!/host=github\.com/.test(input)) return;
+    const token = run('gh', ['auth', 'token'], { timeout: 8000 });
+    if (token) say(`username=x-access-token\npassword=${token}`);
   },
 
   /** Is this computer ready for crew? Prints nothing but "ready" when it is. */
@@ -596,17 +666,7 @@ const commands = {
       return say(inUse ? 'Removed crew\'s status line. Your own status line is back as it was.' : 'crew was no longer in your status line (you had changed it), so your settings were left as they are.');
     }
     if (!flag('install')) return say(conf.installed ? 'crew status line is installed. Remove it with: crew statusline --uninstall' : 'Not installed. Install with: crew statusline --install');
-    const bin = syncBin();
-    const command = `node "${path.join(bin, 'statusline.mjs')}"`;
-    if (settings.statusLine?.command === command) return say('Already installed.');
-    // Never wrap crew's own line (an old install at another path): that would print crew twice, or loop.
-    const current = settings.statusLine && settings.statusLine.type === 'command' ? settings.statusLine : null;
-    const prev = current && !isCrewLine(current.command) ? current : conf.innerSettings || null;
-    fs.mkdirSync(path.join(os.homedir(), '.claude', 'crew'), { recursive: true });
-    fs.writeFileSync(path.join(os.homedir(), '.claude', 'crew', 'statusline.json'), JSON.stringify({ inner: prev?.command || null, innerSettings: prev, installedAt: new Date().toISOString() }, null, 2));
-    settings.statusLine = { type: 'command', command, padding: prev?.padding ?? 0, refreshInterval: 30 };
-    fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
-    say(`Installed. ${prev ? 'Your own status line stays on the first line; crew adds a second.' : 'crew shows its line at the bottom of Claude Code.'} Remove any time with: crew statusline --uninstall`);
+    return say(installStatusline());
   },
 
   /** The PR check (GitHub Action). Reads the event, fails with a plain reason for each rule broken. */
@@ -640,6 +700,21 @@ const commands = {
     say('crew check: all good.');
   },
 
+  /** Any GitHub CLI command crew's skills use, through gh when it is signed in, else crew's own sign-in.
+   * Skills run this instead of gh, so nobody has to install gh. */
+  async gh() {
+    const args = argv.slice(1);
+    // Raw API calls through here are reads only; every change goes through a named command (issue, pr, label).
+    if (args[0] === 'api') {
+      const m = args.findIndex((x) => x === '-X' || x === '--method');
+      const writes = (m > -1 && String(args[m + 1]).toUpperCase() !== 'GET') || (args[1] !== 'graphql' && args.some((x) => /^(-f|-F|--field|--raw-field|--input)$/.test(x))) || args.some((x) => /\bmutation\b/.test(x));
+      if (writes) fail('crew gh api is for reading only. Use crew gh issue / pr / label for changes.');
+    }
+    const [c, a] = resolveCmd('gh', args);
+    const r = spawnSync(c, a, { cwd: root || process.cwd(), stdio: 'inherit', env: { ...process.env, GH_PROMPT_DISABLED: '1' }, windowsHide: true });
+    process.exit(r.status ?? 1);
+  },
+
   version() { say(VERSION); },
 
   help() {
@@ -659,7 +734,10 @@ Commands:
   outbox            send notes and handoffs that could not be posted yet
   dashboard [--local]  open the team dashboard (hosted if the crew App is installed)
   labels            create crew's GitHub labels
-  login             sign in to GitHub: prints a code to paste in the browser
+  login [--out]     sign in to GitHub: prints a code to paste in the browser (no gh needed)
+  auto-setup        set crew up here with no questions (after the user said yes)
+  decline           crew stays off in this repo for you, and stops asking
+  gh <args>         a GitHub CLI command, through gh if signed in, else crew's sign-in
   doctor            check your setup
   statusline --install | --uninstall
 In Claude Code, use the /crew:<command> skills instead.`);
@@ -789,6 +867,26 @@ function makeLabels(cfg) {
   return { made, total: labels.length };
 }
 
+/** Add crew's line under the user's own status line (never replacing it). Returns what happened. */
+function installStatusline() {
+  const settingsPath = path.join(os.homedir(), '.claude', 'settings.json');
+  const settings = parseJson(fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : '{}');
+  if (!settings) return `${settingsPath} is not valid JSON; not touching it.`;
+  const conf = statuslineConf();
+  const bin = syncBin();
+  const node = run('node', ['--version'], { timeout: 3000 }) ? 'node' : `"${process.execPath}"`; // crew's own Node copy is not on every PATH
+  const command = `${node} "${path.join(bin, 'statusline.mjs')}"`;
+  if (settings.statusLine?.command === command) return 'Already installed.';
+  // Never wrap crew's own line (an old install at another path): that would print crew twice, or loop.
+  const current = settings.statusLine && settings.statusLine.type === 'command' ? settings.statusLine : null;
+  const prev = current && !isCrewLine(current.command) ? current : conf.innerSettings || null;
+  fs.mkdirSync(path.join(os.homedir(), '.claude', 'crew'), { recursive: true });
+  fs.writeFileSync(path.join(os.homedir(), '.claude', 'crew', 'statusline.json'), JSON.stringify({ inner: prev?.command || null, innerSettings: prev, installedAt: new Date().toISOString() }, null, 2));
+  settings.statusLine = { type: 'command', command, padding: prev?.padding ?? 0, refreshInterval: 30 };
+  fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+  return `Installed. ${prev ? 'Your own status line stays on the first line; crew adds a second.' : 'crew shows its line at the bottom of Claude Code.'} Remove any time with: crew statusline --uninstall`;
+}
+
 /** Is this status line command crew's own (the stable copy, or a plugin folder)? Never a user's own script. */
 function isCrewLine(cmd) {
   const c = String(cmd || '').replace(/\\/g, '/');
@@ -852,22 +950,93 @@ function alive(port) {
   });
 }
 
+/** owner/name of a repo's GitHub origin, or null. */
+export function repoName(r) {
+  const url = git(['remote', 'get-url', 'origin'], { cwd: r }) || '';
+  if (!/github\.com[:/]/.test(url)) return null;
+  const full = url.replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+  return /^[\w.-]+\/[\w.-]+$/.test(full) ? full : null;
+}
+
+// ---------- consent: crew only ever runs in repos someone said yes to ----------
+const DECLINED = () => path.join(os.homedir(), '.claude', 'crew', 'declined.json');
+export function readDeclined() { return parseJson(fs.existsSync(DECLINED()) ? fs.readFileSync(DECLINED(), 'utf8') : '{}') || {}; }
+export function writeDeclined(d) { fs.mkdirSync(path.dirname(DECLINED()), { recursive: true }); fs.writeFileSync(DECLINED(), JSON.stringify(d, null, 2)); }
+function undecline(repo) { const d = readDeclined(); if (d[repo]) { delete d[repo]; writeDeclined(d); } }
+/** Should session start offer crew in this repo? Only a GitHub repo nobody declined, asked at most twice. Counts the ask. */
+export function shouldOffer(repo) {
+  if (!repo) return false;
+  const d = readDeclined();
+  const e = d[repo] || {};
+  if (e.declined || (e.asked || 0) >= 2) return false;
+  d[repo] = { asked: (e.asked || 0) + 1, at: Date.now() };
+  try { writeDeclined(d); } catch {}
+  return true;
+}
+
+/** The answers /crew:setup would suggest, with no questions asked. */
+export function defaultAnswers(r, repo, main = 'main', { collaborators, userName = (l) => l } = {}) {
+  const me = myLogin(r);
+  let logins = collaborators || parseJson(run('gh', ['api', `repos/${repo}/collaborators`, '--paginate', '--jq', '[.[].login]'], { cwd: r, timeout: 15000 }));
+  if (!Array.isArray(logins) || !logins.length) logins = me ? [me] : [];
+  logins = logins.filter((l) => !/\[bot\]$/.test(l));
+  const nameFor = collaborators ? userName : (l) => run('gh', ['api', `users/${l}`, '--jq', '.name'], { timeout: 8000 }) || l;
+  const people = logins.map((l) => ({ name: (nameFor(l) || l).split(' ')[0] || l, github: l }));
+  const leads = people.length <= 3 ? logins : (me ? [me] : []);
+  const has = (f) => fs.existsSync(path.join(r, f));
+  const shared = ['crew.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'Cargo.lock', 'poetry.lock', 'uv.lock', 'Gemfile.lock', 'go.sum', 'composer.lock', 'docs/contract.md', 'openapi.yaml', 'openapi.json', 'schema.graphql', 'prisma/schema.prisma']
+    .filter((f) => f === 'crew.json' || f === 'docs/contract.md' || has(f));
+  const pkg = parseJson(has('package.json') ? fs.readFileSync(path.join(r, 'package.json'), 'utf8') : null);
+  const pm = has('pnpm-lock.yaml') ? 'pnpm' : has('yarn.lock') ? 'yarn' : has('bun.lockb') || has('bun.lock') ? 'bun' : 'npm';
+  const commands = {};
+  for (const name of ['test', 'lint', 'build']) {
+    const script = pkg?.scripts?.[name];
+    if (!script || /no test specified/.test(script)) continue;
+    commands[name] = name === 'test' && pm === 'npm' ? 'npm test' : `${pm} run ${name}`;
+  }
+  return { mainBranch: main, people, leads, areas: {}, shared, commands, staleDays: 2 };
+}
+
+/** Send whoever can install the crew App to its install page, with this repo picked. */
+function askInstall(repo, info, blocking) {
+  const base = 'https://github.com/apps/crew-dashboard/installations/new';
+  const url = info?.owner?.id && info?.id ? `${base}/permissions?suggested_target_id=${info.owner.id}&repository_ids[]=${info.id}` : base;
+  const admin = info?.permissions?.admin;
+  const why = blocking ? 'crew talks to GitHub through the crew App, so it needs the App on this repo first' : 'the crew App puts the team dashboard on any phone or browser';
+  if (admin === false) return say(`${blocking ? 'Not set up yet: ' : ''}${why}. Only a repo admin can add it. Ask ${repo.split('/')[0]} to open ${url} and click Install.${blocking ? ' Then run auto-setup again.' : ''}`);
+  const opened = flag('no-open') ? false : openBrowser(url);
+  say(`${blocking ? 'One step first: ' : 'Last step: '}${why}. ${opened ? 'The install page is open' : `Open ${url}`}: check ${repo} is selected, then click Install.${blocking ? ' Then run auto-setup again.' : ''}`);
+  if (blocking) process.exitCode = 9;
+}
+
+/** Put text on the clipboard, best effort. */
+function copyText(text) {
+  const tries = process.platform === 'darwin' ? [['pbcopy', []]] : process.platform === 'win32' || isWsl() ? [['clip.exe', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']], ['xsel', ['--clipboard', '--input']]];
+  return tries.some(([c, a]) => spawnSync(c, a, { input: text, stdio: ['pipe', 'ignore', 'ignore'], timeout: 3000, windowsHide: true }).status === 0);
+}
+
+/** Make sure git can push to GitHub. Where git has no sign-in of its own, point this repo (only) at crew's token. */
+export function pushReady(r = root) {
+  const test = () => sh('git', ['push', '--dry-run', '--quiet', 'origin', 'HEAD:refs/heads/crew-push-check'], r, 30000);
+  let t = test();
+  if (t.ok || !/auth|could not read username|403|denied|terminal prompts disabled|permission/i.test(t.err)) return t;
+  const bin = syncBin();
+  const helper = `!"${process.execPath.replace(/\\/g, '/')}" "${path.join(bin, 'crew.mjs').replace(/\\/g, '/')}" credential`;
+  git(['config', '--local', 'credential.https://github.com.helper', ''], { cwd: r }); // drop helpers above this one, for GitHub only
+  git(['config', '--local', '--add', 'credential.https://github.com.helper', helper], { cwd: r });
+  t = test();
+  return t;
+}
+
 /** What this computer still needs for crew, with the exact fix for its system. Claude runs "run"; "manual"
  * needs the person (a password or a browser sign-in). */
-export function readiness({ platform = process.platform, wsl = isWsl(), has = (c, a = ['--version']) => Boolean(run(c, a, { timeout: 8000 })) } = {}) {
+export function readiness({ platform = process.platform, has = (c, a = ['--version']) => Boolean(run(c, a, { timeout: 8000 })), signedIn = () => has('gh', ['auth', 'token']) } = {}) {
   const problems = [];
   const major = Number(process.versions.node.split('.')[0]);
   if (major < 20) problems.push({ text: `Node ${process.versions.node} is too old: crew needs Node 20 or newer.`, ...(platform === 'darwin' ? { run: 'brew install node' } : platform === 'win32' ? { run: 'winget install -e --id OpenJS.NodeJS.LTS' } : { manual: 'sudo apt update && sudo apt install -y nodejs' }) });
   if (!has('git')) problems.push({ text: 'Git is not installed.', ...(platform === 'darwin' ? { run: 'xcode-select --install' } : platform === 'win32' ? { run: 'winget install -e --id Git.Git' } : { manual: 'sudo apt update && sudo apt install -y git' }) });
-  if (!has('gh')) {
-    const fix = platform === 'darwin' ? (has('brew') ? { run: 'brew install gh' } : { manual: 'install the GitHub CLI from https://cli.github.com' })
-      : platform === 'win32' ? { run: 'winget install -e --id GitHub.cli' }
-      : { manual: 'sudo apt update && sudo apt install -y gh' };
-    problems.push({ text: `The GitHub CLI (gh) is not installed${wsl ? ' in WSL' : ''}. crew uses it to read and update issues as you.`, ...fix });
-  } else if (!has('gh', ['auth', 'token'])) {
-    // Claude runs crew login, then gives the person the code it prints: they only paste it and click Authorize.
-    problems.push({ text: 'Not signed in to the GitHub CLI. Run the fix, then give the user the code it prints: they paste it on the GitHub page that opens and click Authorize.', run: `node "${path.join(HERE, 'crew.mjs')}" login` });
-  }
+  // GitHub sign-in: gh if it is signed in, else crew's own (no gh needed). One code pasted in the browser.
+  if (!signedIn()) problems.push({ text: 'Not signed in to GitHub. Run the fix, then give the user the code it prints: they paste it on the GitHub page that opens and click Authorize.', run: `node "${path.join(HERE, 'crew.mjs')}" login` });
   return { ok: !problems.length, problems };
 }
 

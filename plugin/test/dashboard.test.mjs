@@ -203,16 +203,14 @@ test('opener: the right browser command on every system', () => {
   assert.deepEqual(opener(u, { platform: 'linux', wsl: false, has: () => true }), ['xdg-open', [u]]);
 });
 
-test('readiness: the exact fix for each system, and who has to do it', () => {
-  const none = (c) => c === 'git';
-  assert.equal(readiness({ platform: 'win32', has: none }).problems[0].run, 'winget install -e --id GitHub.cli');
-  const wsl = readiness({ platform: 'linux', wsl: true, has: none }).problems[0];
-  assert.match(wsl.text, /in WSL/);
-  assert.match(wsl.manual, /sudo apt/);
-  assert.equal(readiness({ platform: 'darwin', has: (c) => c !== 'gh' }).problems[0].run, 'brew install gh');
-  const signedOut = readiness({ platform: 'darwin', has: (c, a) => !(c === 'gh' && a?.[0] === 'auth') });
+test('readiness: gh is optional; signed out means crew login; the exact fix for git per system', () => {
+  const noGh = (c) => c !== 'gh';
+  assert.equal(readiness({ platform: 'win32', has: noGh, signedIn: () => true }).ok, true); // no gh, crew's own sign-in
+  const signedOut = readiness({ platform: 'darwin', has: () => true, signedIn: () => false });
   assert.match(signedOut.problems[0].run, /crew\.mjs" login$/);
-  assert.equal(readiness({ platform: 'darwin', has: () => true }).ok, true);
+  assert.equal(readiness({ platform: 'win32', has: (c) => c !== 'git', signedIn: () => true }).problems[0].run, 'winget install -e --id Git.Git');
+  assert.match(readiness({ platform: 'linux', has: (c) => c !== 'git', signedIn: () => true }).problems[0].manual, /sudo apt/);
+  assert.equal(readiness({ platform: 'darwin', has: () => true, signedIn: () => true }).ok, true);
 });
 
 void github;

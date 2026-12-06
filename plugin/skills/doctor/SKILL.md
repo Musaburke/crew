@@ -1,6 +1,6 @@
 ---
 name: doctor
-description: Check that crew is set up right - Node, git, GitHub CLI and sign-in, crew.json, labels, the PR check, the status line - and fix what it can. Use when something in crew isn't working, or the user says doctor, check crew, or is crew set up.
+description: Check that crew is set up right - Node, git, GitHub sign-in, crew.json, labels, the PR check, the status line - and fix what it can. Use when something in crew isn't working, or the user says doctor, check crew, or is crew set up.
 allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs":*)
 ---
 
