@@ -805,6 +805,15 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
   const box = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLLIElement>(null);
   const canDelete = (x: Note) => !x.deleted && (x.who === ME || c.actor.role === 'lead');
+  // On a phone the sheet fits the part of the screen you can see, so Safari's bars and the keyboard never cover the reply box.
+  useEffect(() => {
+    const vv = window.visualViewport, el = ref.current;
+    if (!vv || !el) return;
+    const fit = () => { el.style.setProperty('--vv-h', `${vv.height}px`); el.style.setProperty('--vv-top', `${vv.offsetTop}px`); };
+    fit();
+    vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit);
+    return () => { vv.removeEventListener('resize', fit); vv.removeEventListener('scroll', fit); };
+  }, [ref]);
   // Opening a thread reads it: everything unread is marked read at once, and stays highlighted as new until you close it.
   const [fresh] = useState(() => new Set([n, ...replies].filter(unreadForMe).map((m) => m.id)));
   useEffect(() => { fresh.forEach((id) => c.act({ name: 'markRead', id, read: true })); }, []); // eslint-disable-line react-hooks/exhaustive-deps
