@@ -117,7 +117,7 @@ export async function collect(root, { fetch = true } = {}) {
   if (fetch) await runAsync('git', ['fetch', '--quiet', '--prune', 'origin'], { cwd: root, timeout: 6000 });
 
   status.me = myLogin(root);
-  if (!status.me) status.problems.push("Not signed in to GitHub: run 'gh auth login'.");
+  if (!status.me) status.problems.push("Not signed in to GitHub: run crew login (it prints a code to paste in the browser).");
   status.branch = git(['branch', '--show-current'], { cwd: root }) || '';
   status.behind = Number(git(['rev-list', '--count', `HEAD..origin/${main}`], { cwd: root }) || 0);
   status.guard = guardMode(root);

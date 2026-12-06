@@ -35,7 +35,7 @@ In Claude Code, in your repo:
 
 Setup asks who is on the team, who leads and, if you like, how the work splits into areas. It writes `crew.json`, `docs/`, PR and issue templates, the PR check and GitHub labels, and adds crew to the project's `.claude/settings.json` so teammates are asked to install it when they open the repo. Commit those files through a pull request.
 
-Needs Node 20+, git and the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`). Works on macOS, Linux and Windows.
+Needs Node 20+, git and the [GitHub CLI](https://cli.github.com). Missing ones are installed for you where possible, and signing in is one code pasted in the browser (`crew login`). Works on macOS, Linux and Windows.
 
 ## Using it
 

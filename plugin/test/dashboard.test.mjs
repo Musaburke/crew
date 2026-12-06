@@ -211,7 +211,7 @@ test('readiness: the exact fix for each system, and who has to do it', () => {
   assert.match(wsl.manual, /sudo apt/);
   assert.equal(readiness({ platform: 'darwin', has: (c) => c !== 'gh' }).problems[0].run, 'brew install gh');
   const signedOut = readiness({ platform: 'darwin', has: (c, a) => !(c === 'gh' && a?.[0] === 'auth') });
-  assert.match(signedOut.problems[0].manual, /gh auth login/);
+  assert.match(signedOut.problems[0].run, /crew\.mjs" login$/);
   assert.equal(readiness({ platform: 'darwin', has: () => true }).ok, true);
 });
 
