@@ -72,7 +72,8 @@ export const stateWords: Record<Task['state'], string> = { todo: 'Not started', 
 /** Notes for the signed-in person: sent to them, or about an issue they own. */
 export function notesForMe(notes: Note[], tasks: Task[]) {
   const mine = new Set(tasks.filter((t) => t.assignee === ME).map((t) => `#${t.number}`));
-  return notes.filter((n) => n.who !== ME && !n.deleted && !n.readBy?.includes(ME) && !isFolded(n, tasks, store.snap.today) && (n.to === ME || (n.about && mine.has(n.about))));
+  // To you, about your tasks, or to everyone (handoffs aside) and not read yet: the same rule as the status line's ✉.
+  return notes.filter((n) => n.who !== ME && !n.deleted && !n.readBy?.includes(ME) && !isFolded(n, tasks, store.snap.today) && (n.to === ME || (n.to === 'all' && n.kind !== 'handoff') || (n.about && mine.has(n.about))));
 }
 
 /** Swap views smoothly where the browser can (Safari 18+, Chrome); otherwise just swap. */
