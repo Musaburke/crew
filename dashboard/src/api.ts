@@ -1,4 +1,6 @@
-// The page's only link to its server: crew's local server tonight, the hosted one later. Same two routes.
+// The page's only link to its server. Two hosts, one contract:
+// - crew's local server: the address carries a one-time key (?k=...), kept for this tab only.
+// - the hosted page (Cloudflare Worker): signed in with GitHub through an encrypted cookie; the repo comes from ?repo=.
 import type { ActionInput } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 
@@ -14,15 +16,31 @@ function key(): string {
   return k || sessionStorage.getItem('crew:key') || '';
 }
 const KEY = key();
+/** No key means the hosted page: GitHub sign-in through a cookie. */
+export const HOSTED = !KEY;
+const REPO_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+
+/** Which repo the hosted page shows: ?repo= in the address, else this tab's last one, else this device's last one. */
+export function currentRepo(): string {
+  const q = new URLSearchParams(location.search).get('repo') || '';
+  if (REPO_RE.test(q)) { sessionStorage.setItem('crew:repo', q); localStorage.setItem('crew:repo', q); return q; }
+  const last = sessionStorage.getItem('crew:repo') || localStorage.getItem('crew:repo') || '';
+  return REPO_RE.test(last) ? last : '';
+}
+export const signInHref = (repo = currentRepo()) => `/auth/login${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`;
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const repo = HOSTED ? currentRepo() : '';
+  const url = repo ? `${path}${path.includes('?') ? '&' : '?'}repo=${encodeURIComponent(repo)}` : path;
   let res: Response;
   try {
-    res = await fetch(path, { ...init, headers: { 'content-type': 'application/json', 'x-crew-key': KEY, ...(init.headers || {}) } });
+    // x-crew: a header no other site can send without asking first, so a page elsewhere can't use your session.
+    res = await fetch(url, { ...init, credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-crew': '1', ...(KEY ? { 'x-crew-key': KEY } : {}), ...(init.headers || {}) } });
   } catch {
-    throw new Error('The dashboard’s server has stopped. Ask Claude to open the dashboard again.');
+    throw new Error(HOSTED ? 'Can’t reach crew right now. Check your connection and try again.' : 'The dashboard’s server has stopped. Ask Claude to open the dashboard again.');
   }
   const body = await res.json().catch(() => null);
+  if (HOSTED && res.status === 401) { location.href = signInHref(); throw new Error('Signing you in again…'); }
   if (!res.ok && !body?.snapshot) throw new Error(body?.error || 'Something went wrong. Try again in a moment.');
   return body as T;
 }
@@ -31,3 +49,23 @@ export const loadSnapshot = () => call<Snapshot>('/api/snapshot');
 export type Saved = { ok: boolean; error?: string; activity?: string; warning?: string; snapshot?: Snapshot; updatedAt?: string; id?: string };
 export const sendAction = (action: ActionInput, confirmed: boolean, base?: string) =>
   call<Saved>('/api/action', { method: 'POST', body: JSON.stringify({ action, confirmed, base }) });
+
+/** Hosted only: the repos this person can open (the crew App is installed on them), and where to install it. */
+export type Repos = { login: string; repos: { owner: string; name: string; private: boolean }[]; install: string };
+export const loadRepos = () => call<Repos>('/api/repos');
+export async function signOut() {
+  await fetch('/auth/logout', { method: 'POST', headers: { 'x-crew': '1' }, credentials: 'same-origin' }).catch(() => {});
+  sessionStorage.removeItem('crew:repo');
+  localStorage.removeItem('crew:repo');
+  location.href = '/';
+}
+
+/** Calls `tick` every 30 s while the page is in view, and when it comes back into view. Returns a stop function.
+ * The one place the page asks for new data, so a push from GitHub can replace polling without touching the screens. */
+export function subscribe(tick: () => void, every = 30000): () => void {
+  const t = setInterval(() => { if (!document.hidden) tick(); }, every);
+  const onShow = () => { if (!document.hidden) tick(); };
+  document.addEventListener('visibilitychange', onShow);
+  addEventListener('focus', onShow);
+  return () => { clearInterval(t); document.removeEventListener('visibilitychange', onShow); removeEventListener('focus', onShow); };
+}

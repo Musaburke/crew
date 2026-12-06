@@ -1,0 +1,26 @@
+{
+  // crew's hosted dashboard. Deploy: npm run deploy (builds the dashboard first). Secrets: GITHUB_CLIENT_SECRET,
+  // GITHUB_APP_KEY, SESSION_KEY (wrangler secret bulk .secrets.json, made by scripts/create-app.mjs).
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "crew-dashboard",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../dashboard/dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  },
+  "vars": {
+    "GITHUB_CLIENT_ID": "Iv23liqVt2826zkl30Wf",
+    "GITHUB_APP_ID": "6079864",
+    "GITHUB_APP_SLUG": "crew-dashboard"
+  },
+  "ratelimits": [
+    { "name": "AUTH_LIMIT", "namespace_id": "4101", "simple": { "limit": 20, "period": 60 } },
+    { "name": "API_LIMIT", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } }
+  ],
+  "observability": { "enabled": true, "head_sampling_rate": 0.1 }
+}

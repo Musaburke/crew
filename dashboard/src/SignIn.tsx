@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Fence } from './Fence';
 import { Logo } from './App';
 
-// Sign-in needs the back end (a Cloudflare Worker), which isn't live yet. Until it is, the buttons open the
-// sample team and say sign-in is coming, so the main button is never a broken page.
-const SIGN_IN_LIVE = import.meta.env.VITE_SIGN_IN === '1';
+// Sign-in goes through the hosted Worker (crew's GitHub App). Built without it (VITE_SIGN_IN=0), the buttons open the
+// sample team instead, so the main button is never a broken page.
+const SIGN_IN_LIVE = import.meta.env.VITE_SIGN_IN !== '0';
 const SIGN_IN_HREF = SIGN_IN_LIVE ? '/auth/login' : '/demo?soon=1';
 
 const INSTALL = ['/plugin marketplace add Musaburke/crew', '/plugin install crew@crew', '/crew:setup'];
@@ -65,6 +65,7 @@ export function SignIn() {
             <a className="btn-quiet" href="/demo">See a sample team</a>
           </div>
           {!SIGN_IN_LIVE && <p className="soon">Sign-in comes soon. For now, try the sample team.</p>}
+          {SIGN_IN_LIVE && new URLSearchParams(location.search).get('signin') === 'failed' && <p className="soon" role="alert">Sign-in didn’t finish. Try again; if it keeps failing, GitHub may have asked you to approve crew first.</p>}
         </section>
 
         <section className="how" aria-labelledby="how-title">

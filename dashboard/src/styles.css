@@ -181,6 +181,11 @@ a.brand:active svg rect { transform: scaleY(calc(var(--to) * 0.94)); }
 .repo-owner { color: var(--muted); font-size: 0.8125rem; }
 .repo-switch strong { font-weight: 600; }
 .repo-switch .sample { font-size: 0.8125rem; }
+a.repo-switch { position: relative; color: var(--ink); text-decoration: none; transition: background-color 0.2s var(--ease); }
+a.repo-switch:hover { background: rgba(255, 255, 255, 0.07); }
+a.repo-switch:active { background: rgba(255, 255, 255, 0.1); }
+a.repo-switch:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+.repo-change { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 0.8125rem; }
 .sample { color: var(--accent); font-size: var(--step-small); }
 .nav-group { margin-top: 18px; }
 .nav-label { margin: 0 12px 6px; color: var(--muted); font-size: 0.8125rem; font-weight: 500; }
@@ -768,6 +773,16 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .loading { position: relative; z-index: 1; min-height: 100svh; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px; text-align: center; }
 .loading h1 { margin: 6px 0 0; font-size: var(--step-lead); font-weight: 500; }
 .loading p { margin: 0; color: var(--muted); max-width: 46ch; }
+.loading-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 6px; }
+.repo-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; width: min(420px, 86vw); }
+.repo-list a { display: flex; align-items: baseline; gap: 6px; padding: 14px 18px; border-radius: 14px; background: rgba(0, 0, 0, 0.28); color: var(--ink); text-decoration: none; text-align: left; transition: background-color 0.2s var(--ease), transform 0.2s var(--ease); }
+.repo-list a:hover { background: rgba(255, 255, 255, 0.07); }
+.repo-list a:active { transform: scale(0.98); }
+.repo-list a:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+.repo-list a[aria-current] { background: color-mix(in oklab, var(--main) 18%, rgba(0, 0, 0, 0.28)); }
+.repo-list b { font-weight: 600; }
+.repo-list .sample { margin-left: auto; font-size: 0.8125rem; }
+.profile-out { margin-right: auto; }
 .problem { margin: 0 0 16px; padding: 12px 18px; border-radius: 16px; color: var(--ink); font-size: var(--step-small); border-left: 3px solid var(--accent); }
 .me-name { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel-lead { margin: 0 0 18px; color: var(--muted); max-width: 62ch; }

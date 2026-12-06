@@ -11,7 +11,7 @@ import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
-import { loadSnapshot, sendAction } from './api';
+import { currentRepo, HOSTED, loadRepos, loadSnapshot, sendAction, subscribe, type Repos } from './api';
 import { Avatar, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, setMe, smooth } from './shared';
 import { Profile } from './Profile';
 
@@ -47,18 +47,54 @@ type ActOpts = { quiet?: boolean; confirmed?: boolean; base?: string; undo?: boo
 
 /** The real dashboard: load GitHub's data first, then show the same App on it. */
 export function Live() {
+  const picking = HOSTED && (!currentRepo() || new URLSearchParams(location.search).has('pick'));
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
+    if (picking) return;
     loadSnapshot().then((s) => { setSnapshot(s); store.live = true; setSnap(s); }).catch((e: Error) => setError(e.message));
-  }, []);
+  }, [picking]);
+  if (picking) return <RepoPicker />;
   if (snap) return <App />;
   return (
     <>
       <Fence mode="low" />
       <main className="loading" aria-live="polite">
         <Logo size={34} />
-        {error ? <><h1>The dashboard couldn’t load</h1><p>{error}</p><button type="button" className="btn small" onClick={() => location.reload()}>Try again</button></> : <p>Loading your team from GitHub…</p>}
+        {error ? <><h1>The dashboard couldn’t load</h1><p>{error}</p><div className="loading-actions"><button type="button" className="btn small" onClick={() => location.reload()}>Try again</button>{HOSTED && <a className="btn-quiet small" href="/app?pick">Pick another repo</a>}</div></> : <p>Loading your team from GitHub…</p>}
+      </main>
+    </>
+  );
+}
+
+/** Hosted page: choose which repo to open. Only repos the crew App is installed on, that this person can see. */
+function RepoPicker() {
+  const [data, setData] = useState<Repos | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => { loadRepos().then(setData).catch((e: Error) => setError(e.message)); }, []);
+  const now = currentRepo();
+  return (
+    <>
+      <Fence mode="low" />
+      <main className="loading picker" aria-live="polite">
+        <Logo size={34} />
+        {error ? <><h1>Couldn’t load your repos</h1><p>{error}</p><button type="button" className="btn small" onClick={() => location.reload()}>Try again</button></>
+          : !data ? <p>Finding your repos…</p>
+          : <>
+            <h1>{data.repos.length ? 'Pick a repo' : 'No repos yet'}</h1>
+            <p>{data.repos.length ? `Signed in as ${data.login}. These are the repos crew is installed on that you can see.` : `Signed in as ${data.login}. A repo admin installs crew on the team’s repo once; then it shows here for everyone on it.`}</p>
+            {data.repos.length > 0 && (
+              <ul className="repo-list">
+                {data.repos.map((r) => {
+                  const full = `${r.owner}/${r.name}`;
+                  return <li key={full}><a href={`/app?repo=${encodeURIComponent(full)}`} aria-current={full === now ? 'true' : undefined}><span className="repo-owner">{r.owner} /</span> <b>{r.name}</b>{r.private && <span className="sample">private</span>}</a></li>;
+                })}
+              </ul>
+            )}
+            <div className="loading-actions">
+              <a className={data.repos.length ? 'btn-quiet small' : 'btn small'} href={data.install}>Install crew on a repo</a>
+            </div>
+          </>}
       </main>
     </>
   );
@@ -220,14 +256,7 @@ export function App() {
     loadSnapshot().then((s) => { if (!saving.current) applySnap(s); }).catch(() => { /* the next try will do; the page keeps what it has */ });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live]);
-  useEffect(() => {
-    if (!live) return;
-    const t = setInterval(() => { if (!document.hidden) refresh(); }, 30000);
-    const onShow = () => { if (!document.hidden) refresh(); };
-    document.addEventListener('visibilitychange', onShow);
-    addEventListener('focus', onShow);
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onShow); removeEventListener('focus', onShow); };
-  }, [live, refresh]);
+  useEffect(() => (live ? subscribe(refresh) : undefined), [live, refresh]);
 
   /** Every change from a page, by name: checked here at once, then saved to GitHub in the real dashboard. */
   const act = (a: ActionInput, n?: number, opts: ActOpts = {}): string | null => {
@@ -360,11 +389,19 @@ export function App() {
       <div className={`shell${settled ? '' : ' rising'}`}>
         <aside className="sidebar glass" aria-label="crew">
           <a className="brand" href="#overview" aria-label="crew, overview"><Logo />crew</a>
-          <div className="repo-switch">
-            <span className="repo-owner">{snap.repo.owner} /</span>
-            <strong>{snap.repo.name}</strong>
-            {!live && <span className="sample">sample data</span>}
-          </div>
+          {live && HOSTED ? (
+            <a className="repo-switch" href="/app?pick" aria-label={`${snap.repo.owner}/${snap.repo.name}: switch repo`}>
+              <span className="repo-owner">{snap.repo.owner} /</span>
+              <strong>{snap.repo.name}</strong>
+              <span className="repo-change">Switch</span>
+            </a>
+          ) : (
+            <div className="repo-switch">
+              <span className="repo-owner">{snap.repo.owner} /</span>
+              <strong>{snap.repo.name}</strong>
+              {!live && <span className="sample">sample data</span>}
+            </div>
+          )}
           <nav aria-label="Sections">
             {GROUPS.map(([label, items]) => (
               <div key={label} className="nav-group">
