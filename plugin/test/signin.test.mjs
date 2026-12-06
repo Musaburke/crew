@@ -172,3 +172,13 @@ test('privacy: a repo without crew.json gets one consent line, no gh call and no
   spawnSync(process.execPath, [path.join(SCRIPTS, 'crew.mjs'), 'decline'], { env, cwd: r, encoding: 'utf8' });
   assert.equal(start(), '');
 });
+
+test('crew pin: every crew reference in the PR check points at one version tag', async () => {
+  const { pinTo } = await import('../scripts/crew.mjs');
+  const tpl = fs.readFileSync(new URL('../templates/github/workflows/crew-check.yml', import.meta.url), 'utf8');
+  const pinned = pinTo(tpl, '1.2.3');
+  assert.equal(pinned, tpl.replaceAll('github:Musaburke/crew ', 'github:Musaburke/crew#v1.2.3 ').replace(/github:Musaburke\/crew$/gm, 'github:Musaburke/crew#v1.2.3'));
+  const old = 'run: npx --yes --allow-git=root github:Musaburke/crew#v1.0.0 check-pr\n  x=$(npx github:Musaburke/crew#easy-setup check-pr --test-command)\n';
+  assert.equal(pinTo(old, '1.1.0'), old.replace('#v1.0.0', '#v1.1.0').replace('#easy-setup', '#v1.1.0'));
+  assert.equal(pinTo(pinned, '1.2.3'), pinned);
+});

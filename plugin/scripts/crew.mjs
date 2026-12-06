@@ -336,7 +336,7 @@ const commands = {
     put('.github/pull_request_template.md', tpl('github/pull_request_template.md'));
     put('.github/ISSUE_TEMPLATE/task.md', tpl('github/ISSUE_TEMPLATE/task.md'));
     // Pinned to this version, so a later change to crew never reaches the team's CI until they choose it.
-    put('.github/workflows/crew-check.yml', tpl('github/workflows/crew-check.yml').replaceAll('github:Musaburke/crew ', `github:Musaburke/crew#v${VERSION} `).replace(/github:Musaburke\/crew$/gm, `github:Musaburke/crew#v${VERSION}`));
+    put('.github/workflows/crew-check.yml', pinTo(tpl('github/workflows/crew-check.yml'), VERSION));
 
     // AGENTS.md: the same rules for teammates who use another AI tool, or none.
     const rules = tpl('AGENTS.md');
@@ -445,6 +445,20 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
   },
   async forget() { return commands.decline(); },
 
+  /** Point the team's PR check at this crew version (or put the check back if it is missing). The check is the
+   * team's file, so this only edits it: commit it on a task branch and open a PR like any shared change. */
+  async pin() {
+    need(root);
+    const wf = path.join(root, '.github', 'workflows', 'crew-check.yml');
+    const tpl = fs.readFileSync(path.join(PLUGIN, 'templates', 'github', 'workflows', 'crew-check.yml'), 'utf8');
+    const before = fs.existsSync(wf) ? fs.readFileSync(wf, 'utf8') : null;
+    const after = pinTo(before ?? tpl, VERSION);
+    if (before === after) return say(`The PR check already runs crew ${VERSION}.`);
+    fs.mkdirSync(path.dirname(wf), { recursive: true });
+    fs.writeFileSync(wf, after);
+    say(`${before ? 'Pointed' : 'Added'} the PR check at crew ${VERSION} (.github/workflows/crew-check.yml). Commit it on a task branch and open a PR: it is the team's check.`);
+  },
+
   /** Create crew's GitHub labels (doing, paused, area:*...). Safe to run any time. */
   async labels() {
     const cfg = need(root);
@@ -460,7 +474,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const nodeMajor = Number(process.versions.node.split('.')[0]);
     ok(nodeMajor >= 20, `Node ${process.versions.node}`, 'Install Node 20 or newer: https://nodejs.org');
     const latest = latestVersion();
-    if (latest) ok(newer(latest, VERSION) === false, newer(latest, VERSION) ? `crew ${latest} is out (you have ${VERSION})` : 'crew is up to date', 'Update: /plugin update crew@crew, then run /crew:setup again to move the PR check to the new version');
+    if (latest) ok(newer(latest, VERSION) === false, newer(latest, VERSION) ? `crew ${latest} is out (you have ${VERSION})` : 'crew is up to date', 'Update: claude plugin marketplace update crew && claude plugin update crew@crew, then run crew pin to move the PR check to the new version');
     ok(Boolean(run('git', ['--version'])), 'git installed', 'Install git: https://git-scm.com');
     const me = run('gh', ['api', 'user', '-q', '.login'], { timeout: 8000 });
     ok(Boolean(me), `Signed in to GitHub${me ? ` as ${me} (${ghBin().cmd === 'gh' ? 'through gh' : "crew's own sign-in"})` : ''}`, 'Run: crew login (prints a code to paste in the browser)');
@@ -478,10 +492,10 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
         const missing = ['doing', 'paused'].filter((n) => !labels.some((l) => l.name === n));
         ok(!missing.length, missing.length ? `Missing labels: ${missing.join(', ')}` : 'Labels in place', `Run: node "${path.join(HERE, 'crew.mjs')}" labels`);
         const wf = path.join(root, '.github', 'workflows', 'crew-check.yml');
-        ok(fs.existsSync(wf), 'PR check workflow', 'Run /crew:setup again');
+        ok(fs.existsSync(wf), 'PR check workflow', `Run: crew pin (puts it back), then commit it through a PR`);
         if (fs.existsSync(wf)) {
           const pin = /github:Musaburke\/crew#v([\d.]+)/.exec(fs.readFileSync(wf, 'utf8'))?.[1];
-          ok(Boolean(pin), pin ? `PR check pinned to crew ${pin}${latest && newer(latest, pin) ? ` (${latest} is out)` : ''}` : 'PR check runs crew\'s latest code, not a fixed version', 'Run /crew:setup again to pin it');
+          ok(Boolean(pin) && !(newer(VERSION, pin)), pin ? `PR check pinned to crew ${pin}${newer(VERSION, pin) ? ` (you have ${VERSION})` : latest && newer(latest, pin) ? ` (${latest} is out)` : ''}` : 'PR check runs crew\'s latest code, not a fixed version', 'Run: crew pin, then commit it through a PR');
         }
         const branch = git(['branch', '--show-current'], { cwd: root });
         ok(branch !== cfg.mainBranch || !git(['status', '--porcelain'], { cwd: root }), branch === cfg.mainBranch ? `On ${cfg.mainBranch}, clean` : `On ${branch}`, `You have changes on ${cfg.mainBranch}: move them to a branch (git switch -c <name>)`);
@@ -489,7 +503,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
       }
     }
     const sl = statuslineConf();
-    ok(Boolean(sl.installed), sl.installed ? 'Status line installed' : 'Status line not installed (optional)', 'Run: /crew:setup, or crew statusline --install');
+    ok(Boolean(sl.installed), sl.installed ? 'Status line installed' : 'Status line not installed (optional)', 'Run: crew statusline --install');
     say(`crew ${VERSION} doctor\n${L.join('\n')}`);
   },
 
@@ -737,6 +751,7 @@ Commands:
   outbox            send notes and handoffs that could not be posted yet
   dashboard [--local]  open the team dashboard (hosted if the crew App is installed)
   labels            create crew's GitHub labels
+  pin               point the team's PR check at this crew version
   login [--out]     sign in to GitHub: prints a code to paste in the browser (no gh needed)
   auto-setup        set crew up here with no questions (after the user said yes)
   decline           crew stays off in this repo for you, and stops asking
@@ -951,6 +966,11 @@ function alive(port) {
       req.on('timeout', () => { req.destroy(); resolve(false); });
     });
   });
+}
+
+/** A crew-check workflow with every crew reference pointed at one version tag. */
+export function pinTo(text, version) {
+  return String(text).replace(/github:Musaburke\/crew(?:#[\w.-]+)?(?=\s|$)/gm, `github:Musaburke/crew#v${version}`);
 }
 
 /** Every file setup can write: a retry after a failed push commits them all, even ones kept from the first try. */

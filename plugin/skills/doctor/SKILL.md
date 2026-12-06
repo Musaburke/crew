@@ -7,4 +7,4 @@ allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs":*)
 # Doctor
 
 1. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" doctor`.
-2. For each FIX line, do the fix yourself when you can (labels, workflow, adding the user to crew.json via /crew:setup). For logins or installs, give the user the exact command to run.
+2. For each FIX line, do the fix yourself when you can (labels; the PR check with `crew pin`, committed through a PR; adding the user to crew.json via a PR). For logins or installs, give the user the exact command to run.
