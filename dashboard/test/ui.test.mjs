@@ -302,7 +302,18 @@ for (const w of [1440, 390, 700]) {
   await page.locator('.pairs .pair').first().click();
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
-  check('setup: picking colours (even the default pair) takes that step off', (await page.locator('.setup-list li:has-text("Pick your colours")').count()) === 0);
+  check('setup: picking colours (even the default pair) ticks that step, greyed at the bottom', (await page.locator('.setup').count()) === 0 || (await page.locator('.setup-list li.done:has-text("Pick your colours")').count()) === 1);
+  await page.evaluate(() => { localStorage.removeItem('crew:colours-picked'); localStorage.removeItem('crew:colours'); });
+  await page.reload();
+  await page.waitForTimeout(600);
+  check('setup: finished steps stay, greyed', (await page.locator('.setup-list li.done').count()) >= 1);
+  await page.click('.setup-hide');
+  check('setup: Hide hides it', (await page.locator('.setup').count()) === 0);
+  await page.click('.how-link');
+  await page.waitForTimeout(400);
+  await page.click('button:has-text("Show Get set up again")');
+  await page.waitForTimeout(500);
+  check('setup: How crew works brings it back', (await page.locator('.setup').count()) === 1);
   check('no page errors (overview)', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }

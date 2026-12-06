@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icons';
 import { colourOf, firstName, ME, PageHead } from './shared';
 import type { Ctx } from './pages';
+import { setupHidden, showSetup } from './Setup';
+import { store } from './store';
 
 /** One update crew carries between two Claudes: what one side did, and what the other side hears. */
 type Beat = { from: 0 | 1; did: string; heard: string };
@@ -9,6 +11,8 @@ type Beat = { from: 0 | 1; did: string; heard: string };
 /** "How crew works": what crew is, in plain words, for people who never read the README.
  * Shown on the first visit, then from the sidebar. Ends with the dashboard tour. */
 export function How(c: Ctx & { startTour: () => void; copied: (text: string) => void }) {
+  const repoKey = `${store.snap.repo.owner}/${store.snap.repo.name}`;
+  const hidden = setupHidden(repoKey);
   const mate = c.data.team.find((p) => p.login !== ME)?.login;
   const names: [string, string] = [ME ? firstName(ME) : 'You', mate ? firstName(mate) : 'Your teammate'];
   const colours: [string, string] = [c.main, mate ? colourOf(mate, c.main) : c.main];
@@ -59,6 +63,7 @@ export function How(c: Ctx & { startTour: () => void; copied: (text: string) => 
       <div className="how-next">
         <button type="button" className="btn" onClick={c.startTour}>Show me around the dashboard</button>
         <button type="button" className="btn-quiet" onClick={() => c.go('overview')}>Go to Overview</button>
+        {hidden && <button type="button" className="btn-quiet" onClick={() => { showSetup(repoKey); c.go('overview'); }}>Show Get set up again</button>}
       </div>
       <p className="how-keys">On a keyboard, press <kbd>?</kbd> for shortcuts.</p>
     </>

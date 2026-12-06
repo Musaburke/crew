@@ -1010,6 +1010,9 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .setup-words { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .setup-words b { font-weight: 600; }
 .setup-words span { color: var(--muted); font-size: var(--step-small); }
+.setup-list li.done { opacity: 0.55; }
+.setup-list li.done .setup-tick { background: var(--main); }
+.setup-list li.done .setup-words b { color: var(--muted); }
 
 /* ---------- Project plan editor ---------- */
 .plan-edit textarea { width: 100%; min-height: 280px; resize: vertical; padding: 16px 18px; border: 0; border-radius: 14px; background: rgba(0, 0, 0, 0.32); color: var(--ink); font: inherit; font-size: var(--step-small); line-height: 1.6; }
