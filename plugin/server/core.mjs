@@ -590,14 +590,22 @@ function postNote(notes, input, actor, tasks, ctx) {
 		error: `Notes can be up to ${NOTE_MAX} characters.`
 	};
 	if (input.replyTo) return reply(notes, raw, input.replyTo, actor, ctx);
-	if (input.to !== "all" && !inTeam(ctx, input.to)) return {
-		ok: false,
-		error: "Pick who the note is for."
-	};
-	if (input.to === actor.login) return {
-		ok: false,
-		error: "Pick someone else, or Everyone."
-	};
+	const list = [...new Set(recipients(input.to))];
+	if (input.to !== "all") {
+		if (!list.length || list.some((l) => !inTeam(ctx, l))) return {
+			ok: false,
+			error: "Pick who the note is for."
+		};
+		if (list.includes(actor.login)) return {
+			ok: false,
+			error: "Pick someone else, or Everyone."
+		};
+		if (list.length > 8) return {
+			ok: false,
+			error: `Send it to up to 8 people, or to Everyone.`
+		};
+	}
+	const to = input.to === "all" ? "all" : list.join(",");
 	if (input.about?.startsWith("branch:")) {
 		const b = input.about.slice(7);
 		const known = ctx.branches || tasks.map((t) => t.branch).filter(Boolean);
@@ -622,15 +630,19 @@ function postNote(notes, input, actor, tasks, ctx) {
 			id: noteId(),
 			kind: "note",
 			who: actor.login,
-			to: input.to,
+			to,
 			about: input.about || void 0,
 			title,
 			text: text.trim(),
 			ago: 0
 		}, ...notes],
-		activity: `left a note${input.to === "all" ? "" : ` for ${nameIn(ctx, input.to)}`}`
+		activity: `left a note${to === "all" ? "" : ` for ${andList(list.map((l) => nameIn(ctx, l)))}`}`
 	};
 }
+/** Who a note is for. `to` is 'all' or logins joined by commas; an empty list means everyone. */
+var recipients = (to) => to === "all" ? [] : to.split(",").filter(Boolean);
+/** "Amira", "Amira and Priya", "Amira, Priya and Sam". */
+var andList = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 var noteId = () => `n${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 /** A reply joins the thread of the note it answers (one level: a reply to a reply joins the same thread). It goes
 * to the note's author, or back to whoever the note was for when the author replies. */
@@ -645,8 +657,8 @@ function reply(notes, raw, replyTo, actor, ctx) {
 		ok: false,
 		error: "That note was deleted, so it can’t take replies."
 	};
-	const back = root.who === actor.login ? root.to : root.who;
-	const to = back !== "all" && back !== actor.login && inTeam(ctx, back) ? back : "all";
+	const others = root.to === "all" ? [] : [root.who, ...recipients(root.to)].filter((l, i, a) => l !== actor.login && inTeam(ctx, l) && a.indexOf(l) === i);
+	const to = others.length ? others.join(",") : "all";
 	const [first, ...rest] = raw.split("\n");
 	const title = first.length > 90 ? first.slice(0, 89).trimEnd() + "…" : first;
 	const text = ((first.length > 90 ? first + "\n" : "") + rest.join("\n")).trim();
@@ -721,6 +733,29 @@ function markRead(notes, id, read, actor) {
 			readBy
 		} : x),
 		activity: read ? "marked a note read" : "marked a note unread"
+	};
+}
+/** A 👍 on a note: yours to give or take back. */
+function react(notes, id, on, actor) {
+	const n = notes.find((x) => x.id === id);
+	if (!n || n.deleted) return {
+		ok: false,
+		error: "That note isn’t there any more."
+	};
+	if ((n.likedBy || []).includes(actor.login) === on) return {
+		ok: true,
+		value: notes,
+		activity: "",
+		unchanged: true
+	};
+	const likedBy = on ? [...n.likedBy || [], actor.login] : (n.likedBy || []).filter((l) => l !== actor.login);
+	return {
+		ok: true,
+		value: notes.map((x) => x.id === id ? {
+			...x,
+			likedBy
+		} : x),
+		activity: on ? "gave a note a 👍" : "took back a 👍"
 	};
 }
 /** A display name (1–40 characters) and a colour. The GitHub login always shows under the name. */
@@ -995,7 +1030,7 @@ var STATE_LABELS = [
 	"paused",
 	"crew:review"
 ];
-var COMMENT = `databaseId body createdAt author { login } editor { login } reactions(content: EYES, first: 20) { nodes { databaseId user { login } } }`;
+var COMMENT = `databaseId body createdAt author { login } editor { login } reactions(content: EYES, first: 20) { nodes { databaseId user { login } } } thumbs: reactions(content: THUMBS_UP, first: 30) { nodes { databaseId user { login } } }`;
 var QUERY = `query Snapshot($owner: String!, $name: String!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
@@ -1160,6 +1195,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		issues: /* @__PURE__ */ new Map(),
 		config: cfg,
 		reactions: /* @__PURE__ */ new Map(),
+		thumbs: /* @__PURE__ */ new Map(),
 		profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])),
 		admins
 	};
@@ -1312,12 +1348,17 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		const who = canon(c.author?.login);
 		if (!m || m.kind !== "note" || !isTeam(who)) continue;
 		const id = String(c.databaseId);
-		const to = m.attrs.to === "all" ? "all" : canon(login(m.attrs.to)) || "all";
-		const [first = "", ...rest] = stripMarkers(c.body).replace(/^@[A-Za-z0-9-]{1,39}\s+/, "").split("\n");
+		const named = m.attrs.to === "all" ? [] : [...new Set(String(m.attrs.to || "").split(",").map((l) => canon(login(l))).filter((l) => isTeam(l)))];
+		const to = named.length ? named.join(",") : "all";
+		const [first = "", ...rest] = stripMarkers(c.body).replace(/^(?:@[A-Za-z0-9-]{1,39}\s+)+/, "").split("\n");
 		const kind = m.attrs.kind === "handoff" || m.attrs.kind === "decision" ? m.attrs.kind : "note";
 		const eyes = /* @__PURE__ */ new Map();
 		for (const r of c.reactions?.nodes || []) if (r.user?.login) eyes.set(lower(r.user.login), r.databaseId);
 		raw.reactions.set(id, eyes);
+		const thumbs = /* @__PURE__ */ new Map();
+		for (const r of c.thumbs?.nodes || []) if (r.user?.login) thumbs.set(lower(r.user.login), r.databaseId);
+		raw.thumbs.set(id, thumbs);
+		const likedBy = [...thumbs.keys()].filter((l) => isTeam(l)).map((l) => canon(l));
 		const readBy = [...eyes.keys()].filter((l) => isTeam(l) && l !== lower(who)).map((l) => canon(l));
 		const deleted = m.attrs.deleted === "1";
 		const replyTo = /^\d{1,15}$/.test(m.attrs.reply || "") ? m.attrs.reply : void 0;
@@ -1338,12 +1379,13 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			...cid ? { cid } : {},
 			...replyTo ? { replyTo } : {},
 			...readBy.length ? { readBy } : {},
+			...likedBy.length ? { likedBy } : {},
 			...deleted ? {
 				deleted: true,
 				deletedBy: canon(c.editor?.login) || who
 			} : {}
 		});
-		const text = deleted ? "deleted a note" : kind === "handoff" ? "left a handoff" : replyTo ? "replied to a note" : `left a note${to === "all" ? "" : ` for ${team.get(lower(to))?.name || to}`}`;
+		const text = deleted ? "deleted a note" : kind === "handoff" ? "left a handoff" : replyTo ? "replied to a note" : `left a note${to === "all" ? "" : ` for ${andList(named.map((l) => team.get(lower(l))?.name || l))}`}`;
 		activity.push({
 			who: deleted ? canon(c.editor?.login) || who : who,
 			kind: kind === "handoff" ? "handoff" : "note",
@@ -1547,6 +1589,12 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 		case "tick": return onTasks(b, tick(b.tasks, a.n, a.index, a.done, actor, ctx));
 		case "deleteNote": return onNotes(b, deleteNote(b.notes, a.id, actor, ctx));
 		case "markRead": return onNotes(b, markRead(b.notes, a.id, a.read, actor));
+		case "react":
+			if (!ctx.team.some((m) => m.login === actor.login)) return {
+				ok: false,
+				error: "Only people on the team can react to notes."
+			};
+			return onNotes(b, react(b.notes, a.id, a.on, actor));
 		case "setProfile": {
 			if (!ctx.team.some((m) => m.login === actor.login)) return {
 				ok: false,
@@ -1673,7 +1721,7 @@ function parseAction(x) {
 			} : null;
 		}
 		case "postNote": {
-			const text = str(o.text, 8e3), to = str(o.to, 39), about = o.about === void 0 ? void 0 : str(o.about, 300);
+			const text = str(o.text, 8e3), to = typeof o.to === "string" && /^(all|[A-Za-z0-9-]{1,39}(,[A-Za-z0-9-]{1,39}){0,7})$/.test(o.to) ? o.to : null, about = o.about === void 0 ? void 0 : str(o.about, 300);
 			const replyTo = o.replyTo === void 0 ? void 0 : id(o.replyTo);
 			return text !== null && to !== null && about !== null && replyTo !== null ? {
 				name: "postNote",
@@ -1749,6 +1797,14 @@ function parseAction(x) {
 				read: o.read
 			} : null;
 		}
+		case "react": {
+			const i = id(o.id);
+			return i && typeof o.on === "boolean" ? {
+				name: "react",
+				id: i,
+				on: o.on
+			} : null;
+		}
 		case "setProfile": {
 			const display = str(o.display, 200), colour = o.colour === null ? null : typeof o.colour === "string" && /^#[0-9a-f]{6}$/i.test(o.colour) ? o.colour : void 0;
 			return display !== null && colour !== void 0 ? {
@@ -1808,6 +1864,11 @@ function reverseOf(a, before, after, madeId) {
 			id: a.id,
 			read: !a.read
 		};
+		case "react": return {
+			name: "react",
+			id: a.id,
+			on: !a.on
+		};
 		case "postNote": return madeId ? {
 			name: "deleteNote",
 			id: madeId
@@ -1843,6 +1904,7 @@ var ALL_STATE_LABELS = [
 ];
 /** People's text can't carry markers of its own: an HTML comment opener is shown, not hidden. */
 var safeText = (s) => s.replace(/<!--/g, "&lt;!--").replace(/-->/g, "--&gt;");
+var pings = (to) => recipients(to).map((l) => `@${l} `).join("");
 var PIN = "mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }";
 var b64 = (text) => {
 	const bytes = new TextEncoder().encode(text);
@@ -2014,7 +2076,7 @@ async function perform(gh, repo, a, opts = {}) {
 			const board = await ensureBoard(gh, snap.board);
 			const note = r.value.notes[0];
 			const text = [note.title, note.text].filter(Boolean).join("\n");
-			const ping = note.to !== "all" ? `@${note.to} ` : "";
+			const ping = pings(note.to);
 			const made = await gh.rest("POST", `issues/${board}/comments`, { body: `${marker("note", {
 				kind: "note",
 				to: note.to,
@@ -2041,6 +2103,13 @@ async function perform(gh, repo, a, opts = {}) {
 			if (a.read) await gh.rest("POST", `issues/comments/${a.id}/reactions`, { content: "eyes" });
 			else {
 				const mine = raw.reactions.get(a.id)?.get(snap.me.toLowerCase());
+				if (mine) await gh.rest("DELETE", `issues/comments/${a.id}/reactions/${mine}`);
+			}
+			return done;
+		case "react":
+			if (a.on) await gh.rest("POST", `issues/comments/${a.id}/reactions`, { content: "+1" });
+			else {
+				const mine = raw.thumbs.get(a.id)?.get(snap.me.toLowerCase());
 				if (mine) await gh.rest("DELETE", `issues/comments/${a.id}/reactions/${mine}`);
 			}
 			return done;
@@ -2176,7 +2245,7 @@ async function postOnce(gh, repo, n, opts = {}) {
 	};
 	const note = r.value.notes[0];
 	const board = await ensureBoard(gh, snap.board);
-	const ping = note.to !== "all" ? `@${note.to} ` : "";
+	const ping = pings(note.to);
 	const made = await gh.rest("POST", `issues/${board}/comments`, { body: `${marker("note", {
 		kind: "note",
 		to: note.to,

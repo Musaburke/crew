@@ -1,7 +1,7 @@
 // Reads one repo from GitHub in a single GraphQL call and turns it into what the dashboard shows.
 // GitHub is the only store: issues are tasks, milestones are phases, comments with crew markers are notes and
 // requests. Who did something is always the GitHub author, never what a marker claims.
-import { voidOffers, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
+import { andList, voidOffers, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
 import { login as bare, readChecklist, readDue, readMarker, stripMarkers } from './markers';
 import type { Activity, Checks, Clash, Detail, Person, PR, Snapshot } from './types';
 import type { GitHub, Repo } from './gh';
@@ -9,7 +9,7 @@ import type { GitHub, Repo } from './gh';
 export const PALETTE = ['#8fb8e8', '#9fd0b4', '#d9a6c4', '#e0c08a', '#7fd3d6', '#b8d08f', '#ee9a86', '#cfd6df'];
 export const BOARD_LABEL = 'crew:board';
 const STATE_LABELS = ['doing', 'paused', 'crew:review'];
-const COMMENT = `databaseId body createdAt author { login } editor { login } reactions(content: EYES, first: 20) { nodes { databaseId user { login } } }`;
+const COMMENT = `databaseId body createdAt author { login } editor { login } reactions(content: EYES, first: 20) { nodes { databaseId user { login } } } thumbs: reactions(content: THUMBS_UP, first: 30) { nodes { databaseId user { login } } }`;
 
 export interface CrewConfig {
   mainBranch: string;
@@ -23,6 +23,8 @@ export interface Raw {
   config: CrewConfig | null;
   /** Each note's 👀 reactions: comment id -> lower-case login -> reaction id (to take your own back). */
   reactions: Map<string, Map<string, number>>;
+  /** Each note's 👍 reactions, the same shape (to take your own back). */
+  thumbs: Map<string, Map<string, number>>;
   /** Each person's crew:profile comment on the board: lower-case login -> comment id. */
   profiles: Map<string, string>;
   /** The people the repo makes leads: admins and maintainers. */
@@ -167,7 +169,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     return { number: m.number, title: m.title, due, goal: m.description || '', ...(made && (!due || made <= due) ? { start: made } : {}) };
   });
 
-  const raw: Raw = { issues: new Map(), config: cfg, reactions: new Map(), profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])), admins };
+  const raw: Raw = { issues: new Map(), config: cfg, reactions: new Map(), thumbs: new Map(), profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])), admins };
   const prsRaw: any[] = r.pullRequests?.nodes || [];
   const issues: any[] = r.issues?.nodes || [];
   if (issues.length >= 100) problems.push('Showing the 100 most recently changed issues only.');
@@ -239,13 +241,19 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     const who = canon(c.author?.login);
     if (!m || m.kind !== 'note' || !isTeam(who)) continue;
     const id = String(c.databaseId);
-    const to = m.attrs.to === 'all' ? 'all' : canon(bare(m.attrs.to)) || 'all';
-    // A reply's text starts with "@login" so GitHub notifies them; that ping isn't part of what people read.
-    const [first = '', ...rest] = stripMarkers(c.body).replace(/^@[A-Za-z0-9-]{1,39}\s+/, '').split('\n');
+    // 'all', or the teammates it names (one or several, joined by commas). Nobody left on the team means everyone.
+    const named = m.attrs.to === 'all' ? [] : [...new Set(String(m.attrs.to || '').split(',').map((l) => canon(bare(l))).filter((l): l is string => isTeam(l)))];
+    const to = named.length ? named.join(',') : 'all';
+    // A note to people starts with "@login ..." so GitHub notifies them; those pings aren't part of what people read.
+    const [first = '', ...rest] = stripMarkers(c.body).replace(/^(?:@[A-Za-z0-9-]{1,39}\s+)+/, '').split('\n');
     const kind = m.attrs.kind === 'handoff' || m.attrs.kind === 'decision' ? m.attrs.kind : 'note';
     const eyes = new Map<string, number>();
     for (const r of c.reactions?.nodes || []) if (r.user?.login) eyes.set(lower(r.user.login), r.databaseId);
     raw.reactions.set(id, eyes);
+    const thumbs = new Map<string, number>();
+    for (const r of c.thumbs?.nodes || []) if (r.user?.login) thumbs.set(lower(r.user.login), r.databaseId);
+    raw.thumbs.set(id, thumbs);
+    const likedBy = [...thumbs.keys()].filter((l) => isTeam(l)).map((l) => canon(l)!);
     const readBy = [...eyes.keys()].filter((l) => isTeam(l) && l !== lower(who)).map((l) => canon(l)!);
     const deleted = m.attrs.deleted === '1';
     const replyTo = /^\d{1,15}$/.test(m.attrs.reply || '') ? m.attrs.reply : undefined;
@@ -254,10 +262,10 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     const cid = /^[a-z0-9]{6,32}$/.test(m.attrs.cid || '') ? m.attrs.cid : undefined;
     notes.push({
       id, kind, who: who!, to, about: m.attrs.about || undefined, title: deleted ? '' : first.trim().slice(0, 90) || 'Note', text: deleted ? '' : body, ago: minutesAgo(c.createdAt, now),
-      ...(m.attrs.by === 'claude' ? { claude: true } : {}), ...(handoff ? { handoff } : {}), ...(cid ? { cid } : {}), ...(replyTo ? { replyTo } : {}), ...(readBy.length ? { readBy } : {}),
+      ...(m.attrs.by === 'claude' ? { claude: true } : {}), ...(handoff ? { handoff } : {}), ...(cid ? { cid } : {}), ...(replyTo ? { replyTo } : {}), ...(readBy.length ? { readBy } : {}), ...(likedBy.length ? { likedBy } : {}),
       ...(deleted ? { deleted: true, deletedBy: canon(c.editor?.login) || who! } : {}),
     });
-    const text = deleted ? 'deleted a note' : kind === 'handoff' ? 'left a handoff' : replyTo ? 'replied to a note' : `left a note${to === 'all' ? '' : ` for ${team.get(lower(to))?.name || to}`}`;
+    const text = deleted ? 'deleted a note' : kind === 'handoff' ? 'left a handoff' : replyTo ? 'replied to a note' : `left a note${to === 'all' ? '' : ` for ${andList(named.map((l) => team.get(lower(l))?.name || l))}`}`;
     activity.push({ who: deleted ? canon(c.editor?.login) || who! : who!, kind: kind === 'handoff' ? 'handoff' : 'note', text, ago: minutesAgo(c.createdAt, now) });
   }
   // A reply whose note isn't in the last 100 comments any more shows on its own, as a plain note.

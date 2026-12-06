@@ -33,6 +33,8 @@ export interface Note {
   deleted?: boolean; deletedBy?: string;
   /** Who has marked it read (a 👀 reaction on GitHub). */
   readBy?: string[];
+  /** Who gave it a 👍 (a GitHub +1 reaction). */
+  likedBy?: string[];
 }
 export interface Ctx { today: string; team: Member[]; phases: Phase[]; now?: string; branches?: string[] }
 export type Action = 'assign' | 'take' | 'handoff' | 'setDue' | 'setPhase' | 'create' | 'editPlan' | 'postNote' | 'setState' | 'tick';
@@ -305,8 +307,13 @@ export function postNote(notes: Note[], input: { text: unknown; to: string; abou
   if (!raw) return { ok: false, error: 'Write something first.' };
   if (raw.length > NOTE_MAX) return { ok: false, error: `Notes can be up to ${NOTE_MAX} characters.` };
   if (input.replyTo) return reply(notes, raw, input.replyTo, actor, ctx);
-  if (input.to !== 'all' && !inTeam(ctx, input.to)) return { ok: false, error: 'Pick who the note is for.' };
-  if (input.to === actor.login) return { ok: false, error: 'Pick someone else, or Everyone.' };
+  const list = [...new Set(recipients(input.to))];
+  if (input.to !== 'all') {
+    if (!list.length || list.some((l) => !inTeam(ctx, l))) return { ok: false, error: 'Pick who the note is for.' };
+    if (list.includes(actor.login)) return { ok: false, error: 'Pick someone else, or Everyone.' };
+    if (list.length > NOTE_TO_MAX) return { ok: false, error: `Send it to up to ${NOTE_TO_MAX} people, or to Everyone.` };
+  }
+  const to = input.to === 'all' ? 'all' : list.join(',');
   if (input.about?.startsWith('branch:')) {
     // A note can be about a branch, which must exist in the repo.
     const b = input.about.slice(7);
@@ -320,9 +327,17 @@ export function postNote(notes: Note[], input: { text: unknown; to: string; abou
   const [first, ...rest] = raw.split('\n');
   const title = first.length > NOTE_TITLE_MAX ? first.slice(0, NOTE_TITLE_MAX - 1).trimEnd() + '…' : first;
   const text = (first.length > NOTE_TITLE_MAX ? first + '\n' : '') + rest.join('\n').trim();
-  const note: Note = { id: noteId(), kind: 'note', who: actor.login, to: input.to, about: input.about || undefined, title, text: text.trim(), ago: 0 };
-  return { ok: true, value: [note, ...notes], activity: `left a note${input.to === 'all' ? '' : ` for ${nameIn(ctx, input.to)}`}` };
+  const note: Note = { id: noteId(), kind: 'note', who: actor.login, to, about: input.about || undefined, title, text: text.trim(), ago: 0 };
+  return { ok: true, value: [note, ...notes], activity: `left a note${to === 'all' ? '' : ` for ${andList(list.map((l) => nameIn(ctx, l)))}`}` };
 }
+
+/** Who a note is for. `to` is 'all' or logins joined by commas; an empty list means everyone. */
+export const recipients = (to: string): string[] => (to === 'all' ? [] : to.split(',').filter(Boolean));
+/** Is this note sent to this person by name (not to everyone)? */
+export const sentTo = (n: { to: string }, login: string) => recipients(n.to).includes(login);
+export const NOTE_TO_MAX = 8;
+/** "Amira", "Amira and Priya", "Amira, Priya and Sam". */
+export const andList = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
 const noteId = () => `n${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 /** A reply joins the thread of the note it answers (one level: a reply to a reply joins the same thread). It goes
@@ -332,8 +347,9 @@ function reply(notes: Note[], raw: string, replyTo: string, actor: Actor, ctx: C
   const root = hit?.replyTo ? notes.find((n) => n.id === hit.replyTo) : hit;
   if (!root) return { ok: false, error: 'That note isn’t there any more.' };
   if (root.deleted) return { ok: false, error: 'That note was deleted, so it can’t take replies.' };
-  const back = root.who === actor.login ? root.to : root.who;
-  const to = back !== 'all' && back !== actor.login && inTeam(ctx, back) ? back : 'all';
+  // A reply goes to everyone else in the conversation: the author and the people the note named. To everyone stays to everyone.
+  const others = root.to === 'all' ? [] : [root.who, ...recipients(root.to)].filter((l, i, a) => l !== actor.login && inTeam(ctx, l) && a.indexOf(l) === i);
+  const to = others.length ? others.join(',') : 'all';
   const [first, ...rest] = raw.split('\n');
   const title = first.length > NOTE_TITLE_MAX ? first.slice(0, NOTE_TITLE_MAX - 1).trimEnd() + '…' : first;
   const text = ((first.length > NOTE_TITLE_MAX ? first + '\n' : '') + rest.join('\n')).trim();
@@ -360,6 +376,16 @@ export function markRead(notes: Note[], id: string, read: boolean, actor: Actor)
   if (has === read) return { ok: true, value: notes, activity: '', unchanged: true };
   const readBy = read ? [...(n.readBy || []), actor.login] : (n.readBy || []).filter((l) => l !== actor.login);
   return { ok: true, value: notes.map((x) => (x.id === id ? { ...x, readBy } : x)), activity: read ? 'marked a note read' : 'marked a note unread' };
+}
+
+/** A 👍 on a note: yours to give or take back. */
+export function react(notes: Note[], id: string, on: boolean, actor: Actor): Change<Note[]> {
+  const n = notes.find((x) => x.id === id);
+  if (!n || n.deleted) return { ok: false, error: 'That note isn’t there any more.' };
+  const has = (n.likedBy || []).includes(actor.login);
+  if (has === on) return { ok: true, value: notes, activity: '', unchanged: true };
+  const likedBy = on ? [...(n.likedBy || []), actor.login] : (n.likedBy || []).filter((l) => l !== actor.login);
+  return { ok: true, value: notes.map((x) => (x.id === id ? { ...x, likedBy } : x)), activity: on ? 'gave a note a 👍' : 'took back a 👍' };
 }
 
 /** A display name (1–40 characters) and a colour. The GitHub login always shows under the name. */

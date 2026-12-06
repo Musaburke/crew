@@ -84,7 +84,8 @@ Say "open the dashboard" and Claude opens it in your browser: Overview, your tas
 - **On your computer** by default: a local server signed in as you (through gh, or crew's own sign-in). No token leaves your machine.
 - **Hosted, on any device** once a repo admin installs the [crew dashboard GitHub App](https://github.com/apps/crew-dashboard/installations/new) on the repo (once, only that repo). Then "open the dashboard" opens https://crew-dashboard.muburke07.workers.dev, everyone signs in with GitHub, and phones can add it to the Home Screen. It acts as each person with their own GitHub access, sees only repos the App is installed on, and stores nothing on the server: the sign-in lives in an encrypted cookie in your browser, and signing out revokes it.
 - The written project plan is `docs/plan.md`. Leads edit it on the Plan page (one commit to `main`, or a pull request if `main` is protected), and **History** shows every earlier version and what each save changed, with Restore for leads.
-- **Customise** on Overview moves or hides its blocks, for you only.
+- Overview opens on a Today band in your own colours: what needs you, what the team did since you were last here, and the numbers.
+- Notes: a Team tab keeps everything said to the whole team (Decisions only is one tick away), a search box finds old notes, a note can go to several people at once, and 👍 says "seen, agreed" without a reply.
 - Leads can rename a phase, move its deadline or remove it from the Plan page (its tasks stay, with no phase). Saving the plan or changing a phase offers Undo.
 - On a keyboard, press `?` for shortcuts: `1` to `8` open the pages, `/` searches tasks.
 - GitHub is the only store: tasks are issues, phases are milestones, notes are comments on a pinned "crew board" issue.

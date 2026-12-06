@@ -1007,11 +1007,9 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .setup-list { list-style: none; margin: 0; padding: 0; }
 .setup-list li { display: flex; align-items: center; gap: 14px; padding: 12px 0; }
 .setup-tick { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, 0.07); color: #0a0a0b; }
-.setup-list li.done .setup-tick { background: var(--main); }
 .setup-words { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .setup-words b { font-weight: 600; }
 .setup-words span { color: var(--muted); font-size: var(--step-small); }
-.setup-list li.done .setup-words b { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(255, 255, 255, 0.25); }
 
 /* ---------- Project plan editor ---------- */
 .plan-edit textarea { width: 100%; min-height: 280px; resize: vertical; padding: 16px 18px; border: 0; border-radius: 14px; background: rgba(0, 0, 0, 0.32); color: var(--ink); font: inherit; font-size: var(--step-small); line-height: 1.6; }
@@ -1048,20 +1046,43 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
   .ph-diff-head { flex-wrap: wrap; }
 }
 
-/* Overview, customise mode: each block gets a small floating bar on its top edge to move or hide it. */
-.ov-custom { display: inline-flex; align-items: center; gap: 6px; }
-.ov-hint { margin: -8px 0 28px; color: var(--muted); font-size: var(--step-small); }
-.ov-block.editing { position: relative; margin-bottom: 34px; border-radius: var(--radius); outline: 1.5px dashed color-mix(in srgb, var(--main) 45%, transparent); outline-offset: 6px; }
-.ov-block.editing .ov-content { pointer-events: none; user-select: none; transition: opacity 0.25s var(--ease); }
-.ov-block.editing .ov-content > *, .ov-block.editing .tiles { margin-bottom: 0; }
-.ov-block.off { outline-color: rgba(255, 255, 255, 0.14); }
-.ov-block.off .ov-content { opacity: 0.3; }
-.split:has(> .ov-block.editing) { margin-bottom: 0; }
-.ov-bar { position: absolute; z-index: 2; top: -22px; right: 18px; display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 999px; background: rgba(32, 32, 37, 0.96); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
-.ov-off { padding: 0 10px 0 8px; color: var(--muted); font-size: 0.8125rem; font-weight: 500; white-space: nowrap; }
-.ov-btn { display: inline-grid; place-items: center; min-width: 34px; height: 34px; padding: 0 12px; border: 0; border-radius: 999px; background: rgba(255, 255, 255, 0.07); color: var(--ink); font-size: 0.875rem; font-weight: 600; cursor: pointer; transition: background-color 0.2s var(--ease), transform 0.2s var(--ease), opacity 0.2s var(--ease); }
-.ov-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.15); }
-.ov-btn:active:not(:disabled) { transform: scale(0.94); }
-.ov-btn:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
-.ov-btn:disabled { opacity: 0.28; cursor: default; }
-.ov-btn[aria-pressed='true'] { background: color-mix(in srgb, var(--main) 30%, transparent); }
+
+/* Overview hero: the person's own colours behind frosted glass, then glass panels below. */
+.today { position: relative; isolation: isolate; overflow: hidden; margin: 6px 0 20px; padding: 30px 30px 26px; border-radius: 28px;
+  background: linear-gradient(135deg, color-mix(in oklab, var(--main) 30%, rgba(20, 20, 24, 0.6)), color-mix(in oklab, var(--accent) 22%, rgba(20, 20, 24, 0.66)) 70%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%); backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
+.today::before { content: ''; position: absolute; z-index: -1; inset: -40% -10% auto auto; width: 70%; aspect-ratio: 1; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(closest-side, color-mix(in oklab, var(--accent) 40%, transparent), transparent); opacity: 0.55; }
+.today-hi { margin: 0; font-size: clamp(2rem, 1.4rem + 2.2vw, 3rem); font-weight: 650; letter-spacing: -0.035em; line-height: 1.05; }
+.today-line { margin: 10px 0 0; color: #eceef1; font-size: 1.125rem; }
+.today-away { display: inline-block; margin: 14px 0 0; padding: 6px 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); color: var(--ink); font-size: var(--step-small); }
+.today .tiles { margin: 26px 0 0; }
+.today .tile { background: rgba(10, 10, 14, 0.32); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07); }
+.today .tile:hover { background: rgba(10, 10, 14, 0.2); }
+.today .tile-value { color: var(--ink); }
+.today .tile-hint { color: #d3d5da; }
+.main:has(> .today) .panel { background: rgba(24, 24, 28, 0.6); -webkit-backdrop-filter: blur(18px) saturate(140%); backdrop-filter: blur(18px) saturate(140%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07); }
+.needs-list li { position: relative; padding-left: 14px; }
+.needs-list i { position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; height: auto; border-radius: 3px; }
+@media (max-width: 700px) {
+  .today { padding: 22px 18px 18px; border-radius: 22px; }
+  .today-line { font-size: 1rem; }
+}
+
+/* Notes: the line under the tabs, the Decisions toggle and search on one row. */
+.note-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0 0 14px; }
+.note-filter .list-title { flex: 1 1 auto; margin: 0; }
+.note-search { flex: 0 1 260px; }
+.note-search .text-field { width: 100%; padding-block: 8px; }
+@media (max-width: 700px) { .note-search { flex: 1 1 100%; } }
+/* 👍 on a note: quiet until it's yours. */
+.like { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 4px 11px; border: 0; border-radius: 999px; background: rgba(255, 255, 255, 0.07); color: var(--ink); font: inherit; font-size: 0.875rem; cursor: pointer; transition: background-color 0.2s var(--ease), transform 0.2s var(--ease); }
+.like:hover { background: rgba(255, 255, 255, 0.13); }
+.like:active { transform: scale(0.94); }
+.like:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+.like.on { background: color-mix(in oklab, var(--main) 28%, transparent); }
+.msg-who .like { min-height: 26px; padding: 2px 8px; margin-left: 6px; font-size: 0.8125rem; }
+.note-actions { gap: 6px; }
+.note-actions .like { padding: 4px 9px; }
+.note-actions .link-btn.quiet { padding-inline: 8px; }

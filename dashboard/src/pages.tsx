@@ -2,10 +2,10 @@ import type React from 'react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { addDays, can, daysBetween, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import { addDays, andList, can, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
 import { type Activity, type Clash, type Note, type Person, type PR, type Task } from './demo';
-import { createPortal, flushSync } from 'react-dom';
+import { createPortal } from 'react-dom';
 import { PlanHistory } from './PlanHistory';
 import { Markdown } from './Markdown';
 import { useModal } from './useModal';
@@ -48,7 +48,7 @@ export function needsYou(tasks: Task[], notes: Note[], d: Data) {
     items.push({ key: `d${t.number}`, text: `${firstName(t.declined!.by)} said no to taking #${t.number}${t.declined!.reason ? `: ${t.declined!.reason}` : '.'}`, tone: 'accent', to: 'mine' });
   }
   for (const pr of d.prs) if (pr.reviewer === ME) items.push({ key: `r${pr.number}`, text: `${firstName(pr.by)} asked you to review PR #${pr.number}, ${pr.title}.`, tone: 'main', to: 'prs' });
-  for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, text: `${firstName(n.who)} left you a note: ${n.title}${/[.?!…]$/.test(n.title) ? '' : '.'}`, tone: 'main', to: 'notes' });
+  for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, text: `${firstName(n.who)} ${n.kind === 'decision' ? 'wrote down a decision' : n.to === 'all' ? 'left the team a note' : 'left you a note'}: ${n.title}${/[.?!…]$/.test(n.title) ? '' : '.'}`, tone: 'main', to: 'notes' });
   for (const c of d.clashes) if (c.a === ME || c.b === ME) items.push({ key: `c${c.file}`, text: `You and ${firstName(c.a === ME ? c.b : c.a)} both change ${c.file.split('/').pop()}. Talk first?`, tone: 'accent', to: 'members' });
   for (const p of d.team) if (p.state === 'stale' && p.login !== ME) items.push({ key: `s${p.login}`, text: `${p.name}’s ${p.issue ? p.issue.title.toLowerCase() : 'work'} has had no push for a while.`, tone: 'accent', to: `members/${p.login}` });
   return items;
@@ -270,6 +270,32 @@ function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c
 }
 
 // ---------------- Overview ----------------
+const greeting = () => { const h = new Date().getHours(); return h < 5 ? 'Evening' : h < 12 ? 'Morning' : h < 18 ? 'Afternoon' : 'Evening'; };
+
+/** One line for someone back after a day or more: what the team did since. The time they were last here is kept for
+ * the whole visit (sessionStorage), so a reload doesn't lose the line. The sample team always pretends two days. */
+function useAway(activity: Activity[]): string | null {
+  const key = `crew:lastSeen:${store.snap.repo.owner}/${store.snap.repo.name}:${ME}`;
+  const [since] = useState(() => {
+    if (!store.live) return Date.now() - 2 * 86400000;
+    const kept = Number(sessionStorage.getItem(key));
+    if (kept) return kept;
+    const last = Number(localStorage.getItem(key)) || 0;
+    sessionStorage.setItem(key, String(last || Date.now()));
+    return last;
+  });
+  useEffect(() => { if (store.live) localStorage.setItem(key, String(Date.now())); }, [key]);
+  if (!since || Date.now() - since < 86400000) return null;
+  const mins = (Date.now() - since) / 60000;
+  const theirs = activity.filter((a) => a.who !== ME && a.ago <= mins);
+  const n = (k: Activity['kind'][]) => theirs.filter((a) => k.includes(a.kind)).length;
+  const parts = [[n(['task', 'commit']), 'update', 'updates'], [n(['pr']), 'pull request change', 'pull request changes'], [n(['note', 'handoff']), 'note', 'notes']] as const;
+  const said = parts.filter(([v]) => v > 0).map(([v, one, many]) => `${v} ${v === 1 ? one : many}`);
+  if (!said.length) return null;
+  const day = new Date(since).toLocaleDateString('en-GB', { weekday: 'long' });
+  return `Since ${day}: ${said.join(', ')} from the team.`;
+}
+
 export function Overview(c: Ctx) {
   const { main, tasks, notes, go, activity } = c;
   const items = needsYou(tasks, notes, c.data);
@@ -281,17 +307,17 @@ export function Overview(c: Ctx) {
   const inPhase = current ? tasks.filter((t) => t.phase === current.number) : [];
   const done = inPhase.filter((t) => t.state === 'done').length;
   const status = current ? phaseStatus(current, tasks, store.snap.today, current.start) : 'No tasks';
-  const layout = useLayout();
+  const away = useAway(activity);
   const tiles = [
     { label: 'Due this week', value: week.length, to: 'mine', tone: '', hint: mineWeek === 1 ? '1 is yours' : `${mineWeek} are yours` },
     { label: 'Open pull requests', value: c.data.prs.length, to: 'prs', tone: '', hint: `${c.data.prs.filter((p) => p.reviewer === ME).length} waiting on you` },
     { label: 'Free tasks', value: unassigned.length, to: 'tasks/unassigned', tone: '', hint: 'Nobody has these yet' },
   ];
-  const blocks: Record<Block, React.ReactNode> = {
+  const blocks = {
     tiles: (
       <div className="tiles">
         {tiles.map((t) => (
-          <a key={t.label} className={`tile ${t.tone}`} href={`#${t.to}`} tabIndex={layout.editing ? -1 : undefined} onClick={(e) => { if (layout.editing) { e.preventDefault(); return; } if (t.to === 'overview') { e.preventDefault(); document.getElementById('needs-title')?.scrollIntoView({ behavior: 'smooth' }); } }}>
+          <a key={t.label} className={`tile ${t.tone}`} href={`#${t.to}`}>
             <span className="tile-value">{t.value}</span>
             <span className="tile-label">{t.label}</span>
             <span className="tile-hint">{t.hint}</span>
@@ -337,91 +363,23 @@ export function Overview(c: Ctx) {
   };
   return (
     <>
-      <PageHead icon="overview" title="Overview" desc="What needs you, and what the team did today.">
-        {layout.editing ? (
-          <>
-            {!layout.isDefault && <button type="button" className="link-btn" onClick={layout.reset}>Reset</button>}
-            <button type="button" className="btn small" onClick={() => layout.setEditing(false)}>Done</button>
-          </>
-        ) : <button type="button" className="link-btn ov-custom" onClick={() => layout.setEditing(true)}><Icon name="layout" size={16} /> Customise</button>}
-      </PageHead>
-      {layout.editing && <p className="ov-hint" role="status">Move blocks up or down, or hide the ones you don’t need. Only you see this layout.</p>}
+      <h1 className="sr-only">Overview</h1>
+      <section className="today" aria-label="Today">
+        <p className="today-hi">{greeting()}, {firstName(ME)}.</p>
+        <p className="today-line">
+          {items.length ? `${items.length} ${items.length === 1 ? 'thing needs' : 'things need'} you` : 'Nothing needs you right now'}
+          {current && <> · {current.title} {dueWord(current.due).replace(/^Due/, 'due').replace(/^Overdue/, 'overdue')}</>}
+        </p>
+        {away && <p className="today-away">{away}</p>}
+        {blocks.tiles}
+      </section>
       {c.setup}
-      <OverviewBlocks layout={layout} blocks={blocks} />
+      <div className="split">{blocks.needs}{blocks.activity}</div>
+      {blocks.phase}
     </>
   );
 }
 
-/** The Overview's blocks, in the person's own order. Saved in this browser for this repo and person only. */
-type Block = 'tiles' | 'needs' | 'activity' | 'phase';
-const BLOCKS: Block[] = ['tiles', 'needs', 'activity', 'phase'];
-const BLOCK_NAME: Record<Block, string> = { tiles: 'The numbers', needs: 'Needs you', activity: 'Team activity', phase: 'Current phase' };
-/** Needs you is the point of the page: it can move, never hide. */
-const KEEP: Block[] = ['needs'];
-type Layout = ReturnType<typeof useLayout>;
-
-function useLayout() {
-  const key = `crew:overview:${store.snap.repo.owner}/${store.snap.repo.name}:${ME}`;
-  const read = () => {
-    try {
-      const v = JSON.parse(localStorage.getItem(key) || 'null');
-      const order = Array.isArray(v?.order) ? (v.order as string[]).filter((b): b is Block => BLOCKS.includes(b as Block)) : [];
-      const full = [...new Set([...order, ...BLOCKS])];
-      const hidden = Array.isArray(v?.hidden) ? (v.hidden as string[]).filter((b): b is Block => BLOCKS.includes(b as Block) && !KEEP.includes(b as Block)) : [];
-      return { order: full, hidden };
-    } catch { return { order: BLOCKS, hidden: [] as Block[] }; }
-  };
-  const [state, setState] = useState(read);
-  const [editing, setEditing] = useState(false);
-  // A smooth swap where the browser can do it; an instant one on reduced motion or older browsers.
-  const change = (next: { order: Block[]; hidden: Block[] }) => {
-    const apply = () => { setState(next); localStorage.setItem(key, JSON.stringify(next)); };
-    const doc = document as Document & { startViewTransition?: (f: () => void) => unknown };
-    if (!doc.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return apply();
-    const t = doc.startViewTransition(() => flushSync(apply)) as { ready?: Promise<void>; finished?: Promise<void>; updateCallbackDone?: Promise<void> } | undefined;
-    // A skipped animation (tab hidden, a quick second click) is fine: the change itself has already happened.
-    t?.ready?.catch(() => {}); t?.finished?.catch(() => {}); t?.updateCallbackDone?.catch(() => {});
-  };
-  const move = (b: Block, by: -1 | 1) => {
-    const o = [...state.order]; const i = o.indexOf(b); const j = i + by;
-    if (j < 0 || j >= o.length) return;
-    [o[i], o[j]] = [o[j], o[i]];
-    change({ ...state, order: o });
-  };
-  const toggle = (b: Block) => change({ ...state, hidden: state.hidden.includes(b) ? state.hidden.filter((x) => x !== b) : [...state.hidden, b] });
-  const reset = () => { change({ order: BLOCKS, hidden: [] }); };
-  const isDefault = state.order.join() === BLOCKS.join() && !state.hidden.length;
-  return { ...state, editing, setEditing, move, toggle, reset, isDefault };
-}
-
-function OverviewBlocks({ layout, blocks }: { layout: Layout; blocks: Record<Block, React.ReactNode> }) {
-  const shown = layout.order.filter((b) => blocks[b] && (layout.editing || !layout.hidden.includes(b)));
-  const one = (b: Block) => {
-    // Transition names only while customising: on the page at other times they clash with page-change animations.
-    if (!layout.editing) return <div key={b} className="ov-block">{blocks[b]}</div>;
-    const i = shown.indexOf(b);
-    const off = layout.hidden.includes(b);
-    return (
-      <div key={b} className={`ov-block editing${off ? ' off' : ''}`} style={{ viewTransitionName: `ov-${b}` } as React.CSSProperties}>
-        <div className="ov-bar" role="group" aria-label={BLOCK_NAME[b]}>
-          {off && <span className="ov-off">Hidden: {BLOCK_NAME[b]}</span>}
-          <button type="button" className="ov-btn" onClick={() => layout.move(b, -1)} disabled={i === 0} aria-label={`Move ${BLOCK_NAME[b]} up`}><Icon name="up" size={16} /></button>
-          <button type="button" className="ov-btn" onClick={() => layout.move(b, 1)} disabled={i === shown.length - 1} aria-label={`Move ${BLOCK_NAME[b]} down`}><Icon name="down" size={16} /></button>
-          {!KEEP.includes(b) && <button type="button" className="ov-btn text" onClick={() => layout.toggle(b)} aria-pressed={off}>{off ? 'Show' : 'Hide'}</button>}
-        </div>
-        <div className="ov-content" inert aria-hidden={off || undefined}>{blocks[b]}</div>
-      </div>
-    );
-  };
-  // Needs you and Team activity sit side by side when they are next to each other, as they do by default.
-  const out: React.ReactNode[] = [];
-  for (let i = 0; i < shown.length; i++) {
-    const a = shown[i], b = shown[i + 1];
-    if (b && ((a === 'needs' && b === 'activity') || (a === 'activity' && b === 'needs'))) { out.push(<div key={`${a}-${b}`} className="split">{one(a)}{one(b)}</div>); i++; }
-    else out.push(one(a));
-  }
-  return <>{out}</>;
-}
 
 // ---------------- My tasks ----------------
 export function Mine(c: Ctx) {
@@ -889,22 +847,25 @@ export function Plan(c: Ctx) {
 // ---------------- Notes ----------------
 const NOTE_TABS = [
   { id: 'you', href: '#notes', icon: 'mine', name: 'For you', line: 'Left for you or your tasks.' },
+  { id: 'team', href: '#notes/team', icon: 'members', name: 'Team', line: 'Everything said to the whole team, read or not.' },
   { id: 'threads', href: '#notes/threads', icon: 'notes', name: 'Threads', line: 'Conversations, newest first.' },
   { id: 'handoffs', href: '#notes/handoffs', icon: 'handoff', name: 'Handoffs', line: 'Left by Claude as a chat ends.' },
   { id: 'all', href: '#notes/all', icon: 'notes', name: 'Everything', line: 'Every note from the team.' },
-  { id: 'decisions', href: '#notes/decisions', icon: 'check', name: 'Decisions', line: 'What the team agreed.' },
   { id: 'sent', href: '#notes/sent', icon: 'sent', name: 'Sent', line: 'Yours, and who read them.' },
 ] as const;
 
 const whoWrote = (n: Note) => (n.claude ? `${firstName(n.who)}’s Claude` : nameOf(n.who));
 /** "Read by Priya" / "Not read yet": for the person it went to, or anyone when it went to everyone. */
 function readWords(n: Note) {
-  const by = n.to === 'all' ? n.readBy || [] : (n.readBy || []).filter((l) => l === n.to);
+  const named = recipients(n.to);
+  const by = named.length ? (n.readBy || []).filter((l) => named.includes(l)) : n.readBy || [];
   return by.length ? `Read by ${by.map((l) => (l === ME ? 'you' : firstName(l))).join(', ')}` : 'Not read yet';
 }
 
 /** Is this message waiting for me: sent to me by someone else, and not marked read. */
-const unreadForMe = (x: Note) => !x.deleted && x.who !== ME && (x.to === ME || (x.to === 'all' && x.kind !== 'handoff')) && !(x.readBy || []).includes(ME);
+const unreadForMe = (x: Note) => !x.deleted && x.who !== ME && (sentTo(x, ME) || (x.to === 'all' && x.kind !== 'handoff')) && !(x.readBy || []).includes(ME);
+/** "to you", "to Amira and Priya", "to everyone". */
+const toWords = (to: string) => { const named = recipients(to); return named.length ? `to ${andList(named.map((l) => (l === ME ? 'you' : firstName(l))))}` : 'to everyone'; };
 /** When a thread last moved: its newest message. */
 const goneWord = (x: Note) => `Message deleted${x.deletedBy && x.deletedBy !== x.who ? ` by ${x.deletedBy === ME ? 'you' : firstName(x.deletedBy)}` : ''}`;
 const lastAgo = (n: Note, replies: Note[]) => Math.min(n.ago, ...replies.map((r) => r.ago));
@@ -923,7 +884,7 @@ function NoteCard({ n, c, replies, sent, onOpen }: { n: Note; c: Ctx; replies: N
           <Avatar login={n.who} main={c.main} size={30} />
           <div className="note-who">
             <b>{whoWrote(n)} <small>@{n.who}</small></b>
-            <span>{n.kind === 'handoff' ? 'Handoff' : n.kind === 'decision' ? 'Decision' : 'Note'}{n.to !== 'all' ? ` to ${n.to === ME ? 'you' : firstName(n.to)}` : ' to everyone'}{n.about ? ` · about ${n.about.replace(/^branch:/, '')}` : ''} · {n.ago ? agoWord(n.ago) : 'just now'}</span>
+            <span>{n.kind === 'handoff' ? 'Handoff' : n.kind === 'decision' ? 'Decision' : 'Note'} {toWords(n.to)}{n.about ? ` · about ${n.about.replace(/^branch:/, '')}` : ''} · {n.ago ? agoWord(n.ago) : 'just now'}</span>
           </div>
           {n.kind === 'handoff' && <span className="kind-icon"><Icon name="handoff" size={16} /></span>}
         </div>
@@ -948,12 +909,27 @@ function NoteCard({ n, c, replies, sent, onOpen }: { n: Note; c: Ctx; replies: N
         <div className="note-actions">
           {sent && <span className={`read-state${readWords(n) === 'Not read yet' ? '' : ' seen'}`}>{readWords(n)}</span>}
           <button type="button" className="link-btn" onClick={() => onOpen(true)}>Reply</button>
+          <Like n={n} c={c} />
           {unread.length ? <button type="button" className="link-btn" aria-pressed={false} onClick={() => unread.forEach((m) => c.act({ name: 'markRead', id: m.id, read: true }))}>{unread.length > 1 ? `Mark ${unread.length} as read` : 'Mark as read'}</button>
             : n.who !== ME && <button type="button" className="link-btn" aria-pressed={read} onClick={() => c.act({ name: 'markRead', id: n.id, read: !read })}>{read ? <><Icon name="check" size={13} />Read</> : 'Mark as read'}</button>}
           {canDelete(n) && <button type="button" className="link-btn quiet" onClick={() => c.act({ name: 'deleteNote', id: n.id })}>Delete</button>}
         </div>
       )}
     </li>
+  );
+}
+
+/** 👍 with a count: one tap to say "seen, agreed" without a reply. */
+function Like({ n, c }: { n: Note; c: Ctx }) {
+  const by = n.likedBy || [];
+  const mine = by.includes(ME);
+  const who = by.map((l) => (l === ME ? 'you' : firstName(l)));
+  return (
+    <button type="button" className={`like${mine ? ' on' : ''}`} aria-pressed={mine} title={who.length ? `👍 from ${andList(who)}` : 'Give it a 👍'}
+      aria-label={`${mine ? 'Take back your 👍' : 'Give it a 👍'}${by.length ? `, ${by.length} so far` : ''}`}
+      onClick={() => c.act({ name: 'react', id: n.id, on: !mine })}>
+      <span aria-hidden="true">👍</span>{by.length > 0 && <span>{by.length}</span>}
+    </button>
   );
 }
 
@@ -1029,7 +1005,8 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
             <li key={m.id} className={`msg${m.who === ME ? ' mine' : ''}${fresh.has(m.id) ? ' unread' : ''}`} style={{ ['--c' as string]: colourOf(m.who, c.main) }}>
               <Avatar login={m.who} main={c.main} size={28} />
               <div className="msg-body">
-                <span className="msg-who"><b>{m.who === ME ? 'You' : whoWrote(m)}</b> · {m.ago ? agoWord(m.ago) : 'just now'}{i === 0 && m.to !== 'all' ? ` · to ${m.to === ME ? 'you' : firstName(m.to)}` : ''}{fresh.has(m.id) && <em className="msg-new">New</em>}
+                <span className="msg-who"><b>{m.who === ME ? 'You' : whoWrote(m)}</b> · {m.ago ? agoWord(m.ago) : 'just now'}{i === 0 && m.to !== 'all' ? ` · ${toWords(m.to)}` : ''}{fresh.has(m.id) && <em className="msg-new">New</em>}
+                  {!m.deleted && <Like n={m} c={c} />}
                   {canDelete(m) && <button type="button" className="msg-delete" onClick={() => c.act({ name: 'deleteNote', id: m.id })} aria-label={`Delete ${m.who === ME ? 'your' : `${whoWrote(m)}’s`} ${i === 0 ? 'note' : 'reply'}`}>Delete</button>}</span>
                 {m.deleted ? <p className="note-gone">{goneWord(m)}</p> : <>
                   {i === 0 ? <><p className="msg-title">{m.title}</p>{m.text && <p>{m.text}</p>}</> : <p>{[m.title, m.text].filter(Boolean).join('\n')}</p>}
@@ -1062,7 +1039,16 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
 
 export function Notes(c: Ctx) {
   const { main, tasks, notes } = c;
-  const tab = (NOTE_TABS.find((t) => t.id === c.sub)?.id) || 'you';
+  // Old links to #notes/decisions open Team with Decisions only on.
+  const tab = c.sub === 'decisions' ? 'team' : (NOTE_TABS.find((t) => t.id === c.sub)?.id) || 'you';
+  const [decisionsOnly, setDecisionsOnly] = useState(c.sub === 'decisions');
+  const [q, setQ] = useState(() => new URLSearchParams(location.hash.split('?')[1] || '').get('q') || '');
+  const search = (v: string) => {
+    setQ(v);
+    // Kept in the address, so a reload or a shared link keeps the search.
+    const [path] = location.hash.split('?');
+    history.replaceState(null, '', `${path || '#notes'}${v ? `?q=${encodeURIComponent(v)}` : ''}`);
+  };
   const [text, setText] = useState('');
   const [to, setTo] = useState('all');
   const [about, setAbout] = useState('');
@@ -1084,16 +1070,22 @@ export function Notes(c: Ctx) {
   const threads = top.filter((n) => repliesOf(n.id).length).sort((a, b) => lastAgo(a, repliesOf(a.id)) - lastAgo(b, repliesOf(b.id)));
   const [thread, setThread] = useState<{ id: string; reply: boolean } | null>(null);
   const openNote = thread ? notes.find((n) => n.id === thread.id) : null;
-  const lists = { you: top.filter((n) => forMe.has(n.id)), threads, handoffs: top.filter((n) => n.kind === 'handoff'), all: top, decisions: top.filter((n) => n.kind === 'decision'), sent: top.filter((n) => n.who === ME && !n.deleted) };
+  const lists = {
+    you: top.filter((n) => forMe.has(n.id)), threads, handoffs: top.filter((n) => n.kind === 'handoff'), all: top, sent: top.filter((n) => n.who === ME && !n.deleted),
+    team: decisionsOnly ? top.filter((n) => n.kind === 'decision') : top.filter((n) => n.to === 'all' && n.kind !== 'handoff'),
+  };
+  // Search looks through a note, its replies and who wrote them.
+  const words = q.trim().toLowerCase();
+  const hit = (n: Note) => [n, ...repliesOf(n.id)].some((m) => `${m.title}\n${m.text}\n${nameOf(m.who)}\n${m.who}`.toLowerCase().includes(words));
   const post = (e: FormEvent) => {
     e.preventDefault();
     const err = c.act({ name: 'postNote', text, to, ...(about ? { about } : {}) });
     if (err) setError(err);
     else { setText(''); setAbout(''); setError(''); }
   };
-  const list = lists[tab];
+  const list = words ? lists[tab].filter(hit) : lists[tab];
   const meta = NOTE_TABS.find((t) => t.id === tab)!;
-  const empty = { you: 'No notes for you right now. Notes you mark as read stay in Everything.', threads: 'No conversations yet. Reply to a note to start one.', handoffs: 'No handoffs yet.', all: 'No notes yet.', decisions: 'No decisions written down yet.', sent: 'You haven’t written a note yet.' }[tab];
+  const empty = words ? `No notes here match “${q.trim()}”.` : { you: 'No notes for you right now. Notes you mark as read stay in Team or Everything.', team: decisionsOnly ? 'No decisions written down yet.' : 'Nothing has been said to the whole team yet.', threads: 'No conversations yet. Reply to a note to start one.', handoffs: 'No handoffs yet.', all: 'No notes yet.', sent: 'You haven’t written a note yet.' }[tab];
   const toOptions: Option<string>[] = [{ value: 'all', label: 'Everyone', hint: 'The whole team' }, ...personOptions(c.data.team, false, main).filter((o) => o.value !== ME)];
   const aboutOptions: Option<string>[] = [
     { value: '', label: 'Nothing specific' },
@@ -1105,10 +1097,10 @@ export function Notes(c: Ctx) {
       <PageHead icon="notes" title="Notes" desc="Notes to each other, decisions, and the handoffs Claude leaves when a chat ends." />
       <form className="panel note-box" onSubmit={post} aria-labelledby="write-title" noValidate>
         <PanelHead id="write-title" title="Write a note" />
-        <p className="panel-note">Your team can see every note. One sent to a person also notifies them on GitHub.</p>
+        <p className="panel-note">Your team can see every note. People you pick in To also get a GitHub notification.</p>
         <textarea ref={box} className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={3} placeholder="Leave a note for the team, a person, or a task. The first line is the title." aria-label="Note" aria-invalid={!!error} />
         <div className="note-controls">
-          <div className="labelled"><span>To</span><Select label="To" value={to} options={toOptions} onChange={setTo} /></div>
+          <div className="labelled"><span>To</span><Select label="To" value={to} options={toOptions} onChange={setTo} multi /></div>
           <div className="labelled"><span>About</span><Select label="About" value={about} options={aboutOptions} onChange={setAbout} /></div>
           <span className="spacer" />
           <span className={`count${text.length > 4000 ? ' over' : ''}`}>{text.length ? `${text.length} / 4000` : ''}</span>
@@ -1125,7 +1117,11 @@ export function Notes(c: Ctx) {
           </a>
         ))}
       </nav>
-      <p className="list-title">{meta.line}</p>
+      <div className="note-filter">
+        <p className="list-title">{decisionsOnly && tab === 'team' ? 'Decisions the team wrote down.' : meta.line}</p>
+        {tab === 'team' && <label className="check-label"><input type="checkbox" checked={decisionsOnly} onChange={(e) => setDecisionsOnly(e.target.checked)} />Decisions only</label>}
+        <label className="note-search"><span className="sr-only">Search notes</span><input className="text-field" type="search" value={q} onChange={(e) => search(e.target.value)} placeholder="Search notes" /></label>
+      </div>
       {!list.length ? <p className="empty">{empty}</p> : tab === 'threads' ? (
         <ul className="thread-list">
           {list.map((n) => {
@@ -1180,7 +1176,7 @@ export function History(c: Ctx) {
   c.tasks.forEach((t) => (t.history || []).forEach((h, i) => entries.push({ key: `t${t.number}-${i}`, when: h.when, by: h.by || null, text: historyText(h, nm), kind: 'task', task: t.number })));
   c.notes.forEach((n) => entries.push({
     key: `n${n.id}`, when: new Date(Date.parse(`${store.snap.today}T18:00:00Z`) - n.ago * 60000).toISOString(), by: n.who, kind: 'note',
-    text: n.deleted ? 'wrote a note, since deleted' : `${n.kind === 'handoff' ? 'left a handoff' : n.kind === 'decision' ? 'wrote down a decision' : n.replyTo ? 'replied to a note' : 'left a note'}${n.to !== 'all' ? ` for ${n.to === ME ? 'you' : firstName(n.to)}` : ''}: ${n.title}`,
+    text: n.deleted ? 'wrote a note, since deleted' : `${n.kind === 'handoff' ? 'left a handoff' : n.kind === 'decision' ? 'wrote down a decision' : n.replyTo ? 'replied to a note' : 'left a note'}${n.to !== 'all' ? ` ${toWords(n.to).replace(/^to/, 'for')}` : ''}: ${n.title}`,
   }));
   // Deleting is a change too: History keeps who did it.
   c.notes.filter((n) => n.deleted && n.deletedBy).forEach((n) => entries.push({ key: `d${n.id}`, when: new Date(Date.parse(`${store.snap.today}T18:00:00Z`) - n.ago * 60000 + 1000).toISOString(), by: n.deletedBy!, kind: 'note', text: n.deletedBy === n.who ? 'deleted a note' : `deleted ${firstName(n.who)}’s note` }));

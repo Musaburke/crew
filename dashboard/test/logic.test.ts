@@ -461,11 +461,11 @@ test('tick: one item, owner or lead, never on done tasks', () => {
 
 const N = (id: string, who: string, to = 'all', o: Partial<Note> = {}): Note => ({ id, kind: 'note', who, to, title: id, text: '', ago: 5, ...o });
 
-test('replies: one level, to the author, and back to the recipient when the author replies', () => {
+test('replies: one level, to everyone else in the conversation', () => {
   const notes = [N('1', 'jon', 'amira', { about: '#1' }), N('2', 'amira', 'jon', { replyTo: '1' })];
   const r = postNote(notes, { text: 'ok', to: 'all', replyTo: '2' }, priya, base(), ctx);
   assert.ok(ok<Note[]>(r));
-  assert.deepEqual([r.value[0].replyTo, r.value[0].to, r.value[0].about], ['1', 'jon', '#1'], 'a reply to a reply joins the first note');
+  assert.deepEqual([r.value[0].replyTo, r.value[0].to, r.value[0].about], ['1', 'jon,amira', '#1'], 'a reply to a reply joins the first note, to both people in it');
   const own = postNote(notes, { text: 'and', to: 'all', replyTo: '1' }, jon, base(), ctx);
   assert.ok(ok<Note[]>(own) && own.value[0].to === 'amira');
   assert.equal(postNote(notes, { text: 'x', to: 'all', replyTo: '9' }, jon, base(), ctx).ok, false);

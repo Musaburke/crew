@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { Icon } from './Icons';
 import { PAIRS, type Note, type Person, type Task } from './demo';
 import { repoUrl, store } from './store';
-import { isFolded } from './logic';
+import { isFolded, sentTo } from './logic';
 export { repoUrl };
 
 /** The signed-in person. The demo can switch it ("Viewing as"); App re-renders everything when it changes. */
@@ -73,7 +73,7 @@ export const stateWords: Record<Task['state'], string> = { todo: 'Not started', 
 export function notesForMe(notes: Note[], tasks: Task[]) {
   const mine = new Set(tasks.filter((t) => t.assignee === ME).map((t) => `#${t.number}`));
   // To you, about your tasks, or to everyone (handoffs aside) and not read yet: the same rule as the status line's ✉.
-  return notes.filter((n) => n.who !== ME && !n.deleted && !n.readBy?.includes(ME) && !isFolded(n, tasks, store.snap.today) && (n.to === ME || (n.to === 'all' && n.kind !== 'handoff') || (n.about && mine.has(n.about))));
+  return notes.filter((n) => n.who !== ME && !n.deleted && !n.readBy?.includes(ME) && !isFolded(n, tasks, store.snap.today) && (sentTo(n, ME) || (n.to === 'all' && n.kind !== 'handoff') || (n.about && mine.has(n.about))));
 }
 
 /** Swap views smoothly where the browser can (Safari 18+, Chrome); otherwise just swap. */
