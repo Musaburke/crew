@@ -12,7 +12,7 @@ const STEPS: Step[] = [
   { route: 'members', target: '.map', title: 'Members', text: 'How the team connects: who shares a file, who asked who for a review, who works in the same area.' },
   { route: 'notes', target: '.note-tabs', title: 'Notes and handoffs', text: 'Notes for you, and the handoffs each Claude leaves when a chat ends, so nobody loses their place.' },
   { target: '.me .swatch', mobileTarget: '.mobile-top .swatch', title: 'Your colours', text: 'Pick a colour pair for yourself. Your teammates keep theirs, so everyone is easy to spot.' },
-  { route: 'overview', title: 'You’re set', text: 'You can take this tour again from the bottom of the sidebar.' },
+  { route: 'overview', title: 'You’re set', text: 'You can take this tour again from How crew works, at the bottom of the sidebar.' },
 ];
 
 type Rect = { top: number; left: number; width: number; height: number } | null;

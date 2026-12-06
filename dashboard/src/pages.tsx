@@ -48,7 +48,7 @@ export function needsYou(tasks: Task[], notes: Note[], d: Data) {
     items.push({ key: `d${t.number}`, text: `${firstName(t.declined!.by)} said no to taking #${t.number}${t.declined!.reason ? `: ${t.declined!.reason}` : '.'}`, tone: 'accent', to: 'mine' });
   }
   for (const pr of d.prs) if (pr.reviewer === ME) items.push({ key: `r${pr.number}`, text: `${firstName(pr.by)} asked you to review PR #${pr.number}, ${pr.title}.`, tone: 'main', to: 'prs' });
-  for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, text: `${firstName(n.who)} left you a note: ${n.title}.`, tone: 'main', to: 'notes' });
+  for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, text: `${firstName(n.who)} left you a note: ${n.title}${/[.?!…]$/.test(n.title) ? '' : '.'}`, tone: 'main', to: 'notes' });
   for (const c of d.clashes) if (c.a === ME || c.b === ME) items.push({ key: `c${c.file}`, text: `You and ${firstName(c.a === ME ? c.b : c.a)} both change ${c.file.split('/').pop()}. Talk first?`, tone: 'accent', to: 'members' });
   for (const p of d.team) if (p.state === 'stale' && p.login !== ME) items.push({ key: `s${p.login}`, text: `${p.name}’s ${p.issue ? p.issue.title.toLowerCase() : 'work'} has had no push for a while.`, tone: 'accent', to: `members/${p.login}` });
   return items;
@@ -239,6 +239,9 @@ function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c
   const setExpanded = () => c.toggleOpen(t.number);
   const ph = phaseOf(c.data, t.phase);
   const list = t.checklist || [];
+  // The line under the title only says what the controls beside it don't already show.
+  const stateShown = controls && (t.state === 'done' || can(c.actor, 'setState', t, c.lctx).ok);
+  const phaseShown = controls && t.state !== 'done' && can(c.actor, 'setPhase', t, c.lctx).ok;
   return (
     <li className={`task${expanded ? ' open' : ''}${c.flash === t.number ? ' flash' : ''}`} id={`task-${t.number}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }}>
       <div className="task-line">
@@ -248,10 +251,13 @@ function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c
           <span className="row-main">
             <b>#{t.number} {t.title}</b>
             <span>
-              {showWho && <>{t.assignee ? (inTeamList(c.data, t.assignee) ? nameOf(t.assignee) : `${t.assignee} (former member)`) : 'Nobody yet'} · </>}
-              {stateWords[t.state]} · {ph?.title || 'No phase'}
-              {list.length > 0 && <> · {list.filter((i) => i.done).length}/{list.length} done</>}
-              {!controls && <> · <span className={`due ${dueTone(t.due, t.state === 'done')}`}>{t.state === 'done' ? 'Done' : dueWord(t.due)}</span></>}
+              {[
+                showWho && (t.assignee ? (inTeamList(c.data, t.assignee) ? nameOf(t.assignee) : `${t.assignee} (former member)`) : 'Nobody yet'),
+                !stateShown && !(t.state === 'done' && !controls) && stateWords[t.state],
+                !phaseShown && (ph?.title || 'No phase'),
+                list.length > 0 && t.state !== 'done' && `${list.filter((i) => i.done).length}/${list.length} done`,
+              ].filter(Boolean).join(' · ')}
+              {!controls && <>{(showWho || !phaseShown) ? ' · ' : ''}<span className={`due ${dueTone(t.due, t.state === 'done')}`}>{t.state === 'done' ? 'Done' : dueWord(t.due)}</span></>}
             </span>
           </span>
         </button>
@@ -277,7 +283,6 @@ export function Overview(c: Ctx) {
   const status = current ? phaseStatus(current, tasks, store.snap.today, current.start) : 'No tasks';
   const layout = useLayout();
   const tiles = [
-    { label: 'Needs you', value: items.length, to: 'overview', tone: 'accent', hint: 'Listed below' },
     { label: 'Due this week', value: week.length, to: 'mine', tone: '', hint: mineWeek === 1 ? '1 is yours' : `${mineWeek} are yours` },
     { label: 'Open pull requests', value: c.data.prs.length, to: 'prs', tone: '', hint: `${c.data.prs.filter((p) => p.reviewer === ME).length} waiting on you` },
     { label: 'Free tasks', value: unassigned.length, to: 'tasks/unassigned', tone: '', hint: 'Nobody has these yet' },
@@ -544,7 +549,7 @@ export function Tasks(c: Ctx) {
       </PageHead>
       {adding && <NewTask c={c} onDone={() => setAdding(false)} />}
       <div className="filter-row" role="search">
-        <label className="labelled grow"><span className="sr-only">Search tasks</span><input className="text-field" type="search" value={f.q} onChange={(e) => setF({ q: e.target.value })} placeholder="Search tasks" /></label>
+        <label className="labelled grow"><span className="sr-only">Search tasks</span><input id="task-search" className="text-field" type="search" value={f.q} onChange={(e) => setF({ q: e.target.value })} placeholder="Search tasks" /></label>
         <Select label="Phase" value={f.phase} options={[{ value: 0, label: 'Every phase' }, ...phaseOptions(c.data)]} onChange={(v) => setF({ phase: v })} />
         <label className="check-label"><input type="checkbox" checked={f.late} onChange={(e) => setF({ late: e.target.checked })} />Only late</label>
         {filtering && <button type="button" className="link-btn" onClick={() => setF({ q: '', phase: 0, late: false })}>Clear</button>}
@@ -684,29 +689,36 @@ function Timeline({ tasks, phases: raw }: { tasks: Task[]; phases: Phase[] }) {
 /** The sentence to give Claude, so planning works without knowing any command. */
 export const PLAN_ASK = 'Plan the project in crew: here is our plan. ';
 
-/** A lead adds a phase: a name, a deadline and a one-line goal. Saved as a GitHub milestone. */
-function NewPhase({ c, onDone }: { c: Ctx; onDone: () => void }) {
-  const [title, setTitle] = useState('');
-  const [due, setDueV] = useState<string | null>(null);
-  const [goal, setGoal] = useState('');
+/** A lead adds a phase, or changes one: a name, a deadline and a one-line goal. Saved as a GitHub milestone. */
+function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => void }) {
+  const [title, setTitle] = useState(phase?.title || '');
+  const [due, setDueV] = useState<string | null>(phase?.due || null);
+  const [goal, setGoal] = useState(phase?.goal || '');
   const [error, setError] = useState('');
+  const id = phase ? `edit-phase-${phase.number}` : 'new-phase-title';
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!due) { setError('Pick a deadline.'); return; }
-    const err = c.act({ name: 'createPhase', title, due, goal }, undefined, { quiet: true });
+    const err = phase
+      ? c.act({ name: 'editPhase', n: phase.number, title, due, goal }, undefined, { quiet: true })
+      : c.act({ name: 'createPhase', title, due, goal }, undefined, { quiet: true });
     if (err) setError(err);
     else onDone();
   };
   return (
-    <form className="panel new-task" onSubmit={submit} aria-labelledby="new-phase-title" noValidate>
-      <PanelHead id="new-phase-title" title="New phase" />
+    <form className={phase ? 'phase-edit' : 'panel new-task'} onSubmit={submit} aria-labelledby={id} noValidate>
+      {phase ? <h3 id={id} className="sr-only">Change {phase.title}</h3> : <PanelHead id={id} title="New phase" />}
       <div className="new-grid">
         <label className="labelled grow"><span>Name</span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="For example: First working version" autoFocus aria-invalid={!!error} /></label>
         <div className="labelled"><span>Deadline</span><DatePicker label="Deadline" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v).replace('Due', 'Deadline') : 'Pick a date')} onChange={(v) => { setDueV(v); setError(''); }} /></div>
         <label className="labelled grow"><span>Goal</span><input className="text-field" value={goal} onChange={(e) => setGoal(e.target.value)} maxLength={GOAL_MAX} placeholder="What is true when this phase is done?" /></label>
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="form-actions"><button className="btn small" type="submit">Add phase</button><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button></div>
+      <div className="form-actions">
+        <button className="btn small" type="submit">{phase ? 'Save' : 'Add phase'}</button>
+        <button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button>
+        {phase && <button className="link-btn danger" type="button" onClick={() => c.act({ name: 'removePhase', n: phase.number })}>Remove phase</button>}
+      </div>
     </form>
   );
 }
@@ -795,11 +807,12 @@ export function Plan(c: Ctx) {
   const phases = planPhases(c.data.phases);
   const lost = phaseless(c.tasks, c.data.phases);
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<number | null>(null);
   if (!c.data.phases.length) {
     return (
       <>
         <PageHead icon="plan" title="Plan" desc="Where the project is, what each phase needs, and the plan behind it." />
-        {adding ? <NewPhase c={c} onDone={() => setAdding(false)} /> : <PlanStart c={c} onAdd={() => setAdding(true)} />}
+        {adding ? <PhaseForm c={c} onDone={() => setAdding(false)} /> : <PlanStart c={c} onAdd={() => setAdding(true)} />}
         {(c.data.planDoc || c.actor.role === 'lead') && <PlanDoc c={c} />}
       </>
     );
@@ -810,7 +823,7 @@ export function Plan(c: Ctx) {
         {lead && !adding && <button type="button" className="btn small" onClick={() => setAdding(true)}>Add a phase</button>}
         <a className="btn-quiet small" href={`${repoUrl()}/milestones`}><Icon name="github" size={16} />Milestones</a>
       </PageHead>
-      {adding && <NewPhase c={c} onDone={() => setAdding(false)} />}
+      {adding && <PhaseForm c={c} onDone={() => setAdding(false)} />}
       <section className="panel" aria-labelledby="road-title">
         <PanelHead id="road-title" title="Roadmap">
           <ul className="status-key" aria-label="What the colours mean">
@@ -849,8 +862,9 @@ export function Plan(c: Ctx) {
                   <h2 id={`ph-${p.number}`}>{p.title}</h2>
                   {noPhase ? <p>{list.length} task{list.length === 1 ? '' : 's'}</p> : <p><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {dueWord(p.due).replace('Due', 'Deadline')}</p>}
                 </div>
+                {lead && !noPhase && editing !== p.number && <button type="button" className="link-btn phase-edit-btn" onClick={() => setEditing(p.number)} aria-label={`Change ${p.title}`}>Edit</button>}
               </div>
-              <p className="phase-goal">{p.goal}</p>
+              {editing === p.number ? <PhaseForm c={c} phase={p} onDone={() => setEditing(null)} /> : p.goal && <p className="phase-goal">{p.goal}</p>}
               <div className={`bar ${STATUS_TONE[st]}`} role="img" aria-label={`${done} of ${list.length} done`}><span style={{ width: `${(done / Math.max(1, list.length)) * 100}%` }} /></div>
               <p className="bar-words">{done} of {list.length} done</p>
               <ul className="mini-cards">
@@ -1103,16 +1117,15 @@ export function Notes(c: Ctx) {
         {error && <p className="form-error" role="alert">{error}</p>}
       </form>
       <h2 className="section-title">Read notes</h2>
-      <nav className="note-tabs" aria-label="Which notes">
+      <nav className="tabs note-tabs" aria-label="Which notes">
         {NOTE_TABS.map((t) => (
           <a key={t.id} href={t.href} aria-current={tab === t.id ? 'page' : undefined}>
-            <span className="note-tab-icon"><Icon name={t.icon} size={18} /></span>
-            <span className="note-tab-words"><b>{t.name}</b><span>{t.line}</span></span>
-            <span className={`pill${t.id === 'you' && lists.you.length ? ' accent' : ''}`}>{lists[t.id].length}</span>
+            {t.name}
+            {lists[t.id].length > 0 && <span className={`pill${t.id === 'you' ? ' accent' : ''}`}>{lists[t.id].length}</span>}
           </a>
         ))}
       </nav>
-      <p className="list-title"><b>{meta.name}</b> · {meta.line}</p>
+      <p className="list-title">{meta.line}</p>
       {!list.length ? <p className="empty">{empty}</p> : tab === 'threads' ? (
         <ul className="thread-list">
           {list.map((n) => {

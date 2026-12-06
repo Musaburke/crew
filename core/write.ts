@@ -83,6 +83,16 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       await gh.rest('POST', 'milestones', { title: p.title, due_on: `${p.due}T12:00:00Z`, description: p.goal });
       return done;
     }
+    case 'editPhase': {
+      const p = r.value.phases.find((x) => x.number === a.n)!;
+      await gh.rest('PATCH', `milestones/${a.n}`, { title: p.title, due_on: `${p.due}T12:00:00Z`, description: p.goal });
+      return done;
+    }
+    case 'removePhase': {
+      // GitHub takes the milestone off every issue that had it.
+      await gh.rest('DELETE', `milestones/${a.n}`);
+      return done;
+    }
     case 'postNote': {
       const board = await ensureBoard(gh, snap.board);
       const note = r.value.notes[0];

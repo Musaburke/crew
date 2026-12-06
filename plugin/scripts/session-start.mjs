@@ -24,7 +24,7 @@ const LIMIT = 9500;
 export function fitDigest(text, room) {
   if (text.length <= room) return text;
   if (room < FENCE_END.length + 40) return '';
-  const end = `\n- (cut short: run /crew:catchup for the rest)\n${FENCE_END}`;
+  const end = `\n- (cut short: the crew catchup skill has the rest)\n${FENCE_END}`;
   return text.slice(0, room - end.length).replace(/\n[^\n]*$/, '') + end;
 }
 

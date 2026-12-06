@@ -60,6 +60,7 @@ export function How(c: Ctx & { startTour: () => void; copied: (text: string) => 
         <button type="button" className="btn" onClick={c.startTour}>Show me around the dashboard</button>
         <button type="button" className="btn-quiet" onClick={() => c.go('overview')}>Go to Overview</button>
       </div>
+      <p className="how-keys">On a keyboard, press <kbd>?</kbd> for shortcuts.</p>
     </>
   );
 }

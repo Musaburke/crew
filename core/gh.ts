@@ -1,7 +1,8 @@
 // The only way crew talks to GitHub. Writes are limited to a short list of routes on one repo: issues, comments,
 // milestones, pinning the crew board, your own 👀 reaction on a note, and the written plan (docs/plan.md, by a lead).
 // Never code, merges or settings. The only branch it makes is crew-plan-*, when main is locked.
-// The only delete is taking back your own 👀 (write.ts only ever sends the id of the signed-in person's reaction).
+// The only deletes are taking back your own 👀 (write.ts only ever sends the id of the signed-in person's reaction)
+// and a lead removing a phase (its milestone; the issues stay).
 
 export interface Repo { owner: string; name: string }
 export interface GitHub {
@@ -16,6 +17,7 @@ const ROUTES: [string, RegExp][] = [
   ['POST', /^issues\/\d+\/comments$/],
   ['POST', /^milestones$/],
   ['PATCH', /^milestones\/\d+$/],
+  ['DELETE', /^milestones\/\d+$/],
   ['PATCH', /^issues\/comments\/\d+$/],
   ['POST', /^issues\/comments\/\d+\/reactions$/],
   ['DELETE', /^issues\/comments\/\d+\/reactions\/\d+$/],

@@ -109,7 +109,7 @@ function gh(args, root, timeout = 12000) {
 export async function collect(root, { fetch = true } = {}) {
   const cfg = loadConfig(root);
   const status = { at: Date.now(), repo: null, me: null, branch: null, behind: 0, people: [], clashes: [], reviewsForMe: [], ready: [], upNext: [], unreviewed: [], merged: [], problems: [] };
-  if (!cfg) { status.problems.push('This repo does not use crew yet. Run /crew:setup.'); return status; }
+  if (!cfg) { status.problems.push('This repo does not use crew yet. The crew setup skill sets it up, after asking the user.'); return status; }
   if (cfg.error) { status.problems.push(cfg.error); return status; }
   const main = cfg.mainBranch;
   if (!git(['remote', 'get-url', 'origin'], { cwd: root })) { status.problems.push('No GitHub remote yet: git remote add origin <url>'); return status; }
@@ -276,7 +276,7 @@ export function urgentItems(s) {
   }
   if (s.mainChanged?.length) out.push({ key: `main:${s.mainChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**${main} changed files you are editing:** ${changed(s.mainChanged)}. Merge origin/${main} into your branch now, before building on the old version.` });
   if (s.sharedChanged?.length) out.push({ key: `shared:${s.sharedChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**Shared file changed on ${main}:** ${changed(s.sharedChanged)}. Read the change before building against it, and merge origin/${main} to get it.` });
-  for (const r of s.reviewsForMe || []) out.push({ key: `review:${r.number}`, text: `**Review for you:** PR #${r.number} ${t(r.title)}, by ${clean(r.by, 40)}. Run /crew:review ${r.number}.` });
+  for (const r of s.reviewsForMe || []) out.push({ key: `review:${r.number}`, text: `**Review for you:** PR #${r.number} ${t(r.title)}, by ${clean(r.by, 40)}. Tell the user in one line and offer to review it (the crew review skill).` });
   for (const r of s.ready || []) out.push({ key: `ready:${r.number}`, text: `**Ready to merge:** your PR #${r.number} is approved and its checks pass. Ask the user once: "Merge it now?" On yes, use the crew merge skill.` });
   for (const f of looksFinished(s)) out.push({ key: `finished:${f.pr}`, text: `**#${f.issue} looks finished?** Your draft PR #${f.pr} has had no new commits for a day. Ask the user once whether to send it for review (crew finish). If not yet, leave it.` });
   for (const u of s.unreviewed || []) out.push({ key: `unreviewed:${u.number}`, text: `**Merged without review:** PR #${u.number} ${t(u.title)}, by ${clean(u.by, 40)}. Someone should review it.` });
