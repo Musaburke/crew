@@ -16,6 +16,8 @@ export interface Cached { snap: Snapshot; raw: Raw; at: number }
 const STATE_LABEL: Partial<Record<TaskState, string>> = { doing: 'doing', paused: 'paused', review: 'crew:review' };
 const ALL_STATE_LABELS = ['doing', 'paused', 'crew:review'];
 /** People's text can't carry markers of its own: an HTML comment opener is shown, not hidden. */
+/** Typed text can't pose as one of crew's hidden markers; other HTML comments (issue templates) are left alone. */
+const noMarkers = (s: string) => s.replace(/<!--(\s*crew:)/gi, '&lt;!--$1');
 const safeText = (s: string) => s.replace(/<!--/g, '&lt;!--').replace(/-->/g, '--&gt;');
 const pings = (to: string) => recipients(to).map((l) => `@${l} `).join('');
 const PIN = 'mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }';
@@ -71,7 +73,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
   switch (a.name) {
     case 'createTask': {
       const t = r.value.tasks.at(-1)!;
-      const text = [safeText(t.body || ''), (t.checklist || []).map((i) => `- [ ] ${safeText(i.text)}`).join('\n')].filter(Boolean).join('\n\n');
+      const text = [noMarkers(t.body || ''), (t.checklist || []).map((i) => `- [ ] ${noMarkers(i.text)}`).join('\n')].filter(Boolean).join('\n\n');
       const body = writeWith(writeDue(text, a.due), t.assignee, t.helpers || [], []);
       const made = await gh.rest('POST', 'issues', { title: t.title, body, assignees: t.assignee ? [t.assignee, ...(t.helpers || [])] : [], ...(a.phase ? { milestone: a.phase } : {}) });
       return { ...done, activity: `added #${made.number} ${made.title}`, number: made.number };
@@ -159,7 +161,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       }
       if (a.name === 'editTask') {
         if (after.title !== before.title) patch.title = after.title;
-        patch.body = writeContent(issue.body, safeText(after.body || ''), (after.checklist || []).map((i) => ({ text: safeText(i.text), done: i.done })));
+        patch.body = writeContent(issue.body, before.body || '', noMarkers(after.body || ''), (after.checklist || []).map((i) => ({ text: noMarkers(i.text), done: i.done })));
       }
       if (!Object.keys(patch).length) return done;
       const saved = await gh.rest('PATCH', `issues/${n}`, patch);

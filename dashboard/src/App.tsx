@@ -224,15 +224,17 @@ export function App() {
         save(wire, confirmed || Boolean(opts.confirmed), opts.base ?? (n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined), r, opts.undo ? undefined : { before: board(before), after: board(after) });
         return null;
       }
+      // The sample team offers Undo only where the real dashboard can (reverseOf), so both behave the same.
+      const canUndo = !wire || Boolean(reverseOf(wire, { tasks: before, notes: notesRef.current, phases: phasesRef.current }, { tasks: after, notes: notesRef.current, phases: phasesRef.current }));
       say({
         text: `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`, tone: r.warning ? 'warn' : undefined,
-        undo: () => {
+        ...(canUndo ? { undo: () => {
           const u = undoChange(tasksRef.current, before, after, actor, lctx(), r.activity);
           if (!u.ok) { say({ text: u.error || 'This can’t be undone.', tone: 'error' }); return; }
           setTasks(u.value);
           log('task', u.activity);
           say({ text: 'Undone.' });
-        },
+        } } : {}),
       });
       return null;
     };

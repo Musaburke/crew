@@ -70,12 +70,34 @@ export function writeWith(body: string | null | undefined, owner: string | null,
 }
 
 // ---- a task's words: its description and checklist, with crew's marker lines kept ----
-/** A new body from the description and checklist. crew's own marker lines (due date, owner) stay at the top. */
-export function writeContent(body: string | null | undefined, text: string, checklist: { text: string; done: boolean }[]): string {
-  const keep = (body || '').split(/\r?\n/).filter((l) => /^[ \t]*<!--\s*crew:[a-z][a-z-]*(?:\s[^>]*)?-->[ \t]*$/.test(l));
-  const list = checklist.map((i) => `- [${i.done ? 'x' : ' '}] ${i.text}`).join('\n');
-  const words = [text.trim(), list].filter(Boolean).join('\n\n');
-  return [...keep, words].filter(Boolean).join('\n');
+const CHECK_LINE = /^(\s*[-*] \[)( |x|X)(\] )(.+)$/;
+const isMarkerLine = (l: string) => /^[ \t]*<!--\s*crew:[a-z][a-z-]*(?:\s[^>]*)?-->[ \t]*$/.test(l);
+/** A body with a new description and checklist, changing as little as it can. crew's marker lines (due date, owner)
+ * stay at the top. Only the checklist changed: its lines change where they are. The description changed: the steps
+ * go back under a "Done when" line if there is one, else at the end. */
+export function writeContent(body: string | null | undefined, oldText: string, text: string, checklist: { text: string; done: boolean }[]): string {
+  const lines = (body || '').split(/\r?\n/);
+  const item = (i: { text: string; done: boolean }) => `- [${i.done ? 'x' : ' '}] ${i.text}`;
+  if (text.trim() === oldText.trim()) {
+    const at = lines.map((l, k) => (CHECK_LINE.test(l) ? k : -1)).filter((k) => k >= 0);
+    const out = [...lines];
+    at.forEach((k, idx) => { if (idx < checklist.length) { const m = CHECK_LINE.exec(lines[k])!; out[k] = `${m[1]}${checklist[idx].done ? 'x' : ' '}${m[3]}${checklist[idx].text}`; } });
+    const extra = checklist.slice(at.length).map(item);
+    const drop = new Set(at.slice(checklist.length));
+    const kept: string[] = [];
+    out.forEach((l, k) => { if (!drop.has(k)) kept.push(l); if (extra.length && k === at.at(-1)) kept.push(...extra); });
+    if (extra.length && !at.length) { while (kept.length && !kept.at(-1)!.trim()) kept.pop(); if (kept.length) kept.push(''); kept.push(...extra); }
+    return kept.join('\n');
+  }
+  const keep = lines.filter(isMarkerLine);
+  const words = text.trim().split('\n');
+  const list = checklist.map(item);
+  if (list.length) {
+    const done = words.findIndex((l) => /^\W*done when\b/i.test(l));
+    if (done >= 0) words.splice(done + 1, 0, ...list);
+    else words.push(...(words.join('').trim() ? [''] : []), ...list);
+  }
+  return [...keep, ...words].join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 // ---- checklists: GitHub task-list lines ----

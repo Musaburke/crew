@@ -105,7 +105,11 @@ const commands = {
     // Who holds it: the owner of its open PR (crew opens one at the start), else the assignees.
     const openPrs = ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author', '--limit', '100'], root) || [];
     const pr0 = openPrs.find((p) => issueOfPr(p) === n);
-    const holders = pr0 ? [ownerOf(cfg, pr0)] : issue.assignees.map((a) => a.login);
+    // With helpers, the owner is written in the issue (crew:with), the way the dashboard reads it; else the first assignee.
+    const assigned = issue.assignees.map((a) => a.login);
+    const withOwner = (/<!--\s*crew:with\s+owner=([A-Za-z0-9-]+)/.exec(issue.body || '') || [])[1];
+    const owner0 = assigned.find((l) => withOwner && l.toLowerCase() === withOwner.toLowerCase()) || assigned[0] || null;
+    const holders = pr0 ? [ownerOf(cfg, pr0)] : owner0 ? [owner0] : [];
     const same = (l) => String(l).toLowerCase() === me.toLowerCase();
     const others = holders.filter((l) => !same(l));
     const main = cfg.mainBranch;
@@ -129,6 +133,21 @@ const commands = {
         if (last) say(`\nThe last handover note on it:\n${last.body}`);
         return;
       }
+    }
+    // A helper (assigned with the owner, who already has the PR) works on the owner's branch: same PR, no claim.
+    const helping = pr0 && !flag('take-over') && assigned.some(same) && !same(ownerOf(cfg, pr0));
+    if (helping) {
+      const owner = ownerOf(cfg, pr0);
+      sh('git', ['fetch', 'origin'], root);
+      const sw = sh('git', ['switch', pr0.headRefName], root);
+      if (!sw.ok) fail(`You help on #${n}, which ${nameOf(cfg, owner)} owns, but switching to their branch ${pr0.headRefName} failed: ${sw.err}`);
+      sh('git', ['pull', '--ff-only'], root);
+      say(`You help on #${n} ${issue.title}, so you work on ${nameOf(cfg, owner)}'s branch ${pr0.headRefName} (PR #${pr0.number}). Commit and push here; your commits land in the same pull request. Pull before you start, since ${nameOf(cfg, owner)} pushes here too.`);
+      return;
+    }
+    if (!pr0 && others.length && assigned.some(same) && !flag('take-over')) {
+      const owner = others[0];
+      fail(`You help on #${n}, and ${nameOf(cfg, owner)} owns it. They haven't started a branch yet: ask them to start it, then run start ${n} again to work on their branch with them.`);
     }
     if (others.length && !flag('take-over')) fail(`#${n} is assigned to ${others.map((l) => nameOf(cfg, l)).join(', ')}. Ask them first; to take it over after they agree (or it is stale), add --take-over.`);
     // Taking over: a lead (crew.json leads, or a repo admin or maintainer) hands it over directly; anyone else asks on the issue.
@@ -171,6 +190,8 @@ const commands = {
     // A lead's take-over replaces the old owner; a normal claim adds me.
     const edit = ['issue', 'edit', String(n), '--add-assignee', '@me', '--add-label', 'doing', '--remove-label', 'paused'];
     for (const o of lead ? others : []) edit.push('--remove-assignee', o);
+    // A lead taking over a task that has helpers becomes its owner in the issue too, so the dashboard agrees.
+    if (lead && others.length && withOwner) edit.push('--body', (issue.body || '').replace(/(<!--\s*crew:with\s+owner=)[A-Za-z0-9-]+/, `$1${me}`));
     sh('gh', edit, root);
     const body = `Closes #${n}\n\nWork in progress. crew opened this draft when the task started, so the team can see it. Commits land here as the work goes.`;
     const prArgs = ['pr', 'create', '--draft', '--title', issue.title, '--body', body, '--base', main, '--head', branch];

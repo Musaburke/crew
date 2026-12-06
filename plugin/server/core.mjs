@@ -219,6 +219,13 @@ function dueWarning(due, phase, today) {
 }
 /** Whoever may run a task: its owner, or a helper the owner made equal. */
 var ownsTask = (t, login) => Boolean(t && login && (t.assignee === login || (t.equal || []).includes(login)));
+/** Who takes a task over if its owner steps off while others help: a helper with the owner's rights first, then the
+* first helper. Null when nobody (on the team) helps. */
+function heirOf(t, ctx) {
+	if (!t.assignee) return null;
+	const helpers = (t.helpers || []).filter((h) => inTeam(ctx, h));
+	return (t.equal || []).find((h) => helpers.includes(h)) || helpers[0] || null;
+}
 /** When someone becomes the owner they stop being a helper; with no owner left, nobody helps. */
 function withoutHelper(t, owner) {
 	if (owner === null) return {
@@ -298,10 +305,17 @@ function setHelpers(tasks, n, input, actor, ctx) {
 		ok: false,
 		error: `There is no task #${n}.`
 	};
-	const allowed = can(actor, "setHelpers", t, ctx);
-	if (!allowed.ok) return {
+	const before = t.helpers || [], beforeEq = t.equal || [];
+	const leaving = before.includes(actor.login) && !input.helpers.includes(actor.login) && input.helpers.length === before.length - 1 && input.helpers.every((h) => before.includes(h)) && [...new Set(input.equal)].sort().join() === beforeEq.filter((h) => h !== actor.login).sort().join();
+	if (!leaving) {
+		const allowed = can(actor, "setHelpers", t, ctx);
+		if (!allowed.ok) return {
+			ok: false,
+			error: allowed.reason
+		};
+	} else if (t.state === "done") return {
 		ok: false,
-		error: allowed.reason
+		error: "This task is done, so it can’t be changed."
 	};
 	if (!t.assignee) return {
 		ok: false,
@@ -313,7 +327,7 @@ function setHelpers(tasks, n, input, actor, ctx) {
 		error: `Up to 5 people can help on one task.`
 	};
 	for (const h of helpers) {
-		if (!inTeam(ctx, h)) return {
+		if (!inTeam(ctx, h) && !before.includes(h)) return {
 			ok: false,
 			error: `${h} isn’t on this team.`
 		};
@@ -322,8 +336,7 @@ function setHelpers(tasks, n, input, actor, ctx) {
 			error: `${nameIn(ctx, h)} already owns this task.`
 		};
 	}
-	const equal = [...new Set(input.equal)].filter((h) => helpers.includes(h));
-	const before = t.helpers || [], beforeEq = t.equal || [];
+	const equal = [...new Set(input.equal)].filter((h) => helpers.includes(h) && inTeam(ctx, h));
 	const added = helpers.filter((h) => !before.includes(h)), gone = before.filter((h) => !helpers.includes(h));
 	const madeEq = equal.filter((h) => !beforeEq.includes(h)), unEq = beforeEq.filter((h) => helpers.includes(h) && !equal.includes(h));
 	if (!added.length && !gone.length && !madeEq.length && !unEq.length) return {
@@ -335,7 +348,7 @@ function setHelpers(tasks, n, input, actor, ctx) {
 	const names = (l) => andList(l.map((h) => nameIn(ctx, h)));
 	const activity = [
 		added.length && `added ${names(added)} to #${n}`,
-		gone.length && `took ${names(gone)} off #${n}`,
+		gone.length && (leaving ? `left #${n}` : `took ${names(gone)} off #${n}`),
 		madeEq.length && `made ${names(madeEq)} equal on #${n}`,
 		unEq.length && `made ${names(unEq)} a helper again on #${n}`
 	].filter(Boolean).join(", ");
@@ -410,6 +423,29 @@ function assign(tasks, n, to, actor, ctx, confirmed = false) {
 	}
 	const inProgress = t.assignee !== null && ACTIVE.includes(t.state);
 	const from = nameIn(ctx, t.assignee);
+	const heir = to === null ? heirOf(t, ctx) : null;
+	if (heir) {
+		if (!confirmed) {
+			const leaver = t.assignee === actor.login ? "You leave" : `${from} leaves`;
+			return {
+				ok: false,
+				confirmTitle: `Hand #${n} to ${nameIn(ctx, heir)}?`,
+				confirmYes: `Yes, ${nameIn(ctx, heir)} takes it`,
+				confirm: `${leaver} #${n} and ${nameIn(ctx, heir)} becomes the owner, because they help on it.${inProgress ? " It is paused until they carry on." : ""} To make it free for anyone instead, take the helpers off first.`
+			};
+		}
+		return {
+			ok: true,
+			value: replace(tasks, withHistory({
+				...t,
+				...withoutHelper(t, heir),
+				assignee: heir,
+				state: inProgress ? handedOn(t) : t.state,
+				offer: void 0
+			}, ctx, `handed #${n} to {to}`, actor.login, heir)),
+			activity: `handed #${n} to ${nameIn(ctx, heir)}`
+		};
+	}
 	if (inProgress && !confirmed) return {
 		ok: false,
 		confirmTitle: "Change who has this task?",
@@ -1200,12 +1236,46 @@ function writeWith(body, owner, helpers, equal) {
 	if (WITH_LINE.test(b)) return b.replace(WITH_LINE, line ? line + "\n" : "");
 	return line ? `${line}\n${b}` : b;
 }
-/** A new body from the description and checklist. crew's own marker lines (due date, owner) stay at the top. */
-function writeContent(body, text, checklist) {
-	const keep = (body || "").split(/\r?\n/).filter((l) => /^[ \t]*<!--\s*crew:[a-z][a-z-]*(?:\s[^>]*)?-->[ \t]*$/.test(l));
-	const list = checklist.map((i) => `- [${i.done ? "x" : " "}] ${i.text}`).join("\n");
-	const words = [text.trim(), list].filter(Boolean).join("\n\n");
-	return [...keep, words].filter(Boolean).join("\n");
+var CHECK_LINE = /^(\s*[-*] \[)( |x|X)(\] )(.+)$/;
+var isMarkerLine = (l) => /^[ \t]*<!--\s*crew:[a-z][a-z-]*(?:\s[^>]*)?-->[ \t]*$/.test(l);
+/** A body with a new description and checklist, changing as little as it can. crew's marker lines (due date, owner)
+* stay at the top. Only the checklist changed: its lines change where they are. The description changed: the steps
+* go back under a "Done when" line if there is one, else at the end. */
+function writeContent(body, oldText, text, checklist) {
+	const lines = (body || "").split(/\r?\n/);
+	const item = (i) => `- [${i.done ? "x" : " "}] ${i.text}`;
+	if (text.trim() === oldText.trim()) {
+		const at = lines.map((l, k) => CHECK_LINE.test(l) ? k : -1).filter((k) => k >= 0);
+		const out = [...lines];
+		at.forEach((k, idx) => {
+			if (idx < checklist.length) {
+				const m = CHECK_LINE.exec(lines[k]);
+				out[k] = `${m[1]}${checklist[idx].done ? "x" : " "}${m[3]}${checklist[idx].text}`;
+			}
+		});
+		const extra = checklist.slice(at.length).map(item);
+		const drop = new Set(at.slice(checklist.length));
+		const kept = [];
+		out.forEach((l, k) => {
+			if (!drop.has(k)) kept.push(l);
+			if (extra.length && k === at.at(-1)) kept.push(...extra);
+		});
+		if (extra.length && !at.length) {
+			while (kept.length && !kept.at(-1).trim()) kept.pop();
+			if (kept.length) kept.push("");
+			kept.push(...extra);
+		}
+		return kept.join("\n");
+	}
+	const keep = lines.filter(isMarkerLine);
+	const words = text.trim().split("\n");
+	const list = checklist.map(item);
+	if (list.length) {
+		const done = words.findIndex((l) => /^\W*done when\b/i.test(l));
+		if (done >= 0) words.splice(done + 1, 0, ...list);
+		else words.push(...words.join("").trim() ? [""] : [], ...list);
+	}
+	return [...keep, ...words].join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 function readChecklist(body) {
 	return [...(body || "").matchAll(/^\s*[-*] \[( |x|X)\] (.+)$/gm)].map((m) => ({
@@ -2113,6 +2183,7 @@ function reverseOf(a, before, after, madeId) {
 				name: "cancelOffer",
 				n: a.n
 			};
+			if ((t.helpers || []).join() !== (now.helpers || []).join() || (t.equal || []).join() !== (now.equal || []).join()) return null;
 			return t.offer || t.assignee === now.assignee ? null : {
 				name: "assign",
 				n: a.n,
@@ -2199,6 +2270,8 @@ var ALL_STATE_LABELS = [
 	"crew:review"
 ];
 /** People's text can't carry markers of its own: an HTML comment opener is shown, not hidden. */
+/** Typed text can't pose as one of crew's hidden markers; other HTML comments (issue templates) are left alone. */
+var noMarkers = (s) => s.replace(/<!--(\s*crew:)/gi, "&lt;!--$1");
 var safeText = (s) => s.replace(/<!--/g, "&lt;!--").replace(/-->/g, "--&gt;");
 var pings = (to) => recipients(to).map((l) => `@${l} `).join("");
 var PIN = "mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }";
@@ -2326,7 +2399,7 @@ async function perform(gh, repo, a, opts = {}) {
 	switch (a.name) {
 		case "createTask": {
 			const t = r.value.tasks.at(-1);
-			const body = writeWith(writeDue([safeText(t.body || ""), (t.checklist || []).map((i) => `- [ ] ${safeText(i.text)}`).join("\n")].filter(Boolean).join("\n\n"), a.due), t.assignee, t.helpers || [], []);
+			const body = writeWith(writeDue([noMarkers(t.body || ""), (t.checklist || []).map((i) => `- [ ] ${noMarkers(i.text)}`).join("\n")].filter(Boolean).join("\n\n"), a.due), t.assignee, t.helpers || [], []);
 			const made = await gh.rest("POST", "issues", {
 				title: t.title,
 				body,
@@ -2454,8 +2527,8 @@ async function perform(gh, repo, a, opts = {}) {
 			}
 			if (a.name === "editTask") {
 				if (after.title !== before.title) patch.title = after.title;
-				patch.body = writeContent(issue.body, safeText(after.body || ""), (after.checklist || []).map((i) => ({
-					text: safeText(i.text),
+				patch.body = writeContent(issue.body, before.body || "", noMarkers(after.body || ""), (after.checklist || []).map((i) => ({
+					text: noMarkers(i.text),
 					done: i.done
 				})));
 			}

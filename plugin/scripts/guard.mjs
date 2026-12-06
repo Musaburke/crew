@@ -162,7 +162,8 @@ async function main() {
   // Files in teammates' open PRs, from the status cache (no network here).
   const cache = rel ? readCache(root, 'status.json') : null;
   const others = new Map();
-  for (const p of cache?.people || []) if (p.login !== cache.me && p.state !== 'paused' && p.pr) for (const f of p.files || []) others.set(f, { name: p.name, pr: p.pr.number });
+  // The branch you're on is shared work (a helper on the owner's branch), never a clash with yourself.
+  for (const p of cache?.people || []) if (p.login !== cache.me && p.state !== 'paused' && p.pr && p.branch !== branch) for (const f of p.files || []) others.set(f, { name: p.name, pr: p.pr.number });
   const asked = new Set(readCache(root, 'overlap-asked.json')?.keys || []);
   const out = decide(input, { branch, cfg, rel, root: fs.realpathSync.native(root), mode: guardMode(root), mine: [].concat(me?.area || []), others, asked, pushDest });
   if (!out) return;

@@ -200,12 +200,12 @@ test('perform: a new task with helpers, a description and a checklist is one iss
   let { gh, writes } = fakeGitHub();
   let out = await perform(gh, repo, { name: 'createTask', title: 'Footer', assignee: 'ana', due: null, phase: 1 }, { now: NOW });
   assert.equal(out.ok, false, 'ben, a member, can’t give a task to ana');
-  out = await perform(gh, repo, { name: 'createTask', title: 'Footer', assignee: 'ben', due: '2026-12-12', phase: 1, body: 'Links <!-- x -->', checklist: ['One', 'Two'], helpers: ['ana'] }, { now: NOW });
+  out = await perform(gh, repo, { name: 'createTask', title: 'Footer', assignee: 'ben', due: '2026-12-12', phase: 1, body: 'Links <!-- crew:due 2030-01-01 -->', checklist: ['One', 'Two'], helpers: ['ana'] }, { now: NOW });
   assert.equal(out.ok, true, out.error);
   const [method, path, body] = writes.at(-1);
   assert.equal(`${method} ${path}`, 'POST issues');
   assert.deepEqual(body.assignees, ['ben', 'ana']);
-  assert.equal(body.body, '<!-- crew:with owner=ben -->\n<!-- crew:due 2026-12-12 -->\nLinks &lt;!-- x --&gt;\n\n- [ ] One\n- [ ] Two');
+  assert.equal(body.body, '<!-- crew:with owner=ben -->\n<!-- crew:due 2026-12-12 -->\nLinks &lt;!-- crew:due 2030-01-01 -->\n\n- [ ] One\n- [ ] Two', 'a typed crew marker can’t pose as a real one');
 });
 
 test('perform: editing a task rewrites its words and keeps crew’s lines', async () => {

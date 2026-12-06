@@ -154,6 +154,13 @@ export const ownsTask = (t: Task | null | undefined, login: string) => Boolean(t
 /** On the task at all: the owner or a helper. Their My tasks shows it. */
 export const onTask = (t: Task, login: string) => t.assignee === login || (t.helpers || []).includes(login);
 export const HELPERS_MAX = 5;
+/** Who takes a task over if its owner steps off while others help: a helper with the owner's rights first, then the
+ * first helper. Null when nobody (on the team) helps. */
+export function heirOf(t: Task, ctx: Ctx): string | null {
+  if (!t.assignee) return null;
+  const helpers = (t.helpers || []).filter((h) => inTeam(ctx, h));
+  return (t.equal || []).find((h) => helpers.includes(h)) || helpers[0] || null;
+}
 /** When someone becomes the owner they stop being a helper; with no owner left, nobody helps. */
 function withoutHelper(t: Task, owner: string | null): Pick<Task, 'helpers' | 'equal'> {
   if (owner === null) return { helpers: undefined, equal: undefined };
@@ -186,24 +193,31 @@ export function editTask(tasks: Task[], n: number, input: { title: unknown; body
 export function setHelpers(tasks: Task[], n: number, input: { helpers: string[]; equal: string[] }, actor: Actor, ctx: Ctx): Change<Task[]> {
   const t = find(tasks, n);
   if (!t) return { ok: false, error: `There is no task #${n}.` };
-  const allowed = can(actor, 'setHelpers', t, ctx);
-  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  const before = t.helpers || [], beforeEq = t.equal || [];
+  // A helper can always leave on their own, and change nothing else.
+  const leaving = before.includes(actor.login) && !input.helpers.includes(actor.login)
+    && input.helpers.length === before.length - 1 && input.helpers.every((h) => before.includes(h))
+    && [...new Set(input.equal)].sort().join() === beforeEq.filter((h) => h !== actor.login).sort().join();
+  if (!leaving) {
+    const allowed = can(actor, 'setHelpers', t, ctx);
+    if (!allowed.ok) return { ok: false, error: allowed.reason };
+  } else if (t.state === 'done') return { ok: false, error: 'This task is done, so it can’t be changed.' };
   if (!t.assignee) return { ok: false, error: 'Give the task an owner first.' };
   const helpers = [...new Set(input.helpers)];
   if (helpers.length > HELPERS_MAX) return { ok: false, error: `Up to ${HELPERS_MAX} people can help on one task.` };
   for (const h of helpers) {
-    if (!inTeam(ctx, h)) return { ok: false, error: `${h} isn’t on this team.` };
+    // Someone who left the team can stay listed until they're taken off, but can't be added.
+    if (!inTeam(ctx, h) && !before.includes(h)) return { ok: false, error: `${h} isn’t on this team.` };
     if (h === t.assignee) return { ok: false, error: `${nameIn(ctx, h)} already owns this task.` };
   }
-  const equal = [...new Set(input.equal)].filter((h) => helpers.includes(h));
-  const before = t.helpers || [], beforeEq = t.equal || [];
+  const equal = [...new Set(input.equal)].filter((h) => helpers.includes(h) && inTeam(ctx, h));
   const added = helpers.filter((h) => !before.includes(h)), gone = before.filter((h) => !helpers.includes(h));
   const madeEq = equal.filter((h) => !beforeEq.includes(h)), unEq = beforeEq.filter((h) => helpers.includes(h) && !equal.includes(h));
   if (!added.length && !gone.length && !madeEq.length && !unEq.length) return { ok: true, value: tasks, activity: '', unchanged: true };
   const names = (l: string[]) => andList(l.map((h) => nameIn(ctx, h)));
   const said = [
     added.length && `added ${names(added)} to #${n}`,
-    gone.length && `took ${names(gone)} off #${n}`,
+    gone.length && (leaving ? `left #${n}` : `took ${names(gone)} off #${n}`),
     madeEq.length && `made ${names(madeEq)} equal on #${n}`,
     unEq.length && `made ${names(unEq)} a helper again on #${n}`,
   ].filter(Boolean) as string[];
@@ -240,6 +254,20 @@ export function assign(tasks: Task[], n: number, to: string | null, actor: Actor
 
   const inProgress = t.assignee !== null && ACTIVE.includes(t.state);
   const from = nameIn(ctx, t.assignee);
+  // Nobody, while others help: the task goes to a helper instead of being dropped (one with the owner's rights first).
+  // To make it free for anyone, take the helpers off first.
+  const heir = to === null ? heirOf(t, ctx) : null;
+  if (heir) {
+    if (!confirmed) {
+      const leaver = t.assignee === actor.login ? 'You leave' : `${from} leaves`;
+      return {
+        ok: false, confirmTitle: `Hand #${n} to ${nameIn(ctx, heir)}?`, confirmYes: `Yes, ${nameIn(ctx, heir)} takes it`,
+        confirm: `${leaver} #${n} and ${nameIn(ctx, heir)} becomes the owner, because they help on it.${inProgress ? ' It is paused until they carry on.' : ''} To make it free for anyone instead, take the helpers off first.`,
+      };
+    }
+    const next = withHistory({ ...t, ...withoutHelper(t, heir), assignee: heir, state: inProgress ? handedOn(t) : t.state, offer: undefined }, ctx, `handed #${n} to {to}`, actor.login, heir);
+    return { ok: true, value: replace(tasks, next), activity: `handed #${n} to ${nameIn(ctx, heir)}` };
+  }
   if (inProgress && !confirmed) {
     return {
       ok: false, confirmTitle: 'Change who has this task?', confirmYes: 'Yes, change it',

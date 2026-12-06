@@ -1,7 +1,7 @@
 // Several people on one task: an owner, helpers, and helpers the owner made equal.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assign, can, createTask, editTask, onTask, ownsTask, setDue, setHelpers, setState, type Ctx, type Task } from '../../core/logic.ts';
+import { assign, can, createTask, editTask, onTask, respondOffer, ownsTask, setDue, setHelpers, setState, type Ctx, type Task } from '../../core/logic.ts';
 import { readWith, writeContent, writeWith } from '../../core/markers.ts';
 
 const ctx: Ctx = {
@@ -31,9 +31,14 @@ test('an equal helper can change status and date, but not hand the task on', () 
   assert.equal(can(priya, 'assign', t, ctx, 'jon').ok, false);
 });
 
-test('a helper who isn’t equal can’t change who helps', () => {
-  const r = setHelpers([task({ helpers: ['priya'] })], 5, { helpers: [], equal: [] }, priya, ctx);
-  assert.equal(r.ok, false);
+test('a helper who isn’t equal can leave, but can’t change anyone else', () => {
+  const t = task({ helpers: ['priya', 'jon'] });
+  const leave = setHelpers([t], 5, { helpers: ['jon'], equal: [] }, priya, ctx);
+  assert.ok(leave.ok);
+  assert.equal(leave.ok && leave.activity, 'left #5');
+  assert.equal(setHelpers([t], 5, { helpers: ['priya'], equal: [] }, priya, ctx).ok, false, 'can’t take Jon off');
+  assert.equal(setHelpers([t], 5, { helpers: ['priya', 'jon'], equal: ['priya'] }, priya, ctx).ok, false, 'can’t make themselves equal');
+  assert.equal(setHelpers([t], 5, { helpers: ['jon'], equal: ['jon'] }, priya, ctx).ok, false, 'leaving doesn’t carry other changes');
 });
 
 test('the owner can’t be their own helper, and helpers must be on the team', () => {
@@ -45,14 +50,89 @@ test('a free task has no helpers until someone owns it', () => {
   assert.equal(setHelpers([task({ assignee: null })], 5, { helpers: ['priya'], equal: [] }, { login: 'jon', role: 'lead' }, ctx).ok, false);
 });
 
-test('a helper who becomes the owner stops being a helper; unassigning clears everyone', () => {
+test('a helper who becomes the owner stops being a helper; the old owner leaves', () => {
   const t = task({ helpers: ['priya', 'jon'], equal: ['priya'] });
   const r = assign([t], 5, 'priya', { login: 'jon', role: 'lead' }, ctx);
   assert.ok(r.ok);
+  assert.equal(r.ok && r.value[0].assignee, 'priya');
   assert.deepEqual(r.ok && r.value[0].helpers, ['jon']);
   assert.equal(r.ok && r.value[0].equal, undefined);
-  const u = assign([t], 5, null, { login: 'jon', role: 'lead' }, ctx);
-  assert.equal(u.ok && u.value[0].helpers, undefined);
+});
+
+test('owner picks Nobody while others help: it asks, then a helper takes over (equal first)', () => {
+  const t = task({ helpers: ['jon', 'priya'], equal: ['priya'], state: 'doing' });
+  const ask = assign([t], 5, null, amira, ctx);
+  assert.equal(ask.ok, false);
+  assert.match(!ask.ok && ask.confirm || '', /Priya becomes the owner/);
+  const r = assign([t], 5, null, amira, ctx, true);
+  assert.ok(r.ok);
+  const now = r.ok ? r.value[0] : t;
+  assert.equal(now.assignee, 'priya');
+  assert.deepEqual(now.helpers, ['jon']);
+  assert.equal(now.equal, undefined);
+  assert.equal(now.state, 'paused', 'work in progress pauses until they carry on');
+  assert.equal(r.ok && r.activity, 'handed #5 to Priya');
+});
+
+test('with no equal helper, the first helper takes over; with none left on the team, it goes free', () => {
+  const r = assign([task({ helpers: ['jon', 'priya'] })], 5, null, amira, ctx, true);
+  assert.equal(r.ok && r.value[0].assignee, 'jon');
+  const gone = assign([task({ helpers: ['someone-who-left'] })], 5, null, amira, ctx, true);
+  assert.equal(gone.ok && gone.value[0].assignee, null);
+  assert.equal(gone.ok && gone.value[0].helpers, undefined);
+});
+
+test('a lead making it free with helpers still hands it on: take the helpers off first', () => {
+  const lead = { login: 'jon', role: 'lead' as const };
+  const t = task({ helpers: ['priya'] });
+  assert.equal(assign([t], 5, null, lead, ctx, true).ok && assign([t], 5, null, lead, ctx, true).ok && (assign([t], 5, null, lead, ctx, true) as any).value[0].assignee, 'priya');
+  const cleared = setHelpers([t], 5, { helpers: [], equal: [] }, lead, ctx);
+  const free = assign(cleared.ok ? cleared.value : [], 5, null, lead, ctx);
+  assert.equal(free.ok && free.value[0].assignee, null);
+});
+
+test('an equal helper can’t change the owner, hand it on, or make it free', () => {
+  const t = task({ helpers: ['priya'], equal: ['priya'] });
+  assert.equal(assign([t], 5, 'jon', priya, ctx).ok, false);
+  assert.equal(assign([t], 5, null, priya, ctx, true).ok, false);
+  assert.equal(assign([t], 5, 'priya', priya, ctx).ok, false, 'can’t take it over without a request');
+});
+
+test('asking a helper to take over: on accept they own it, the old owner leaves, the rest stay', () => {
+  const t = task({ helpers: ['priya', 'jon'], equal: ['jon'] });
+  const asked = assign([t], 5, 'priya', amira, ctx);
+  assert.ok(asked.ok && asked.value[0].offer?.to === 'priya');
+  const r = respondOffer(asked.ok ? asked.value : [], 5, true, priya, ctx);
+  assert.ok(r.ok);
+  const now = r.ok ? r.value[0] : t;
+  assert.equal(now.assignee, 'priya');
+  assert.deepEqual(now.helpers, ['jon']);
+  assert.deepEqual(now.equal, ['jon']);
+});
+
+test('a helper who left the team stays listed until taken off, and can’t be added back', () => {
+  const t = task({ helpers: ['someone-who-left', 'priya'] });
+  assert.ok(setHelpers([t], 5, { helpers: ['someone-who-left'], equal: [] }, amira, ctx).ok, 'removing Priya keeps the former helper');
+  assert.ok(setHelpers([t], 5, { helpers: ['priya'], equal: [] }, amira, ctx).ok, 'taking them off works');
+  assert.equal(setHelpers([task()], 5, { helpers: ['someone-who-left'], equal: [] }, amira, ctx).ok, false);
+  assert.equal(setHelpers([t], 5, { helpers: t.helpers!, equal: ['someone-who-left'] }, amira, ctx).ok && setHelpers([t], 5, { helpers: t.helpers!, equal: ['someone-who-left'] }, amira, ctx).unchanged, true, 'can’t be made equal');
+});
+
+test('nobody changes a done task’s people, not even leaving', () => {
+  const t = task({ helpers: ['priya'], state: 'done' });
+  assert.equal(setHelpers([t], 5, { helpers: [], equal: [] }, amira, ctx).ok, false);
+  assert.equal(setHelpers([t], 5, { helpers: [], equal: [] }, priya, ctx).ok, false);
+  assert.equal(assign([t], 5, null, amira, ctx).ok, false);
+});
+
+test('a member who isn’t on the task can’t change anything on it', () => {
+  const t = task({ assignee: 'priya', helpers: ['amira'] });
+  const jonMember = { login: 'jon', role: 'member' as const };
+  const ctx2 = { ...ctx, team: ctx.team.map((m) => ({ ...m, role: 'member' as const })) };
+  assert.equal(setHelpers([t], 5, { helpers: ['amira', 'jon'], equal: [] }, jonMember, ctx2).ok, false);
+  assert.equal(setState([t], 5, 'doing', jonMember, ctx2).ok, false);
+  assert.equal(editTask([t], 5, { title: 'x', body: '', checklist: [] }, jonMember, ctx2).ok, false);
+  assert.equal(assign([t], 5, 'jon', jonMember, ctx2).ok, false);
 });
 
 test('the owner line in the issue body round-trips and leaves the rest alone', () => {
@@ -88,6 +168,21 @@ test('edit task: the owner and an equal helper can, a plain helper can’t', () 
 
 test('edit task: crew’s marker lines stay at the top of the issue', () => {
   const body = '<!-- crew:with owner=amira -->\n<!-- crew:due 2026-12-10 -->\nOld text\n- [x] a';
-  assert.equal(writeContent(body, 'New text', [{ text: 'a', done: true }, { text: 'b', done: false }]), '<!-- crew:with owner=amira -->\n<!-- crew:due 2026-12-10 -->\nNew text\n\n- [x] a\n- [ ] b');
-  assert.equal(writeContent('Plain', '', []), '');
+  assert.equal(writeContent(body, 'Old text', 'New text', [{ text: 'a', done: true }, { text: 'b', done: false }]), '<!-- crew:with owner=amira -->\n<!-- crew:due 2026-12-10 -->\nNew text\n\n- [x] a\n- [ ] b');
+  assert.equal(writeContent('Plain', 'Plain', '', []), '');
+});
+
+test('edit task: only the checklist changed, so its lines change in place', () => {
+  const body = '**What:** search\n\n**Done when:**\n- [ ] one\n- [ ] two\n\n**Files:** `a.ts`';
+  const text = '**What:** search\n\n**Done when:**\n\n\n**Files:** `a.ts`';
+  assert.equal(writeContent(body, text, text, [{ text: 'one', done: true }, { text: 'two v2', done: false }, { text: 'three', done: false }]),
+    '**What:** search\n\n**Done when:**\n- [x] one\n- [ ] two v2\n- [ ] three\n\n**Files:** `a.ts`');
+  assert.equal(writeContent(body, text, text, [{ text: 'one', done: false }]), '**What:** search\n\n**Done when:**\n- [ ] one\n\n**Files:** `a.ts`');
+  assert.equal(writeContent('Just words', 'Just words', 'Just words', [{ text: 'new', done: false }]), 'Just words\n\n- [ ] new');
+});
+
+test('edit task: new words put the steps back under Done when, and template comments survive', () => {
+  const body = '<!-- crew:due 2026-12-10 -->\n<!-- fill this in -->\n**What:** x\n**Done when:**\n- [ ] one';
+  const out = writeContent(body, '<!-- fill this in -->\n**What:** x\n**Done when:**', '<!-- fill this in -->\n**What:** y\n**Done when:**', [{ text: 'one', done: false }]);
+  assert.equal(out, '<!-- crew:due 2026-12-10 -->\n<!-- fill this in -->\n**What:** y\n**Done when:**\n- [ ] one');
 });

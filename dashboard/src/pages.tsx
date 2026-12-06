@@ -2,7 +2,7 @@ import type React from 'react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { andList, can, onTask, ownsTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import { andList, can, heirOf, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
 import { type Activity, type Clash, type DonePR, type Note, type Person, type PR, type Task } from './demo';
 import { createPortal } from 'react-dom';
@@ -128,6 +128,7 @@ export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
   const ph = phaseOf(c.data, t.phase);
   const owner = t.assignee === c.actor.login;
   const offer = t.offer;
+  const heir = heirOf(t, c.lctx);
   const former = !inTeamList(c.data, t.assignee);
   const who = (l: string) => (inTeamList(c.data, l) ? firstName(l) : `${l} (former member)`);
   // Asked to take it: the request is the whole row. Its owner, date and "Ask" can wait until you answer.
@@ -148,7 +149,7 @@ export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
       )}
       {offer && owner && c.actor.role !== 'lead' ? null : assignOk ? (
         <Select label={`Who has #${t.number}`} value={t.assignee || ''}
-          options={[...personOptions(c.data.team, true, c.main, undefined, owner && c.actor.role !== 'lead'), ...(former && t.assignee ? [{ value: t.assignee, label: `${t.assignee} (former member)`, hint: 'Left the team: reassign this' }] : [])]}
+          options={[...personOptions(c.data.team, true, c.main, undefined, owner && c.actor.role !== 'lead').map((o) => (o.value === '' && heir ? { ...o, hint: `Hands it to ${firstName(heir)}, who helps on it` } : o)), ...(former && t.assignee ? [{ value: t.assignee, label: `${t.assignee} (former member)`, hint: 'Left the team: reassign this' }] : [])]}
           onChange={(v) => c.act({ name: 'assign', n: t.number, to: v || null }, t.number)} />
       ) : takeOk ? (
         <button type="button" className="btn small take" onClick={() => c.act({ name: 'assign', n: t.number, to: c.actor.login }, t.number)}>Take it</button>
@@ -195,7 +196,7 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
       {editing && <EditTask c={c} t={t} onDone={() => setEditing(false)} />}
       <div className="detail-col">
         <Block icon="notes" title="What it is">
-          {t.body?.trim() ? <p className="body">{t.body}</p> : <p className="empty">No description yet. Add one on GitHub.</p>}
+          {t.body?.replace(/<!--[\s\S]*?-->/g, '').trim() ? <p className="body">{t.body.replace(/<!--[\s\S]*?-->/g, '').replace(/\n{3,}/g, '\n\n').trim()}</p> : <p className="empty">No description yet.{can(c.actor, 'editTask', t, c.lctx).ok ? ' Add one with Edit task.' : ''}</p>}
         </Block>
         {list.length > 0 && (
           <Block icon="check" title="Checklist" count={`${doneCount}/${list.length}`}>
@@ -220,7 +221,7 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
             {pr && <><dt>Pull request</dt><dd>#{pr.number} · <span className={`state ${checkWord[pr.checks][1]}`}>{checkWord[pr.checks][0].toLowerCase()}</span></dd></>}
           </dl>
         </Block>
-        {t.state !== 'done' && t.assignee && (ownsTask(t, c.actor.login) || c.actor.role === 'lead') && <People t={t} c={c} />}
+        {t.assignee && <People t={t} c={c} />}
       </div>
       <div className="detail-col">
         <TaskTalk c={c} t={t} about={about} />
@@ -292,26 +293,38 @@ function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
  * status, date, checklist and helpers. Only the owner or a lead hands the task itself on. */
 function People({ t, c }: { t: Task; c: Ctx }) {
   const helpers = t.helpers || [], equal = t.equal || [];
-  const others = c.data.team.filter((p) => p.login !== t.assignee);
+  const edit = t.state !== 'done' && can(c.actor, 'setHelpers', t, c.lctx).ok; // owner, equal helpers, leads
+  const iHelp = helpers.includes(c.actor.login);
+  const others = c.data.team.filter((p) => p.login !== t.assignee && !helpers.includes(p.login));
   const save = (h: string[], e: string[]) => c.act({ name: 'setHelpers', n: t.number, helpers: h, equal: e.filter((x) => h.includes(x)) }, t.number);
+  const who = (l: string) => { const p = c.data.team.find((x) => x.login === l); return p ? `${p.name}${l === ME ? ' (you)' : ''}` : `${l} (former member)`; };
   return (
     <Block icon="members" title="Working on it" count={1 + helpers.length}>
-      <p className="people-line">{t.assignee === ME ? 'You own it.' : `${nameOf(t.assignee!)} owns it.`} Helpers see it in their My tasks.</p>
-      {others.length > 0 && (
-        <Select multi none="" label={`Helpers on #${t.number}`} value={helpers.join(',')} placeholder="Add helpers"
-          options={personOptions(others, false, c.main)} onChange={(v) => { const h = String(v).split(',').filter(Boolean); if (h.length <= HELPERS_MAX) save(h, equal); }} />
+      <ul className="people-list">
+        <li className="owner">
+          <Avatar login={t.assignee} main={c.main} size={28} />
+          <span className="people-name">{who(t.assignee!)}</span>
+          <span className="people-role">Owner</span>
+        </li>
+        {helpers.map((h) => (
+          <li key={h}>
+            <Avatar login={h} main={c.main} size={28} />
+            <span className="people-name">{who(h)}</span>
+            {edit && inTeamList(c.data, h) ? (
+              <label className="people-eq" title="Can change the status, date, checklist and helpers. Only the owner or a lead hands the task on.">
+                <input type="checkbox" checked={equal.includes(h)} onChange={(e) => save(helpers, e.target.checked ? [...equal, h] : equal.filter((x) => x !== h))} />Same rights as the owner
+              </label>
+            ) : <span className="people-role">{equal.includes(h) ? 'Helper, same rights as the owner' : 'Helper'}</span>}
+            {edit && <button type="button" className="icon-btn" aria-label={`Take ${who(h)} off #${t.number}`} onClick={() => save(helpers.filter((x) => x !== h), equal)}>×</button>}
+          </li>
+        ))}
+      </ul>
+      {edit && others.length > 0 && helpers.length < HELPERS_MAX && (
+        <Select label={`Add a helper to #${t.number}`} value="" placeholder="Add a helper" className="add-helper"
+          options={personOptions(others, false, c.main)} onChange={(v) => { if (v) save([...helpers, v], equal); }} />
       )}
-      {helpers.length > 0 && (
-        <ul className="checklist people-list">
-          {helpers.map((h) => (
-            <li key={h}>
-              <Avatar login={h} main={c.main} size={24} />
-              <span>{h === ME ? 'You' : firstName(h)}</span>
-              <label className="tick" title="Can change the status, date, checklist and helpers. Only the owner or a lead hands the task on."><input type="checkbox" checked={equal.includes(h)} onChange={(e) => save(helpers, e.target.checked ? [...equal, h] : equal.filter((x) => x !== h))} /><span className="box" aria-hidden="true"><Icon name="check" size={12} /></span>Same rights as the owner</label>
-            </li>
-          ))}
-        </ul>
-      )}
+      {!edit && iHelp && t.state !== 'done' && <button type="button" className="btn-quiet small" onClick={() => save(helpers.filter((x) => x !== c.actor.login), equal.filter((x) => x !== c.actor.login))}>Leave this task</button>}
+      <p className="people-line">Helpers see this task in their My tasks. {equal.length ? 'Same rights means they can change its status, date, checklist and helpers.' : ''} Only the owner or a lead hands it on.</p>
     </Block>
   );
 }
@@ -335,7 +348,7 @@ function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c
             <b>#{t.number} {t.title}</b>
             <span>
               {[
-                showWho ? withWords(t, c.data) : t.assignee && t.assignee !== ME ? `Helping ${firstName(t.assignee)}` : !!t.helpers?.length && `with ${andList(t.helpers.map(firstName))}`,
+                showWho ? withWords(t, c.data) : t.assignee && t.assignee !== ME && t.helpers?.includes(ME) ? `Helping ${firstName(t.assignee)}` : !!t.helpers?.length && `with ${andList(t.helpers.map((h) => (h === ME ? 'you' : firstName(h))))}`,
                 !stateShown && !(t.state === 'done' && !controls) && stateWords[t.state],
                 !phaseShown && (ph?.title || 'No phase'),
                 list.length > 0 && t.state !== 'done' && `${list.filter((i) => i.done).length}/${list.length} done`,
@@ -1055,6 +1068,13 @@ const NOTE_TABS = [
   { id: 'sent', href: '#notes/sent', icon: 'sent', name: 'Sent', line: 'Yours, and who read them.' },
 ] as const;
 
+/** What a thread is about, as a heading: the task or branch it's about, else what the first note said. */
+const threadSubject = (n: Note, tasks: Task[]) => {
+  const t = n.about?.startsWith('#') ? tasks.find((x) => `#${x.number}` === n.about) : null;
+  return t ? `#${t.number} ${t.title}` : n.about?.startsWith('branch:') ? `Branch ${n.about.slice(7)}` : n.deleted ? 'Deleted note' : n.title;
+};
+/** Who is in a thread: "Jon, Amira and you". */
+const threadPeople = (people: string[]) => andList([...people.filter((l) => l !== ME).map(firstName), ...(people.includes(ME) ? ['you'] : [])]);
 const whoWrote = (n: Note) => (n.claude ? `${firstName(n.who)}’s Claude` : nameOf(n.who));
 /** "Read by Priya" / "Not read yet": for the person it went to, or anyone when it went to everyone. */
 function readWords(n: Note) {
@@ -1196,8 +1216,8 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
       <div ref={ref} className="thread-panel glass" role="dialog" aria-modal="true" aria-labelledby="thread-title" style={{ ['--c' as string]: colourOf(n.who, c.main) }}>
         <div className="thread-head">
           <div>
-            <h2 id="thread-title">{n.deleted ? 'Deleted note' : n.title}</h2>
-            <p>{people.map((l) => (l === ME ? 'You' : firstName(l))).join(', ')} · {replies.length} {replies.length === 1 ? 'reply' : 'replies'}{n.about ? ` · about ${n.about.replace(/^branch:/, '')}` : ''}</p>
+            <h2 id="thread-title">{threadSubject(n, c.tasks)}</h2>
+            <p>{n.about && !n.deleted ? `Started with “${n.title}” · ` : ''}{threadPeople(people)} · {replies.length} {replies.length === 1 ? 'reply' : 'replies'}</p>
           </div>
           <button type="button" className="close" onClick={onClose}>Close</button>
         </div>
@@ -1342,8 +1362,9 @@ export function Notes(c: Ctx) {
                 <button type="button" className={`thread-row${waiting ? ' waiting' : ''}`} onClick={() => setThread({ id: n.id, reply: false })} style={{ ['--c' as string]: colourOf(last.who, c.main) }}>
                   <span className="thread-faces" aria-hidden="true">{people.slice(0, 3).map((l) => <Avatar key={l} login={l} main={c.main} size={26} />)}</span>
                   <span className="thread-words">
-                    <b>{n.deleted ? 'Deleted note' : n.title}</b>
-                    <span>{last.who === ME ? 'You' : whoWrote(last)}: {last.deleted ? <i>{goneWord(last)}</i> : [last.title, last.text].filter(Boolean).join(' ')}</span>
+                    <b>{threadSubject(n, tasks)}</b>
+                    <span className="thread-context">{n.about?.startsWith('#') && !n.deleted ? `“${n.title}” · ` : ''}{n.who === ME ? 'You' : firstName(n.who)} started it · {threadPeople(people)}</span>
+                    <span>Latest, {last.who === ME ? 'you' : whoWrote(last)}: {last.deleted ? <i>{goneWord(last)}</i> : [last.title, last.text].filter(Boolean).join(' ')}</span>
                   </span>
                   <span className="thread-meta">
                     <span>{agoWord(lastAgo(n, rs)) || 'just now'}</span>

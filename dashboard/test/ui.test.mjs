@@ -612,6 +612,49 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- several people on one task: what each role sees and can do ---
+{
+  const as = async (page, name) => { await page.click('.view-as'); await page.click(`.listbox li:has-text("${name}")`); await page.waitForTimeout(250); };
+  const { page, ctx, errors } = await fresh('#tasks');
+  const open12 = async () => { if (!(await page.locator('#task-12 .task-detail').count())) await page.locator('#task-12 .task-toggle').click(); await page.waitForTimeout(150); };
+  // Amira: a plain helper on Jon's #12.
+  await open12();
+  const people = page.locator('#task-12 .detail-block:has(h4:has-text("Working on it"))');
+  check('people: the owner is listed first, as Owner', ((await people.locator('li').first().textContent()) || '').includes('Owner') && ((await people.locator('li').first().textContent()) || '').includes('Jon'));
+  check('people: you are marked (you)', ((await people.locator('li').nth(1).textContent()) || '').includes('(you)'));
+  check('helper: can leave, can’t edit others or the task', (await people.locator('button:has-text("Leave this task")').count()) === 1 && (await people.locator('.icon-btn').count()) === 0 && (await page.locator('#task-12 button:has-text("Edit task")').count()) === 0);
+  // Priya: not on the task at all.
+  await as(page, 'Priya'); await open12();
+  check('outsider: sees who works on it, can’t change it', (await people.locator('li').count()) === 2 && (await people.locator('button').count()) === 0 && (await people.locator('input').count()) === 0);
+  // Jon: the owner (and a lead). Nobody hands it to the helper, after a confirm.
+  await as(page, 'Jon'); await open12();
+  check('owner: can edit people and the task', (await people.locator('.people-eq input').count()) === 1 && (await page.locator('#task-12 button:has-text("Edit task")').count()) === 1);
+  check('people: your own name, not just "You"', ((await people.locator('li').first().textContent()) || '').includes('Jon (you)'));
+  await people.locator('.add-helper .field-btn').click();
+  check('people: Add a helper lists only people not on the task', (await page.locator('.listbox li').allTextContents()).join('|') === 'Priya');
+  await page.click('.listbox li:has-text("Priya")');
+  await page.waitForTimeout(200);
+  check('people: helper added', (await people.locator('li').count()) === 3);
+  await people.locator('button[aria-label^="Take Priya"]').click();
+  await page.waitForTimeout(200);
+  check('people: helper taken off', (await people.locator('li').count()) === 2);
+  await page.click('#task-12 .editors .field-btn >> nth=0');
+  check('owner: Nobody says who takes over', ((await page.locator('.listbox li').first().textContent()) || '').includes('Hands it to Amira'));
+  await page.click('.listbox li >> nth=0');
+  check('owner: Nobody asks first, naming the helper', ((await page.locator('.confirm h2').textContent()) || '') === 'Hand #12 to Amira?');
+  await page.click('.confirm button:has-text("Amira takes it")');
+  await page.waitForTimeout(250);
+  check('owner: the helper now owns it, and Jon is off it', (await page.locator('#task-12 .detail-block:has(h4:has-text("Working on it")) li').count()) === 1 && ((await page.locator('#task-12 .detail-block:has(h4:has-text("Working on it")) li').first().textContent()) || '').includes('Amira'));
+  check('owner: handing on with helpers offers no Undo', (await page.locator('.toast button:has-text("Undo")').count()) === 0);
+  // Threads: the heading says what the thread is about.
+  await page.evaluate(() => { location.hash = 'notes/threads'; }); await page.waitForTimeout(300);
+  const heads = await page.locator('.thread-row .thread-words b').allTextContents();
+  check('threads: a thread about a task is headed by the task', heads.some((h) => /^#\d+ /.test(h)), heads.join(' | '));
+  check('threads: each row says who started it and who is in it', ((await page.locator('.thread-context').first().textContent()) || '').includes('started it'));
+  check('no page errors (people)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
 // --- phone: a long link and a long title never widen the page ---
 {
   const { page, ctx } = await fresh('#notes', '', 390);

@@ -166,6 +166,8 @@ export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: 
     case 'assign':
       if (!t || !now) return null;
       if (now.offer && !t.offer) return { name: 'cancelOffer', n: a.n }; // it only sent a request: take the request back
+      // A change that also moved helpers (a helper took over) can't be put back with one step, so it offers no Undo.
+      if ((t.helpers || []).join() !== (now.helpers || []).join() || (t.equal || []).join() !== (now.equal || []).join()) return null;
       return t.offer || t.assignee === now.assignee ? null : { name: 'assign', n: a.n, to: t.assignee };
     case 'setDue': return t ? { name: 'setDue', n: a.n, due: t.due } : null;
     case 'setPhase': return t && t.phase ? { name: 'setPhase', n: a.n, phase: t.phase } : null;
