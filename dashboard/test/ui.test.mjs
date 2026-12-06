@@ -298,8 +298,16 @@ for (const w of [1440, 390, 700]) {
   check('helpers: Jon sees who helps on his task', ((await page.locator('#task-12 .row-main > span').textContent()) || '').startsWith('with Amira'));
   await page.evaluate(() => { location.hash = 'plan'; }); await page.waitForTimeout(300);
   // Drag a task into the other phase (leads).
-  await page.locator('.mini-card:has-text("#9 Airport picker")').dragTo(page.locator('.phase-col').nth(1));
-  await page.waitForTimeout(300);
+  // The browser's own drag events with one shared DataTransfer: steady on slow CI machines, unlike a mouse drag.
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    const from = [...document.querySelectorAll('.mini-card')].find((el) => el.textContent.includes('#9 Airport picker'));
+    const to = document.querySelectorAll('.phase-col')[1];
+    from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+    to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  });
+  await page.locator('.phase-col').nth(1).locator('.mini-card:has-text("#9 Airport picker")').waitFor({ timeout: 3000 }).catch(() => {});
   check('drag: the task moved phase', (await page.locator('.phase-col').nth(1).locator('.mini-card:has-text("#9 Airport picker")').count()) === 1);
   await page.click('.toast button:has-text("Undo")'); await page.waitForTimeout(200);
   // N opens New task anywhere.
