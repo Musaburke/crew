@@ -2,6 +2,8 @@
 
 **For teams who each build with Claude Code in one GitHub repo.** crew shows every Claude who is working on what, stops two people building the same thing, and keeps everyone off `main`.
 
+**Live:** https://crew-dashboard.muburke07.workers.dev (sign in with GitHub, or open the sample team)
+
 ![What Claude sees when a session starts: a clash, a review waiting, who is on what, and what is up next](docs/images/session-start.png)
 
 ## Why
@@ -60,7 +62,8 @@ Each is also a slash command (`/crew:status`), and teammates without Claude Code
 
 Say "open the dashboard" and Claude opens it in your browser: Overview, your tasks, every task by person, pull requests, the plan as a roadmap, members and how their work overlaps, notes and history. Changes you make there (who has a task, dates, phases, new tasks, notes, accepting a handover) go straight to GitHub as you, so everyone sees the same thing.
 
-- It runs on your own computer, signed in through your GitHub CLI. Nothing is hosted and no token leaves your machine.
+- **On your computer** by default: a local server signed in through your GitHub CLI. No token leaves your machine.
+- **Hosted, on any device** once a repo admin installs the [crew dashboard GitHub App](https://github.com/apps/crew-dashboard/installations/new) on the repo (once, only that repo). Then "open the dashboard" opens https://crew-dashboard.muburke07.workers.dev, everyone signs in with GitHub, and phones can add it to the Home Screen. It acts as each person with their own GitHub access, sees only repos the App is installed on, and stores nothing on the server: the sign-in lives in an encrypted cookie in your browser, and signing out revokes it.
 - GitHub is the only store: tasks are issues, phases are milestones, notes are comments on a pinned "crew board" issue.
 - Every change is checked against the team's rules again on fresh GitHub data before it's written, so nobody overwrites someone else's change.
 - Leads (`leads` in `crew.json`) can hand out any task and change the plan; everyone else changes their own work.
@@ -96,7 +99,7 @@ Areas are optional: without them crew still spots clashes from files alone. [Ful
 
 - Light on tokens: the session-start summary is a few hundred tokens, and mid-session alerts add nothing unless something new needs you.
 
-- crew only reads and writes through your own `git` and `gh`. Nothing is sent anywhere else.
+- The plugin reads and writes through your own `git` and `gh`. The only other call is asking the hosted dashboard whether the crew App is installed on this repo (it sends the repo's name, never a token).
 - The guard covers Claude's edits and git commands. It cannot stop someone pushing to `main` from outside Claude: turn on branch protection in GitHub for that (public repos, or private repos on a paid plan).
 - Without a review rule on the branch, crew reads approvals from each reviewer's latest review.
 
@@ -112,6 +115,7 @@ Screens:
 npm test        # unit and live guard tests
 cd dashboard && npm run build:plugin   # rebuild the dashboard into plugin/server after changing it
 claude --plugin-dir ./plugin   # load your working copy in Claude Code
+cd worker && npm run deploy      # the hosted dashboard (Cloudflare Worker); secrets come from scripts/create-app.mjs
 ```
 
 ## Licence

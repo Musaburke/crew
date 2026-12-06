@@ -1,0 +1,17 @@
+{
+  "name": "crew-dashboard-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cd ../dashboard && npx tsc -b && npx vite build",
+    "dev": "npm run build && wrangler dev",
+    "deploy": "npm run build && wrangler deploy",
+    "check": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.171.0"
+  }
+}

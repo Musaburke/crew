@@ -431,6 +431,14 @@ const commands = {
     const repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) fail('This repo has no GitHub remote, so there is nothing to show yet.');
     void cfg;
+    // The hosted page when the crew App is installed on this repo (works on a phone too); else the local one.
+    if (!flag('local')) {
+      const hosted = await hostedFor(repo);
+      if (hosted) {
+        const opened = flag('no-open') ? false : openBrowser(hosted);
+        return say(opened ? `Dashboard open in the browser (${repo}, hosted: sign in with GitHub the first time). It updates every 30 seconds.` : `Dashboard: ${hosted}\nOpen that link in a browser.`);
+      }
+    }
     const stateFile = path.join(cacheDir(root), 'dashboard.json');
     let st = parseJson(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : 'null');
     if (st && (st.repo !== repo || !(await alive(st.port)))) { try { process.kill(st.pid); } catch {} st = null; }
@@ -621,7 +629,7 @@ Commands:
   note "<text>" --to <login|all> [--about #N] [--reply <id>]
                     leave a note on the crew board (one person gets a GitHub ping)
   outbox            send notes and handoffs that could not be posted yet
-  dashboard         open the team dashboard
+  dashboard [--local]  open the team dashboard (hosted if the crew App is installed)
   labels            create crew's GitHub labels
   doctor            check your setup
   statusline --install | --uninstall
@@ -775,6 +783,19 @@ export function syncBin() {
 }
 
 // ---------- the dashboard ----------
+export const HOSTED_URL = process.env.CREW_DASHBOARD_URL || 'https://crew-dashboard.muburke07.workers.dev';
+/** The hosted dashboard's link for a repo when the crew App is installed on it, else null (offline counts as no).
+ * Sends only the repo's name; never a token. */
+export async function hostedFor(repo, f = fetch) {
+  try {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 3000);
+    const res = await f(`${HOSTED_URL}/api/installed?repo=${encodeURIComponent(repo)}`, { signal: ctl.signal, headers: { 'user-agent': `crew/${VERSION}` } });
+    clearTimeout(t);
+    const body = res.ok ? await res.json() : null;
+    return body?.installed === true ? `${HOSTED_URL}/app?repo=${encodeURIComponent(repo)}` : null;
+  } catch { return null; }
+}
 /** Windows Subsystem for Linux: the browser lives on the Windows side. */
 export function isWsl() {
   if (process.platform !== 'linux') return false;

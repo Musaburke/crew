@@ -22,5 +22,6 @@ Ask one question at a time, with your suggested answer first. Keep it quick: mos
 10. End with a short checklist for the user:
    - Teammates: open the repo in Claude Code after this merges and accept the crew plugin prompt (or run `/plugin marketplace add Musaburke/crew` then `/plugin install crew@crew`).
    - The dashboard: say "open the dashboard" in any Claude chat in this repo.
+   - Phone and browser dashboard (optional, a repo admin, once): install the crew App on this repo at https://github.com/apps/crew-dashboard/installations/new. Then everyone signs in with GitHub at https://crew-dashboard.muburke07.workers.dev.
    - Planning: add phases in the dashboard's Plan page, or tell Claude the plan.
    - First task: tell Claude what to work on ("start #3", "what should I work on?").

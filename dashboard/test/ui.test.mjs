@@ -389,17 +389,14 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
-// --- sign-in before the back end is live ---
+// --- sign-in goes to the hosted Worker; the sample team stays one click away ---
 {
   const { page, ctx } = await fresh('', '');
   await page.goto(URL.replace('/demo', '/'));
   await page.waitForTimeout(300);
-  const href = await page.getAttribute('.hero .btn', 'href');
-  check('sign-in: goes to the sample team, not a missing page', href === '/demo?soon=1', href);
-  await page.click('.hero .btn');
-  await page.waitForTimeout(700);
-  check('sign-in: says sign-in comes soon', (await toast(page)).includes('Sign-in comes soon'));
-  check('sign-in: tidies the address', !page.url().includes('soon'));
+  check('sign-in: the main button signs in with GitHub', (await page.getAttribute('.hero .btn', 'href')) === '/auth/login');
+  check('sign-in: the sample team is the second button', (await page.getAttribute('.hero .btn-quiet', 'href')) === '/demo');
+  check('sign-in: no "comes soon" line', !(await page.locator('.soon').count()));
   await ctx.close();
 }
 

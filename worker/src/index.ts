@@ -1,0 +1,249 @@
+// crew's hosted dashboard: a Cloudflare Worker in front of the same dashboard build and the same core rules as the
+// local server. Sign-in is the "crew dashboard" GitHub App acting as each person (user tokens), so people only ever
+// see repos they can already see on GitHub, and only where the App is installed.
+// Nothing is stored on the server: the tokens live in an encrypted, HttpOnly cookie in the person's own browser.
+import { github, readSnapshot, perform, parseAction, GitHubError } from '../../core/server';
+import { seal, unseal, type Session } from './session';
+import { appJwt } from './jwt';
+
+export interface Env {
+  ASSETS: Fetcher;
+  AUTH_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> };
+  API_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> };
+  GITHUB_CLIENT_ID: string;
+  GITHUB_CLIENT_SECRET: string;
+  GITHUB_APP_ID: string;
+  GITHUB_APP_SLUG: string;
+  GITHUB_APP_KEY: string;
+  SESSION_KEY: string;
+}
+
+const CSP = "default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const SECURITY: Record<string, string> = {
+  'content-security-policy': CSP,
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+  'cross-origin-opener-policy': 'same-origin',
+};
+const COOKIE = '__Host-crew';
+const STATE = '__Host-crew-state';
+const REPO_RE = /^([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})$/;
+const UA = 'crew-dashboard';
+// Hosted: a 30-day cap on a sign-in, however often GitHub refreshes the token underneath.
+const MAX_SESSION = 30 * 86400;
+
+const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...SECURITY, ...extra } });
+const redirect = (to: string, cookies: string[] = []) => {
+  const h = new Headers({ location: to, 'cache-control': 'no-store', ...SECURITY });
+  for (const c of cookies) h.append('set-cookie', c);
+  return new Response(null, { status: 302, headers: h });
+};
+const cookie = (name: string, value: string, maxAge: number) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+function readCookie(req: Request, name: string): string {
+  for (const part of (req.headers.get('cookie') || '').split(/;\s*/)) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i) === name) return part.slice(i + 1);
+  }
+  return '';
+}
+const ip = (req: Request) => req.headers.get('cf-connecting-ip') || 'unknown';
+async function limited(lim: Env['AUTH_LIMIT'], key: string) {
+  if (!lim) return false;
+  try { return !(await lim.limit({ key })).success; } catch { return false; }
+}
+const randomHex = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const parseRepo = (v: string | null) => { const m = REPO_RE.exec(v || ''); return m ? { owner: m[1], name: m[2] } : null; };
+
+/** GitHub's OAuth endpoints for the App: a code or a refresh token, swapped for a user token. */
+async function tokenFrom(env: Env, params: Record<string, string>): Promise<Session | null> {
+  const res = await fetch('https://github.com/login/oauth/access_token', {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': UA },
+    body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, ...params }),
+  });
+  const t: any = await res.json().catch(() => null);
+  if (!res.ok || !t?.access_token) return null;
+  const now = Math.floor(Date.now() / 1000);
+  return { a: t.access_token, r: t.refresh_token || '', e: t.expires_in ? now + Number(t.expires_in) : now + 8 * 3600, re: t.refresh_token_expires_in ? now + Number(t.refresh_token_expires_in) : now + MAX_SESSION, l: '', s: now };
+}
+const ghUser = async (token: string, path: string) => {
+  const res = await fetch(`https://api.github.com${path}`, { headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': UA } });
+  if (!res.ok) throw new GitHubError(res.status === 401 ? 'Your GitHub sign-in has expired.' : 'GitHub did not answer. Try again in a moment.', res.status);
+  return res.json() as Promise<any>;
+};
+
+/** The signed-in session, refreshed when the 8-hour user token is close to expiring. `set` is the new cookie, if any. */
+async function session(req: Request, env: Env): Promise<{ s: Session; set?: string } | null> {
+  const s = await unseal(env.SESSION_KEY, readCookie(req, COOKIE));
+  const now = Math.floor(Date.now() / 1000);
+  if (!s || now - s.s > MAX_SESSION) return null;
+  if (s.e - now > 300) return { s };
+  if (!s.r || s.re < now) return null;
+  const fresh = await tokenFrom(env, { grant_type: 'refresh_token', refresh_token: s.r });
+  if (!fresh) return null;
+  const next = { ...fresh, l: s.l, s: s.s };
+  return { s: next, set: cookie(COOKIE, await seal(env.SESSION_KEY, next), MAX_SESSION) };
+}
+
+// A few seconds of snapshot per person and repo, so several tabs and a save straight after a read share one GitHub
+// read. Per isolate and best effort: correctness never depends on it (perform re-reads the task before writing).
+const snaps = new Map<string, { at: number; p: Promise<any> }>();
+async function cachedRead(key: string, gh: ReturnType<typeof github>, repo: { owner: string; name: string }, fresh = false) {
+  const hit = snaps.get(key);
+  if (!fresh && hit && Date.now() - hit.at < 10000) return hit.p;
+  const at = Date.now();
+  const p = readSnapshot(gh, repo).then((r: any) => ({ ...r, at }));
+  snaps.set(key, { at, p });
+  p.catch(() => snaps.delete(key));
+  if (snaps.size > 500) for (const k of [...snaps.keys()].slice(0, 100)) snaps.delete(k);
+  return p;
+}
+const installs = new Map<string, { at: number; v: boolean }>();
+
+async function api(req: Request, env: Env, url: URL): Promise<Response> {
+  // Only this page may call: a custom header (other sites can't send it without asking first) and, when the browser
+  // says where the call comes from, it must be here.
+  const origin = req.headers.get('origin');
+  const site = req.headers.get('sec-fetch-site');
+  if (url.pathname !== '/api/installed') {
+    if (req.headers.get('x-crew') !== '1' || (origin && origin !== url.origin) || (site && site !== 'same-origin')) return json({ error: 'Not from the dashboard.' }, 403);
+  }
+  if (await limited(env.API_LIMIT, ip(req))) return json({ error: 'Too many requests. Wait a minute and try again.' }, 429);
+
+  // Is the crew App installed on this repo? The plugin asks before choosing the hosted or local dashboard. Says only
+  // yes or no, never anything about the repo.
+  if (url.pathname === '/api/installed' && req.method === 'GET') {
+    const repo = parseRepo(url.searchParams.get('repo'));
+    if (!repo) return json({ error: 'Give ?repo=owner/name.' }, 400);
+    const k = `${repo.owner}/${repo.name}`.toLowerCase();
+    const hit = installs.get(k);
+    // A yes holds for 5 minutes; a no only for 30 s, so a fresh install shows up straight away.
+    if (hit && Date.now() - hit.at < (hit.v ? 300000 : 30000)) return json({ installed: hit.v });
+    const res = await fetch(`https://api.github.com/repos/${repo.owner}/${repo.name}/installation`, { headers: { authorization: `Bearer ${await appJwt(env.GITHUB_APP_ID, env.GITHUB_APP_KEY)}`, accept: 'application/vnd.github+json', 'user-agent': UA } });
+    const v = res.ok;
+    installs.set(k, { at: Date.now(), v });
+    return json({ installed: v });
+  }
+
+  const got = await session(req, env);
+  if (!got) return json({ error: 'Sign in with GitHub to see your team.' }, 401, { 'set-cookie': cookie(COOKIE, '', 0) });
+  const extra: Record<string, string> = got.set ? { 'set-cookie': got.set } : {};
+  const token = got.s.a;
+  try {
+    if (url.pathname === '/api/repos' && req.method === 'GET') {
+      const list: any = await ghUser(token, '/user/installations?per_page=100');
+      const repos: { owner: string; name: string; private: boolean }[] = [];
+      for (const inst of (list.installations || []).slice(0, 10)) {
+        const r: any = await ghUser(token, `/user/installations/${inst.id}/repositories?per_page=100`);
+        for (const x of r.repositories || []) repos.push({ owner: x.owner.login, name: x.name, private: x.private });
+      }
+      repos.sort((a, b) => `${a.owner}/${a.name}`.localeCompare(`${b.owner}/${b.name}`));
+      return json({ login: got.s.l, repos, install: `https://github.com/apps/${env.GITHUB_APP_SLUG}/installations/new` }, 200, extra);
+    }
+    const repo = parseRepo(url.searchParams.get('repo'));
+    if (!repo) return json({ error: 'Pick a repo first.' }, 400, extra);
+    // Every call runs as the person, with their own token: GitHub itself decides what they may see and change.
+    const gh = github(token, repo, (u, i) => fetch(u, i));
+    const key = `${await hash(token)}:${repo.owner}/${repo.name}`.toLowerCase();
+    if (url.pathname === '/api/snapshot' && req.method === 'GET') {
+      const r = await cachedRead(key, gh, repo, url.searchParams.has('fresh'));
+      return json(r.snap, 200, extra);
+    }
+    if (url.pathname === '/api/action' && req.method === 'POST') {
+      const len = Number(req.headers.get('content-length') || 0);
+      if (len > 64 * 1024) return json({ ok: false, error: 'That change is too big.' }, 413, extra);
+      const body: any = await req.json().catch(() => null);
+      const action = parseAction(body?.action);
+      if (!action) return json({ ok: false, error: 'That change wasn’t understood.' }, 400, extra);
+      const hit = snaps.get(key);
+      const cached = hit && Date.now() - hit.at < 10000 ? await hit.p.catch(() => null) : null;
+      const out = await perform(gh, repo, action, { base: typeof body.base === 'string' ? body.base : undefined, confirmed: body.confirmed === true, cached });
+      snaps.delete(key);
+      if (out.ok) { cachedRead(key, gh, repo, true).catch(() => {}); return json(out, 200, extra); }
+      const r = await cachedRead(key, gh, repo, true);
+      return json({ ...out, snapshot: r.snap }, 200, extra);
+    }
+    return json({ error: 'No such route.' }, 404, extra);
+  } catch (e) {
+    if (e instanceof GitHubError) {
+      if (e.status === 401) return json({ ok: false, error: 'Sign in with GitHub again.' }, 401, { 'set-cookie': cookie(COOKIE, '', 0) });
+      // A repo the person can't see, or one crew isn't installed on, looks the same: GitHub says it isn't there.
+      return json({ ok: false, error: e.message }, e.status === 404 || e.status === 403 ? 403 : 502, extra);
+    }
+    // Never log tokens or request bodies: only what kind of failure it was.
+    console.error('crew api error', (e as Error)?.name, (e as Error)?.message?.slice(0, 200));
+    const msg = /Could not resolve to a Repository/i.test(String((e as Error)?.message)) ? 'You can’t see that repo, or crew isn’t installed on it.' : 'Something went wrong reading GitHub. Try again in a moment.';
+    return json({ ok: false, error: msg }, 502, extra);
+  }
+}
+
+async function hash(s: string) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function auth(req: Request, env: Env, url: URL): Promise<Response> {
+  if (await limited(env.AUTH_LIMIT, ip(req))) return new Response('Too many sign-in attempts. Wait a minute and try again.', { status: 429, headers: SECURITY });
+
+  if (url.pathname === '/auth/login') {
+    // Where to go after: only ever this site's /app, with a repo name that passed the check. No open redirect.
+    const repo = parseRepo(url.searchParams.get('repo'));
+    const state = randomHex(16);
+    const back = repo ? `${repo.owner}/${repo.name}` : '';
+    const to = new URL('https://github.com/login/oauth/authorize');
+    to.searchParams.set('client_id', env.GITHUB_CLIENT_ID);
+    to.searchParams.set('redirect_uri', `${url.origin}/auth/callback`);
+    to.searchParams.set('state', state);
+    return redirect(to.toString(), [cookie(STATE, `${state}.${encodeURIComponent(back)}`, 600)]);
+  }
+
+  if (url.pathname === '/auth/callback') {
+    const [want, backRaw = ''] = readCookie(req, STATE).split('.');
+    const clear = cookie(STATE, '', 0);
+    const code = url.searchParams.get('code') || '';
+    const given = url.searchParams.get('state') || '';
+    if (!want || want.length !== 32 || given !== want || !/^[\w-]{1,100}$/.test(code)) return redirect('/?signin=failed', [clear]);
+    const s = await tokenFrom(env, { code, redirect_uri: `${url.origin}/auth/callback` });
+    if (!s) return redirect('/?signin=failed', [clear]);
+    try { s.l = String((await ghUser(s.a, '/user')).login || ''); } catch { return redirect('/?signin=failed', [clear]); }
+    const back = parseRepo(decodeURIComponent(backRaw));
+    return redirect(back ? `/app?repo=${encodeURIComponent(`${back.owner}/${back.name}`)}` : '/app', [clear, cookie(COOKIE, await seal(env.SESSION_KEY, s), MAX_SESSION)]);
+  }
+
+  if (url.pathname === '/auth/logout' && req.method === 'POST') {
+    const origin = req.headers.get('origin');
+    if (req.headers.get('x-crew') !== '1' || (origin && origin !== url.origin)) return json({ error: 'Not from the dashboard.' }, 403);
+    // Signing out also revokes the token at GitHub, so a copied cookie is worthless afterwards.
+    const s = await unseal(env.SESSION_KEY, readCookie(req, COOKIE));
+    if (s) {
+      await fetch(`https://api.github.com/applications/${env.GITHUB_CLIENT_ID}/token`, {
+        method: 'DELETE',
+        headers: { authorization: `Basic ${btoa(`${env.GITHUB_CLIENT_ID}:${env.GITHUB_CLIENT_SECRET}`)}`, accept: 'application/vnd.github+json', 'user-agent': UA, 'content-type': 'application/json' },
+        body: JSON.stringify({ access_token: s.a }),
+      }).catch(() => {});
+    }
+    return json({ ok: true }, 200, { 'set-cookie': cookie(COOKIE, '', 0) });
+  }
+  return new Response('Not found', { status: 404, headers: SECURITY });
+}
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const url = new URL(req.url);
+    if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return Response.redirect(`https://${url.host}${url.pathname}${url.search}`, 301);
+    if (url.pathname.startsWith('/api/')) return api(req, env, url);
+    if (url.pathname.startsWith('/auth/')) return auth(req, env, url);
+    if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Read only.', { status: 405, headers: SECURITY });
+    // The sign-in page skips straight to the dashboard for someone already signed in.
+    if (url.pathname === '/' && !url.searchParams.has('home') && readCookie(req, COOKIE) && (await unseal(env.SESSION_KEY, readCookie(req, COOKIE)))) return redirect('/app');
+    const res = await env.ASSETS.fetch(req);
+    const out = new Response(res.body, res);
+    for (const [k, v] of Object.entries(SECURITY)) out.headers.set(k, v);
+    if (!url.pathname.startsWith('/assets/')) out.headers.set('cache-control', url.pathname.startsWith('/icons/') || url.pathname === '/og.jpg' ? 'public, max-age=86400' : 'no-store');
+    return out;
+  },
+};

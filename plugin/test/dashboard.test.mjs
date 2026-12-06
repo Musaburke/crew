@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { buildSnapshot, issuePatch, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff } from '../server/core.mjs';
 import { buildHandoff, readScratch, unreadFrom, flush, queue, readOutbox } from '../scripts/notes.mjs';
 import { start } from '../server/serve.mjs';
-import { opener, readiness } from '../scripts/crew.mjs';
+import { opener, readiness, hostedFor } from '../scripts/crew.mjs';
 
 const repo = { owner: 'team', name: 'app' };
 const NOW = Date.parse('2026-12-06T12:00:00Z');
@@ -473,4 +473,14 @@ test('round C: the outbox keeps what failed to send and drops what GitHub refuse
   assert.equal(r.sent, 0);
   assert.equal(readOutbox(dir).length, 2);
   assert.equal(readOutbox(dir)[0].tries, 1);
+});
+
+test('round D: crew dashboard opens the hosted page only when the App is installed', async () => {
+  const seen = [];
+  const fake = (body, ok = true) => async (url, init) => { seen.push([url, init?.headers]); return { ok, json: async () => body }; };
+  assert.match(await hostedFor('team/app', fake({ installed: true })), /\/app\?repo=team%2Fapp$/);
+  assert.equal(await hostedFor('team/app', fake({ installed: false })), null);
+  assert.equal(await hostedFor('team/app', fake({}, false)), null);
+  assert.equal(await hostedFor('team/app', async () => { throw new Error('offline'); }), null, 'offline falls back to local');
+  assert.ok(!JSON.stringify(seen).match(/authorization|token/i), 'only the repo name is sent');
 });

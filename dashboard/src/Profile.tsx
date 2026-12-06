@@ -3,6 +3,7 @@ import { useModal } from './useModal';
 import { Avatar, ColourPicker } from './shared';
 import { NAME_MAX } from './logic';
 import type { ActionInput } from '../../core/actions';
+import { HOSTED, signOut } from './api';
 
 /** Your name and colour, as the team sees them. The photo is always your GitHub one; your login always shows. */
 export function Profile({ me, colours, onColours, act, onClose }: {
@@ -42,6 +43,7 @@ export function Profile({ me, colours, onColours, act, onClose }: {
         </div>
         {error && <p className="form-error" id="profile-err" role="alert">{error}</p>}
         <div className="form-actions">
+          {HOSTED && <button type="button" className="btn-quiet small profile-out" onClick={() => { void signOut(); }}>Sign out</button>}
           <button type="button" className="btn-quiet small" onClick={onClose}>Cancel</button>
           <button type="submit" className="btn small">Save</button>
         </div>
