@@ -76,7 +76,7 @@ function RepoPicker() {
   return (
     <>
       <Fence mode="low" />
-      <main className="loading picker" aria-live="polite">
+      <main className="loading repo-pick" aria-live="polite">
         <Logo size={34} />
         {error ? <><h1>Couldn’t load your repos</h1><p>{error}</p><button type="button" className="btn small" onClick={() => location.reload()}>Try again</button></>
           : !data ? <p>Finding your repos…</p>
