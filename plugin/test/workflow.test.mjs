@@ -43,7 +43,7 @@ function crew(dir, args, routes = [], { home, env = {} } = {}) {
   const log = `${fx}.log`;
   fs.writeFileSync(fx, JSON.stringify({ log, routes }));
   fs.writeFileSync(log, '');
-  const e = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, CREW_FAKE_GH: fx, CREW_TEST: '1', CREW_AS: 'me', ...env };
+  const e = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, CREW_FAKE_GH: fx, CREW_TEST: '1', CREW_AS: 'me', CREW_GH: 'gh', ...env };
   delete e.CLAUDE_PROJECT_DIR;
   if (home) { e.HOME = home; e.USERPROFILE = home; }
   const r = spawnSync(process.execPath, [CREW, ...args], { cwd: dir, encoding: 'utf8', env: e, timeout: 60000 });

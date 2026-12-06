@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { repoRoot, loadConfig, readCache, writeCache, git, issueFromBranch, FENCE_END } from './lib.mjs';
 import { markSessionStart, flushLater, scratchFile } from './notes.mjs';
 import { refresh, render, digest, urgentItems } from './status.mjs';
@@ -34,9 +35,18 @@ async function main() {
   if (!root) return;
   const cfg = loadConfig(root);
   if (!cfg) {
-    // Plugin installed but this repo has no crew.json: one hint only if the project asked for crew.
-    const sp = path.join(root, '.claude', 'settings.json');
-    if (fs.existsSync(sp) && fs.readFileSync(sp, 'utf8').includes('crew@crew')) process.stdout.write('crew: this repo is set to use crew but has no crew.json yet. Run /crew:setup.\n');
+    // No crew.json: crew stays off here. It only asks, at most twice, and only in a GitHub repo nobody declined.
+    // Nothing goes over the network and nothing is written to the repo until the user says yes.
+    const { repoName, shouldOffer } = await import('./crew.mjs');
+    const repo = repoName(root);
+    if (repo && shouldOffer(repo)) {
+      const sp = path.join(root, '.claude', 'settings.json');
+      const asked = fs.existsSync(sp) && fs.readFileSync(sp, 'utf8').includes('crew@crew');
+      const crewJs = path.join(path.dirname(fileURLToPath(import.meta.url)), 'crew.mjs');
+      process.stdout.write(asked
+        ? 'crew: this repo is set to use crew but has no crew.json yet. Set it up now with the crew setup skill.\n'
+        : `crew: not set up in this repo. Ask the user once, in a few words: "Set up crew for this repo? It adds a team file and a PR check." Yes: use the crew setup skill. No: run node "${crewJs}" decline\n`);
+    }
     return;
   }
   // A computer missing gh (or signed out) gets one line with the exact fix, before anything else.

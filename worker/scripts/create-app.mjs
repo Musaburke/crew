@@ -16,7 +16,7 @@ const state = crypto.randomBytes(16).toString('hex');
 const manifest = {
   name: process.env.CREW_APP_NAME || 'crew dashboard',
   url: 'https://github.com/Musaburke/crew',
-  description: 'The crew team dashboard: who is working on what, tasks, phases and notes, live from GitHub. Signs you in as yourself; sees only repos it is installed on.',
+  description: 'The crew team dashboard: who is working on what, tasks, phases and notes, live from GitHub. Signs you in as yourself; sees only repos it is installed on. Also signs the crew plugin in, so no GitHub CLI is needed.',
   hook_attributes: { url: `${HOST}/hooks`, active: false },
   redirect_url: `http://127.0.0.1:${PORT}/done`,
   callback_urls: [`${HOST}/auth/callback`, 'http://127.0.0.1:8787/auth/callback'],
@@ -24,7 +24,10 @@ const manifest = {
   setup_on_update: false,
   request_oauth_on_install: false,
   public: true,
-  default_permissions: { issues: 'write', pull_requests: 'read', contents: 'read', metadata: 'read', checks: 'read', statuses: 'read' },
+  // Write on pull requests, contents and workflows: since 1.1.0 the crew plugin can do everything through the App,
+  // with no GitHub CLI (open and merge PRs, push branches, commit the crew PR check at setup). The manifest cannot
+  // turn on Device Flow: after creating the App, tick "Enable Device Flow" in its General settings.
+  default_permissions: { issues: 'write', pull_requests: 'write', contents: 'write', workflows: 'write', metadata: 'read', checks: 'read', statuses: 'read' },
   default_events: [],
 };
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');

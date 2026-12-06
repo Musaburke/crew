@@ -1,6 +1,6 @@
 {
   "name": "crew",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "See who is working on what in a shared GitHub repo, catch clashes early, keep everyone off main. Claude Code plugin + CLI.",
   "type": "module",
   "bin": {
@@ -10,7 +10,7 @@
     "plugin/"
   ],
   "scripts": {
-    "test": "node --test plugin/test/unit.test.mjs plugin/test/guard-live.test.mjs plugin/test/audit.test.mjs plugin/test/workflow.test.mjs plugin/test/dashboard.test.mjs"
+    "test": "node --test plugin/test/unit.test.mjs plugin/test/guard-live.test.mjs plugin/test/audit.test.mjs plugin/test/workflow.test.mjs plugin/test/dashboard.test.mjs plugin/test/signin.test.mjs"
   },
   "engines": {
     "node": ">=20"
