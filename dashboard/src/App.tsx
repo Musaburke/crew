@@ -11,7 +11,7 @@ import { How } from './How';
 import { Setup } from './Setup';
 import { undoChange, voidOffers, type Change, type Ctx as LCtx, type Phase } from './logic';
 import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
-import { reverseOf, runAction, type ActionInput, type Board } from '../../core/actions';
+import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
 import { currentRepo, HOSTED, loadRepos, loadSnapshot, sendAction, subscribe, type Repos } from './api';
@@ -25,6 +25,8 @@ type Page = (typeof PAGES)[number];
 const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', members: 'Members', notes: 'Notes', history: 'History', how: 'How crew works' };
 const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan']], ['Team', ['members', 'notes', 'history']]];
 const TABS: Page[] = ['overview', 'mine', 'tasks', 'prs'];
+/** Keys 1 to 8 open the pages in the sidebar's order. */
+const KEY_PAGES: Page[] = GROUPS.flatMap(([, items]) => items);
 /** "/app" is the real dashboard (crew's local server, later the hosted one); "/demo" is the sample team. */
 export const LIVE = location.pathname.replace(/\/$/, '') === '/app';
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -113,8 +115,13 @@ export function App() {
   const me = snap.team.find((p) => p.login === (live ? snap.me : viewAs)) || (live ? { login: snap.me, name: snap.me, role: 'member' as const } : demoTeam[0]);
   // Someone not in crew.json can look but not change anything: the rules treat them as a member of nothing.
   const actor = { login: me.login, role: me.role };
-  const [phases, setPhases] = useState<Phase[]>(snap.phases);
-  const [planDoc, setPlanDoc] = useState(snap.planDoc);
+  const [phases, setPhasesState] = useState<Phase[]>(snap.phases);
+  const [planDoc, setPlanDocState] = useState(snap.planDoc);
+  // Latest copies for changes that run later (a confirm, an undo), like tasksRef below.
+  const phasesRef = useRef(phases);
+  const planRef = useRef(planDoc);
+  const setPhases = (next: Phase[]) => { phasesRef.current = next; setPhasesState(next); };
+  const setPlanDoc = (next: string) => { planRef.current = next; setPlanDocState(next); };
   // Everything the pages show comes from here: sample data in /demo, GitHub's snapshot in the real dashboard.
   const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, clashes: snap.clashes, phases, planDoc };
   const LCTX: LCtx = { today: snap.today, team: snap.team.map((p) => ({ login: p.login, name: p.name, role: p.role })), phases, branches: live ? snap.branches : undefined };
@@ -136,6 +143,7 @@ export function App() {
   const [sheet, setSheet] = useState<number | null>(null);
   const [picker, setPicker] = useState<'side' | 'top' | null>(null);
   const [more, setMore] = useState(false);
+  const [keys, setKeys] = useState(false);
   const [tour, setTour] = useState(() => {
     const forced = new URLSearchParams(location.search).has('tour');
     if (forced) history.replaceState(null, '', location.pathname + location.hash); // a shared ?tour link plays once, not on every reload
@@ -210,7 +218,7 @@ export function App() {
       log('task', r.activity);
       flashTask(n ?? after[after.length - 1]?.number ?? null);
       if (live && wire) {
-        const board = (ts: Task[]): Board => ({ tasks: ts, notes: notesRef.current, phases });
+        const board = (ts: Task[]): Board => ({ tasks: ts, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current });
         save(wire, confirmed || Boolean(opts.confirmed), opts.base ?? (n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined), r, opts.undo ? undefined : { before: board(before), after: board(after) });
         return null;
       }
@@ -250,10 +258,11 @@ export function App() {
       if (out.snapshot) applySnap(out.snapshot);
       if (!out.ok) { say({ text: out.error || 'GitHub didn’t take that change.', tone: 'error' }); return; }
       if (quiet) return;
-      const back = sides ? reverseOf(a, sides.before, sides.after, out.id) : null;
+      // A plan change that went to a pull request (main is locked) has nothing on main to undo yet.
+      const back = sides && !out.activity?.startsWith('proposed') ? reverseOf(a, sides.before, sides.after, out.id) : null;
       say({
         text: `Saved: you ${out.activity || r.activity}.${out.warning ? ' ' + out.warning : ''}`, tone: out.warning ? 'warn' : undefined,
-        ...(back ? { undo: () => { act(back, 'n' in back ? back.n : undefined, { confirmed: true, base: out.updatedAt, undo: true }); } } : {}),
+        ...(back ? { undo: () => { act(back, taskOf(back) ?? undefined, { confirmed: true, base: out.updatedAt, undo: true }); } } : {}),
       });
     }).catch((e: Error) => { say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(); });
   };
@@ -266,7 +275,7 @@ export function App() {
 
   /** Every change from a page, by name: checked here at once, then saved to GitHub in the real dashboard. */
   const act = (a: ActionInput, n?: number, opts: ActOpts = {}): string | null => {
-    const board = (ts: Task[]) => ({ tasks: ts, notes: notesRef.current, phases, planDoc });
+    const board = (ts: Task[]) => ({ tasks: ts, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current });
     if (a.name === 'deleteNote' && !opts.confirmed) {
       setConfirm({ title: 'Delete this note?', message: 'Everyone sees “Message deleted” in its place, and any replies stay.', yes: 'Delete', onYes: () => act(a, n, { ...opts, confirmed: true }) });
       return null;
@@ -281,30 +290,33 @@ export function App() {
       else say({ text: 'Profile saved.' });
       return null;
     }
-    if (a.name === 'setPlan') {
-      const r = runAction(a, board(tasksRef.current), actor, lctx());
-      if (!r.ok) return r.error || 'Something is missing.';
-      if (r.unchanged) return null;
-      setPlanDoc(r.value.planDoc || '');
-      log('task', r.activity);
-      if (live) save(a, true, undefined, r);
-      else say({ text: 'Plan saved. In a real repo this is a commit to docs/plan.md.' });
-      return null;
-    }
-    if (a.name === 'createPhase') {
-      const r = runAction(a, board(tasksRef.current), actor, lctx());
-      if (!r.ok) return r.error || 'Something is missing.';
-      setPhases(r.value.phases);
-      log('task', r.activity);
-      if (live) save(a, true, undefined, r);
-      else say({ text: `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`, tone: r.warning ? 'warn' : undefined });
-      return null;
-    }
+    if (a.name === 'setPlan' || a.name === 'createPhase' || a.name === 'editPhase' || a.name === 'removePhase') return runBoard(a, opts);
     return runTasks((ts, ok) => { const r = runAction(a, board(ts), actor, lctx(), ok); return r.ok ? { ...r, value: r.value.tasks } : r; }, n, opts, a);
   };
 
+  /** Changes to the plan itself: the written plan and the phases. Asks first when the rule says so, offers Undo. */
+  const runBoard = (a: ActionInput, opts: ActOpts): string | null => {
+    const before: Board = { tasks: tasksRef.current, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current };
+    const r = runAction(a, before, actor, lctx(), Boolean(opts.confirmed));
+    if (!r.ok) {
+      if (r.confirm) { setConfirm({ title: r.confirmTitle || 'Are you sure?', message: r.confirm, yes: r.confirmYes || 'Yes', onYes: () => runBoard(a, { ...opts, confirmed: true }) }); return null; }
+      return r.error || 'Something is missing.';
+    }
+    if (r.unchanged) return null;
+    setPhases(r.value.phases);
+    setPlanDoc(r.value.planDoc || '');
+    if (r.value.tasks !== before.tasks) setTasks(r.value.tasks);
+    log('task', r.activity);
+    const sides = opts.undo ? undefined : { before, after: r.value };
+    if (live) { save(a, true, undefined, r, sides); return null; }
+    const back = sides ? reverseOf(a, before, r.value) : null;
+    const text = opts.undo ? 'Undone.' : a.name === 'setPlan' ? 'Plan saved. In a real repo this is a commit to docs/plan.md.' : `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`;
+    say({ text, tone: r.warning && !opts.undo ? 'warn' : undefined, ...(back ? { undo: () => { runBoard(back, { confirmed: true, undo: true }); } } : {}) });
+    return null;
+  };
+
   const runNotes = (a: ActionInput, opts: ActOpts): string | null => {
-    const before: Board = { tasks: tasksRef.current, notes: notesRef.current, phases };
+    const before: Board = { tasks: tasksRef.current, notes: notesRef.current, phases: phasesRef.current };
     const r = runAction(a, before, actor, lctx());
     if (!r.ok) return r.error || 'Something is missing.';
     if (r.unchanged) return null;
@@ -329,6 +341,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || tour) return;
       if (confirm) setConfirm(null);
+      else if (keys) setKeys(false);
       else if (profile) setProfile(false);
       else if (sheet !== null) setSheet(null);
       else if (picker) setPicker(null);
@@ -338,7 +351,28 @@ export function App() {
     addEventListener('popstate', onPop);
     addEventListener('keydown', onKey);
     return () => { removeEventListener('popstate', onPop); removeEventListener('keydown', onKey); };
-  }, [picker, more, route, go, confirm, sheet, tour, profile]);
+  }, [picker, more, route, go, confirm, sheet, tour, profile, keys]);
+
+  // Keyboard shortcuts: never while typing, with a modifier held, or with anything open on top.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+      const el = e.target as HTMLElement;
+      if (el.closest('input, textarea, select, [contenteditable="true"], [role="listbox"], [role="dialog"], [role="alertdialog"]')) return;
+      if (tour || confirm || profile || sheet !== null || more || picker) return;
+      if (e.key === '?') { e.preventDefault(); setKeys((v) => !v); return; }
+      if (keys) return;
+      const n = Number(e.key);
+      if (Number.isInteger(n) && n >= 1 && n <= KEY_PAGES.length) { e.preventDefault(); go(KEY_PAGES[n - 1]); return; }
+      if (e.key === '/') {
+        e.preventDefault();
+        if (route.page !== 'tasks') go('tasks');
+        setTimeout(() => document.getElementById('task-search')?.focus(), route.page === 'tasks' ? 0 : 350);
+      }
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [tour, confirm, profile, sheet, more, picker, keys, route.page, go]);
 
   // Plain links inside pages (href="#tasks/unassigned") go through the same router.
   useEffect(() => {
@@ -399,6 +433,7 @@ export function App() {
   const sheetRef = useModal<HTMLDivElement>(Boolean(sheetTask));
   const confirmRef = useModal<HTMLDivElement>(Boolean(confirm));
   const moreRef = useModal<HTMLDivElement>(more);
+  const keysRef = useModal<HTMLDivElement>(keys);
 
   return (
     <>
@@ -432,7 +467,6 @@ export function App() {
           </nav>
           <div className="side-foot">
             <a href="#how" className="nav-item how-link" aria-current={route.page === 'how' ? 'page' : undefined}><Icon name="how" /><span>How crew works</span></a>
-            <button type="button" className="tour-again" onClick={() => setTour(true)}>Take the tour</button>
             <div className="me">
               {live ? (
                 <button type="button" className="me-open" onClick={() => setProfile(true)} aria-label={`Your profile: ${me.name}`}>
@@ -476,7 +510,7 @@ export function App() {
           <div className="sheet-scrim" onClick={() => setMore(false)} />
           <div ref={moreRef} className="sheet glass" role="dialog" aria-modal="true" aria-label="More sections">
             <div role="list">{(['plan', 'members', 'notes', 'history', 'how'] as Page[]).map(navItem)}</div>
-            <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}{live && <button type="button" className="tour-again" onClick={() => { setMore(false); setProfile(true); }}>Your profile</button>}<button type="button" className="tour-again" onClick={() => { setMore(false); setTour(true); }}>Take the tour</button></div>
+            <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}{live && <button type="button" className="tour-again" onClick={() => { setMore(false); setProfile(true); }}>Your profile</button>}</div>
           </div>
         </>
       )}
@@ -508,6 +542,23 @@ export function App() {
               <button type="button" className="btn-quiet small" onClick={() => setConfirm(null)} autoFocus>Cancel</button>
               <button type="button" className="btn small" onClick={() => { const c = confirm; setConfirm(null); c.onYes(); }}>{confirm.yes}</button>
             </div>
+          </div>
+        </>,
+        document.body,
+      )}
+
+      {keys && createPortal(
+        <>
+          <div className="modal-scrim" onClick={() => setKeys(false)} />
+          <div ref={keysRef} className="confirm keys glass" role="dialog" aria-modal="true" aria-labelledby="keys-title">
+            <h2 id="keys-title">Keyboard shortcuts</h2>
+            <dl className="key-list">
+              {KEY_PAGES.map((p, i) => <div key={p}><dt><kbd>{i + 1}</kbd></dt><dd>{TITLES[p]}</dd></div>)}
+              <div><dt><kbd>/</kbd></dt><dd>Search tasks</dd></div>
+              <div><dt><kbd>Esc</kbd></dt><dd>Close what’s open</dd></div>
+              <div><dt><kbd>?</kbd></dt><dd>Show or hide this list</dd></div>
+            </dl>
+            <div className="form-actions"><button type="button" className="btn small" onClick={() => setKeys(false)} autoFocus>Done</button></div>
           </div>
         </>,
         document.body,

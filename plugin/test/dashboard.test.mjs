@@ -178,6 +178,41 @@ test('perform: runs the rules on fresh data, then writes the smallest change', a
   assert.equal(out.ok, false, 'only a lead adds phases');
 });
 
+test('perform: a lead renames or removes a phase; a member can’t', async () => {
+  let { gh, writes } = fakeGitHub();
+  let out = await perform(gh, repo, { name: 'editPhase', n: 1, title: 'Search is live', due: '2026-12-21', goal: 'Search works' }, { now: NOW });
+  assert.equal(out.ok, false, 'ben is a member');
+  out = await perform(gh, repo, { name: 'removePhase', n: 1 }, { now: NOW, confirmed: true });
+  assert.equal(out.ok, false);
+  assert.equal(writes.length, 0);
+
+  const lead = fixture(); lead.viewer.login = 'ana';
+  ({ gh, writes } = fakeGitHub(lead));
+  out = await perform(gh, repo, { name: 'editPhase', n: 1, title: 'Search is live', due: '2026-12-21', goal: 'Search works' }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.deepEqual(writes, [['PATCH', 'milestones/1', { title: 'Search is live', due_on: '2026-12-21T12:00:00Z', description: 'Search works' }]]);
+
+  ({ gh, writes } = fakeGitHub(lead));
+  out = await perform(gh, repo, { name: 'removePhase', n: 1 }, { now: NOW });
+  assert.equal(out.ok, false, 'removing asks first');
+  out = await perform(gh, repo, { name: 'removePhase', n: 1 }, { now: NOW, confirmed: true });
+  assert.equal(out.ok, true);
+  assert.deepEqual(writes, [['DELETE', 'milestones/1', undefined]]);
+  out = await perform(gh, repo, { name: 'removePhase', n: 5 }, { now: NOW, confirmed: true });
+  assert.equal(out.ok, false, 'a phase that isn’t there');
+  assert.ok(allowed('DELETE', 'milestones/3'));
+  assert.ok(!allowed('DELETE', 'milestones'));
+});
+
+test('undo: a plan save goes back to the plan before it, checked against the one just saved', () => {
+  const before = { tasks: [], notes: [], phases: [], planDoc: '# Old\n' };
+  assert.deepEqual(reverseOf({ name: 'setPlan', text: '# New' }, before, { ...before, planDoc: '# New\n' }), { name: 'setPlan', text: '# Old\n', base: '# New\n' });
+  assert.equal(reverseOf({ name: 'setPlan', text: '# New' }, { ...before, planDoc: '' }, { ...before, planDoc: '# New\n' }), null);
+  assert.equal(reverseOf({ name: 'removePhase', n: 1 }, before, before), null);
+  assert.deepEqual(parseAction({ name: 'removePhase', n: 3 }), { name: 'removePhase', n: 3 });
+  assert.equal(parseAction({ name: 'editPhase', n: 2, title: 'A', due: 'soon', goal: '' }), null);
+});
+
 test('server: refuses a wrong key, host or origin before touching GitHub', async () => {
   const s = await start({ repo, token: 'not-used', onIdle: () => {} });
   const base = `http://127.0.0.1:${s.port}`;

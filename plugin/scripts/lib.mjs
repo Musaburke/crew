@@ -109,7 +109,7 @@ export function loadConfig(root) {
   if (!fs.existsSync(file)) return null;
   if (declinedHere(root)) return null; // this person turned crew off here: every hook and command stays quiet
   const cfg = parseJson(fs.readFileSync(file, 'utf8'));
-  if (!cfg || typeof cfg !== 'object') return { error: 'crew.json is not valid JSON. Run /crew:doctor.' };
+  if (!cfg || typeof cfg !== 'object') return { error: 'crew.json is not valid JSON. The crew doctor skill finds what is wrong.' };
   cfg.mainBranch ||= 'main';
   cfg.people = Array.isArray(cfg.people) ? cfg.people : [];
   cfg.areas = cfg.areas && typeof cfg.areas === 'object' ? cfg.areas : {};

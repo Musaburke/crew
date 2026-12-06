@@ -176,7 +176,7 @@ Find the cheapest flight between two airports on a date, and show it plainly.
 - Hotels and packages
 - Accounts and saved searches
 ## How we work
-- One issue per task, started with /crew:start
+- One issue per task: tell Claude what you are starting and it sets up the branch
 - Shared types live in src/lib/types.ts: talk first before changing them`;
 
 /** Earlier saves of the plan, newest first, for the demo's Plan history. */

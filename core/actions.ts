@@ -1,6 +1,6 @@
 // Every change a person can make in the dashboard, by name. The page runs it on what it shows (instant answer,
 // confirm boxes); the server runs the same one again on fresh GitHub data before writing anything.
-import { assign, cancelOffer, checkProfile, createPhase, createTask, deleteNote, markRead, postNote, respondOffer, setDue, setPhase, setPlanDoc, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
+import { assign, cancelOffer, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setPhase, setPlanDoc, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
 
 export type ActionInput =
   | { name: 'assign'; n: number; to: string | null }
@@ -11,6 +11,9 @@ export type ActionInput =
   | { name: 'createTask'; title: string; assignee: string | null; due: string | null; phase: number }
   | { name: 'postNote'; text: string; to: string; about?: string; replyTo?: string }
   | { name: 'createPhase'; title: string; due: string; goal: string }
+  /** n is the phase's milestone number. */
+  | { name: 'editPhase'; n: number; title: string; due: string; goal: string }
+  | { name: 'removePhase'; n: number }
   | { name: 'setState'; n: number; state: TaskState }
   | { name: 'tick'; n: number; index: number; done: boolean }
   | { name: 'deleteNote'; id: string }
@@ -26,7 +29,7 @@ export type Result = Change<Board>;
 const onTasks = (b: Board, r: Change<Task[]>): Result => (r.ok ? { ...r, value: { ...b, tasks: r.value } } : r);
 const onNotes = (b: Board, r: Change<Note[]>): Result => (r.ok ? { ...r, value: { ...b, notes: r.value } } : r);
 /** Actions about one task carry its number; the server checks that issue's version before writing. */
-export const taskOf = (a: ActionInput): number | null => ('n' in a ? a.n : null);
+export const taskOf = (a: ActionInput): number | null => ('n' in a && a.name !== 'editPhase' && a.name !== 'removePhase' ? a.n : null);
 
 /** Run one action on a board. Never changes the input. */
 export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, confirmed = false): Result {
@@ -50,6 +53,14 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
     case 'createPhase': {
       const r = createPhase(b.phases, { title: a.title, due: a.due, goal: a.goal }, actor, { ...ctx, phases: b.phases });
       return r.ok ? { ...r, value: { ...b, phases: r.value } } : r;
+    }
+    case 'editPhase': {
+      const r = editPhase(b.phases, a.n, { title: a.title, due: a.due, goal: a.goal }, actor, ctx);
+      return r.ok ? { ...r, value: { ...b, phases: r.value } } : r;
+    }
+    case 'removePhase': {
+      const r = removePhase(b.phases, b.tasks, a.n, actor, ctx, confirmed);
+      return r.ok ? { ...r, value: { ...b, ...r.value } } : r;
     }
     case 'setPlan': {
       const r = setPlanDoc(b.planDoc || '', a.text, actor, ctx, a.base);
@@ -97,6 +108,11 @@ export function parseAction(x: unknown): ActionInput | null {
       const title = str(o.title, 400), due = date(o.due), goal = str(o.goal ?? '', 1000);
       return title !== null && typeof due === 'string' && goal !== null ? { name: 'createPhase', title, due, goal } : null;
     }
+    case 'editPhase': {
+      const title = str(o.title, 400), due = date(o.due), goal = str(o.goal ?? '', 1000);
+      return n !== null && n > 0 && title !== null && typeof due === 'string' && goal !== null ? { name: 'editPhase', n, title, due, goal } : null;
+    }
+    case 'removePhase': return n !== null && n > 0 ? { name: 'removePhase', n } : null;
     case 'setState': return n !== null && STATES.includes(o.state as TaskState) ? { name: 'setState', n, state: o.state as TaskState } : null;
     case 'tick': { const index = num(o.index); return n !== null && index !== null && index < 500 && typeof o.done === 'boolean' ? { name: 'tick', n, index, done: o.done } : null; }
     case 'deleteNote': { const i = id(o.id); return i ? { name: 'deleteNote', id: i } : null; }
@@ -116,8 +132,9 @@ export function parseAction(x: unknown): ActionInput | null {
  * `before` and `after` are the board either side of the change; `madeId` is the id GitHub gave a new note.
  */
 export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: string): ActionInput | null {
-  const t = 'n' in a ? before.tasks.find((x) => x.number === a.n) : undefined;
-  const now = 'n' in a ? after.tasks.find((x) => x.number === a.n) : undefined;
+  const n = taskOf(a);
+  const t = n !== null ? before.tasks.find((x) => x.number === n) : undefined;
+  const now = n !== null ? after.tasks.find((x) => x.number === n) : undefined;
   switch (a.name) {
     case 'assign':
       if (!t || !now) return null;
@@ -129,6 +146,9 @@ export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: 
     case 'tick': return { name: 'tick', n: a.n, index: a.index, done: !a.done };
     case 'markRead': return { name: 'markRead', id: a.id, read: !a.read };
     case 'postNote': return madeId ? { name: 'deleteNote', id: madeId } : null;
+    case 'editPhase': { const p = before.phases.find((x) => x.number === a.n); return p ? { name: 'editPhase', n: a.n, title: p.title, due: p.due, goal: p.goal } : null; }
+    // The plan goes back to what it was, checked against what was just saved, so a teammate's later save is never lost.
+    case 'setPlan': return before.planDoc?.trim() && after.planDoc !== undefined ? { name: 'setPlan', text: before.planDoc, base: after.planDoc } : null;
     default: return null;
   }
 }

@@ -453,6 +453,39 @@ export function setPlanDoc(current: string, text: unknown, actor: Actor, ctx: Ct
 
 // ---------- phases ----------
 export const GOAL_MAX = 280;
+/** A lead renames a phase, moves its deadline or rewrites its goal. Same checks as adding one. */
+export function editPhase(phases: Phase[], n: number, input: { title: unknown; due: unknown; goal: unknown }, actor: Actor, ctx: Ctx): Change<Phase[]> {
+  const allowed = can(actor, 'editPlan', null, ctx);
+  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  const p = phases.find((x) => x.number === n);
+  if (!p) return { ok: false, error: 'That phase isn’t there any more.' };
+  const title = cleanTitle(input.title);
+  if (!title) return { ok: false, error: 'Give the phase a name.' };
+  if (title.length > TITLE_MAX) return { ok: false, error: `Keep the name under ${TITLE_MAX} characters.` };
+  if (phases.some((x) => x.number !== n && x.title.toLowerCase() === title.toLowerCase())) return { ok: false, error: 'There is already a phase with that name.' };
+  if (!isDate(input.due)) return { ok: false, error: 'Pick a deadline.' };
+  const goal = cleanTitle(input.goal);
+  if (goal.length > GOAL_MAX) return { ok: false, error: `Keep the goal under ${GOAL_MAX} characters.` };
+  if (title === p.title && input.due === p.due && goal === p.goal) return { ok: true, value: phases, activity: '', unchanged: true };
+  const what = title !== p.title ? `renamed the phase ${p.title} to ${title}` : `changed the phase ${title}`;
+  const warning = input.due !== p.due && daysBetween(ctx.today, input.due) < 0 ? 'That deadline is already past.' : undefined;
+  return { ok: true, value: phases.map((x) => (x.number === n ? { ...x, title, due: input.due as string, goal } : x)), activity: what, warning };
+}
+/** A lead removes a phase. Its tasks stay, with no phase, until someone moves them. Always asks first. */
+export function removePhase(phases: Phase[], tasks: Task[], n: number, actor: Actor, ctx: Ctx, confirmed = false): Change<{ phases: Phase[]; tasks: Task[] }> {
+  const allowed = can(actor, 'editPlan', null, ctx);
+  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  const p = phases.find((x) => x.number === n);
+  if (!p) return { ok: false, error: 'That phase isn’t there any more.' };
+  const inIt = tasks.filter((t) => t.phase === n).length;
+  if (!confirmed) {
+    return {
+      ok: false, confirmTitle: `Remove ${p.title}?`, confirmYes: 'Remove phase',
+      confirm: `${inIt ? `Its ${inIt === 1 ? 'task stays' : `${inIt} tasks stay`}, with no phase, until you move ${inIt === 1 ? 'it' : 'them'}. ` : ''}This deletes its milestone on GitHub and can’t be undone.`,
+    };
+  }
+  return { ok: true, value: { phases: phases.filter((x) => x.number !== n), tasks: tasks.map((t) => (t.phase === n ? { ...t, phase: 0 } : t)) }, activity: `removed the phase ${p.title}` };
+}
 /** A lead adds a phase (a GitHub milestone): a title, a deadline and a one-line goal. */
 export function createPhase(phases: Phase[], input: { title: unknown; due: unknown; goal: unknown }, actor: Actor, ctx: Ctx): Change<Phase[]> {
   const allowed = can(actor, 'editPlan', null, ctx);

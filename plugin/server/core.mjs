@@ -6,6 +6,7 @@ var ROUTES = [
 	["POST", /^issues\/\d+\/comments$/],
 	["POST", /^milestones$/],
 	["PATCH", /^milestones\/\d+$/],
+	["DELETE", /^milestones\/\d+$/],
 	["PATCH", /^issues\/comments\/\d+$/],
 	["POST", /^issues\/comments\/\d+\/reactions$/],
 	["DELETE", /^issues\/comments\/\d+\/reactions\/\d+$/],
@@ -780,6 +781,91 @@ function setPlanDoc(current, text, actor, ctx, base) {
 		activity: "changed the project plan"
 	};
 }
+/** A lead renames a phase, moves its deadline or rewrites its goal. Same checks as adding one. */
+function editPhase(phases, n, input, actor, ctx) {
+	const allowed = can(actor, "editPlan", null, ctx);
+	if (!allowed.ok) return {
+		ok: false,
+		error: allowed.reason
+	};
+	const p = phases.find((x) => x.number === n);
+	if (!p) return {
+		ok: false,
+		error: "That phase isn’t there any more."
+	};
+	const title = cleanTitle(input.title);
+	if (!title) return {
+		ok: false,
+		error: "Give the phase a name."
+	};
+	if (title.length > 120) return {
+		ok: false,
+		error: `Keep the name under 120 characters.`
+	};
+	if (phases.some((x) => x.number !== n && x.title.toLowerCase() === title.toLowerCase())) return {
+		ok: false,
+		error: "There is already a phase with that name."
+	};
+	if (!isDate(input.due)) return {
+		ok: false,
+		error: "Pick a deadline."
+	};
+	const goal = cleanTitle(input.goal);
+	if (goal.length > 280) return {
+		ok: false,
+		error: `Keep the goal under 280 characters.`
+	};
+	if (title === p.title && input.due === p.due && goal === p.goal) return {
+		ok: true,
+		value: phases,
+		activity: "",
+		unchanged: true
+	};
+	const what = title !== p.title ? `renamed the phase ${p.title} to ${title}` : `changed the phase ${title}`;
+	const warning = input.due !== p.due && daysBetween(ctx.today, input.due) < 0 ? "That deadline is already past." : void 0;
+	return {
+		ok: true,
+		value: phases.map((x) => x.number === n ? {
+			...x,
+			title,
+			due: input.due,
+			goal
+		} : x),
+		activity: what,
+		warning
+	};
+}
+/** A lead removes a phase. Its tasks stay, with no phase, until someone moves them. Always asks first. */
+function removePhase(phases, tasks, n, actor, ctx, confirmed = false) {
+	const allowed = can(actor, "editPlan", null, ctx);
+	if (!allowed.ok) return {
+		ok: false,
+		error: allowed.reason
+	};
+	const p = phases.find((x) => x.number === n);
+	if (!p) return {
+		ok: false,
+		error: "That phase isn’t there any more."
+	};
+	const inIt = tasks.filter((t) => t.phase === n).length;
+	if (!confirmed) return {
+		ok: false,
+		confirmTitle: `Remove ${p.title}?`,
+		confirmYes: "Remove phase",
+		confirm: `${inIt ? `Its ${inIt === 1 ? "task stays" : `${inIt} tasks stay`}, with no phase, until you move ${inIt === 1 ? "it" : "them"}. ` : ""}This deletes its milestone on GitHub and can’t be undone.`
+	};
+	return {
+		ok: true,
+		value: {
+			phases: phases.filter((x) => x.number !== n),
+			tasks: tasks.map((t) => t.phase === n ? {
+				...t,
+				phase: 0
+			} : t)
+		},
+		activity: `removed the phase ${p.title}`
+	};
+}
 /** A lead adds a phase (a GitHub milestone): a title, a deadline and a one-line goal. */
 function createPhase(phases, input, actor, ctx) {
 	const allowed = can(actor, "editPlan", null, ctx);
@@ -1436,7 +1522,7 @@ var onNotes = (b, r) => r.ok ? {
 	}
 } : r;
 /** Actions about one task carry its number; the server checks that issue's version before writing. */
-var taskOf = (a) => "n" in a ? a.n : null;
+var taskOf = (a) => "n" in a && a.name !== "editPhase" && a.name !== "removePhase" ? a.n : null;
 /** Run one action on a board. Never changes the input. */
 function runAction(a, b, actor, ctx, confirmed = false) {
 	switch (a.name) {
@@ -1489,6 +1575,30 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 				value: {
 					...b,
 					phases: r.value
+				}
+			} : r;
+		}
+		case "editPhase": {
+			const r = editPhase(b.phases, a.n, {
+				title: a.title,
+				due: a.due,
+				goal: a.goal
+			}, actor, ctx);
+			return r.ok ? {
+				...r,
+				value: {
+					...b,
+					phases: r.value
+				}
+			} : r;
+		}
+		case "removePhase": {
+			const r = removePhase(b.phases, b.tasks, a.n, actor, ctx, confirmed);
+			return r.ok ? {
+				...r,
+				value: {
+					...b,
+					...r.value
 				}
 			} : r;
 		}
@@ -1596,6 +1706,20 @@ function parseAction(x) {
 				goal
 			} : null;
 		}
+		case "editPhase": {
+			const title = str(o.title, 400), due = date(o.due), goal = str(o.goal ?? "", 1e3);
+			return n !== null && n > 0 && title !== null && typeof due === "string" && goal !== null ? {
+				name: "editPhase",
+				n,
+				title,
+				due,
+				goal
+			} : null;
+		}
+		case "removePhase": return n !== null && n > 0 ? {
+			name: "removePhase",
+			n
+		} : null;
 		case "setState": return n !== null && STATES.includes(o.state) ? {
 			name: "setState",
 			n,
@@ -1643,8 +1767,9 @@ function parseAction(x) {
 * `before` and `after` are the board either side of the change; `madeId` is the id GitHub gave a new note.
 */
 function reverseOf(a, before, after, madeId) {
-	const t = "n" in a ? before.tasks.find((x) => x.number === a.n) : void 0;
-	const now = "n" in a ? after.tasks.find((x) => x.number === a.n) : void 0;
+	const n = taskOf(a);
+	const t = n !== null ? before.tasks.find((x) => x.number === n) : void 0;
+	const now = n !== null ? after.tasks.find((x) => x.number === n) : void 0;
 	switch (a.name) {
 		case "assign":
 			if (!t || !now) return null;
@@ -1686,6 +1811,21 @@ function reverseOf(a, before, after, madeId) {
 		case "postNote": return madeId ? {
 			name: "deleteNote",
 			id: madeId
+		} : null;
+		case "editPhase": {
+			const p = before.phases.find((x) => x.number === a.n);
+			return p ? {
+				name: "editPhase",
+				n: a.n,
+				title: p.title,
+				due: p.due,
+				goal: p.goal
+			} : null;
+		}
+		case "setPlan": return before.planDoc?.trim() && after.planDoc !== void 0 ? {
+			name: "setPlan",
+			text: before.planDoc,
+			base: after.planDoc
 		} : null;
 		default: return null;
 	}
@@ -1858,6 +1998,18 @@ async function perform(gh, repo, a, opts = {}) {
 			});
 			return done;
 		}
+		case "editPhase": {
+			const p = r.value.phases.find((x) => x.number === a.n);
+			await gh.rest("PATCH", `milestones/${a.n}`, {
+				title: p.title,
+				due_on: `${p.due}T12:00:00Z`,
+				description: p.goal
+			});
+			return done;
+		}
+		case "removePhase":
+			await gh.rest("DELETE", `milestones/${a.n}`);
+			return done;
 		case "postNote": {
 			const board = await ensureBoard(gh, snap.board);
 			const note = r.value.notes[0];

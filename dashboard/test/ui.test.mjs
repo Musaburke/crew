@@ -8,7 +8,7 @@ import path from 'node:path';
 const PORT = 5180;
 const URL = `http://127.0.0.1:${PORT}/demo`;
 const root = path.join(import.meta.dirname, '..');
-const server = spawn(process.execPath, [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'preview', '--port', String(PORT), '--strictPort', '--host', '127.0.0.1'], { cwd: root, stdio: 'ignore' });
+const server = spawn(process.execPath, [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'preview', '--port', String(PORT), '--strictPort', '--bypass-lock', '--host', '127.0.0.1'], { cwd: root, stdio: 'ignore' });
 process.on('exit', () => server.kill());
 for (let i = 0; i < 50; i++) {
   try { if ((await fetch(URL)).ok) break; } catch { /* not up yet */ }
@@ -77,7 +77,7 @@ const section = (page, name) => page.locator('section.panel', { has: page.locato
   check('accept: toast', (await toast(page)).includes('took over #14 from Amira'), await toast(page));
   await page.click('a[href="#tasks"]');
   await page.waitForTimeout(300);
-  check('accept: #14 now Priya’s and paused', (await section(page, 'Priya (you)').locator('#task-14').count()) === 1 && (await page.locator('#task-14 .row-main').textContent()).includes('Paused'));
+  check('accept: #14 now Priya’s and paused', (await section(page, 'Priya (you)').locator('#task-14').count()) === 1 && (await page.locator('#task-14 .task-line').textContent()).includes('Paused'));
   check('accept: the opened task is still open in its new group', await page.locator('#task-14 .task-detail').isVisible());
   // Back to Amira: she has a request from Priya for #22.
   await page.click('.sidebar .view-as .field-btn');
@@ -242,6 +242,52 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- phases (lead): rename with undo, remove with a confirm; members get neither ---
+{
+  const { page, ctx, errors } = await fresh('#plan');
+  check('phases: a member sees no Edit', (await page.locator('.phase-edit-btn').count()) === 0);
+  await page.click('.view-as');
+  await page.click('.listbox li:has-text("Jon")');
+  await page.waitForTimeout(300);
+  await page.click('button[aria-label="Change Search works"]');
+  await page.locator('.phase-edit input').first().fill('Search is live');
+  await page.click('.phase-edit button:has-text("Save")');
+  check('phases: rename toast', (await toast(page)).includes('renamed the phase Search works to Search is live'));
+  check('phases: renamed', (await page.locator('#ph-1').textContent()) === 'Search is live');
+  await page.click('.toast button:has-text("Undo")');
+  await page.waitForTimeout(200);
+  check('phases: undo puts the name back', (await page.locator('#ph-1').textContent()) === 'Search works');
+  await page.click('button[aria-label="Change Launch beta"]');
+  await page.click('.phase-edit button:has-text("Remove phase")');
+  check('phases: remove asks first', (await page.locator('.confirm').textContent()).includes('tasks stay, with no phase'));
+  await page.click('.confirm button:has-text("Remove phase")');
+  await page.waitForTimeout(300);
+  check('phases: removed, its tasks wait under No phase', (await page.locator('h2:text-is("Launch beta")').count()) === 0 && (await page.locator('h2:text-is("No phase")').count()) === 1);
+  await page.click('.plan-doc button:has-text("Edit")');
+  await page.fill('#plan-text', '# Changed');
+  await page.click('button:has-text("Save plan")');
+  await page.click('.toast button:has-text("Undo")');
+  await page.waitForTimeout(200);
+  check('plan: undo after saving brings the old plan back', (await page.locator('.plan-doc').textContent()).includes('Flight finder'));
+  // Shortcuts
+  await page.keyboard.press('3');
+  await page.waitForTimeout(400);
+  check('keys: 3 opens Tasks', page.url().endsWith('#tasks'));
+  await page.keyboard.press('/');
+  await page.waitForTimeout(100);
+  check('keys: / focuses search', (await page.evaluate(() => document.activeElement?.id)) === 'task-search');
+  await page.keyboard.type('5');
+  check('keys: typing in a field is just typing', page.url().endsWith('#tasks'));
+  await page.locator('#task-search').fill('');
+  await page.locator('#task-search').blur();
+  await page.keyboard.press('?');
+  check('keys: ? lists the shortcuts', await page.locator('.confirm.keys').isVisible());
+  await page.keyboard.press('Escape');
+  check('keys: Esc closes the list', (await page.locator('.confirm.keys').count()) === 0);
+  check('no page errors (phases)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
 // --- tour ---
 {
   const { page, ctx } = await fresh('', '?tour=1');
@@ -254,7 +300,9 @@ for (const w of [1440, 390, 700]) {
   await page.reload();
   await page.waitForTimeout(900);
   check('tour: does not replay on reload', (await page.locator('.tour').count()) === 0);
-  await page.click('.tour-again');
+  await page.click('.how-link');
+  await page.waitForTimeout(400);
+  await page.click('button:has-text("Show me around the dashboard")');
   await page.waitForTimeout(300);
   let steps = 0;
   while (steps < 15 && (await page.locator('.tour-tip').count())) {
@@ -265,8 +313,10 @@ for (const w of [1440, 390, 700]) {
     if (label === 'Start using crew') break;
   }
   check('tour: restart + all steps finish', steps === 10 && (await page.locator('.tour').count()) === 0, `steps=${steps}`);
-  check('tour: leaves the Back button history alone', (await page.evaluate(() => history.length)) <= 3, String(await page.evaluate(() => history.length)));
-  await page.click('.tour-again');
+  check('tour: leaves the Back button history alone', (await page.evaluate(() => history.length)) <= 4, String(await page.evaluate(() => history.length)));
+  await page.click('.how-link');
+  await page.waitForTimeout(400);
+  await page.click('button:has-text("Show me around the dashboard")');
   await page.waitForTimeout(300);
   await page.keyboard.press('Escape');
   check('tour: Esc skips', (await page.locator('.tour').count()) === 0);
@@ -335,7 +385,7 @@ for (const w of [1440, 390, 700]) {
   await page.click('#task-14 [aria-label^="Status of #14"]');
   await page.click('.listbox li:has-text("Paused")');
   await page.waitForTimeout(200);
-  check('status: owner pauses her task', (await page.locator('#task-14 .row-main').textContent()).includes('Paused'));
+  check('status: owner pauses her task', (await page.locator('#task-14 [aria-label^="Status of #14"]').textContent()).includes('Paused'));
   // Done with everything ticked: no confirm, and it closes.
   await page.click('#task-14 [aria-label^="Status of #14"]');
   await page.click('.listbox li:has-text("Done")');
