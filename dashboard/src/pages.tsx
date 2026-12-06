@@ -2,9 +2,9 @@ import type React from 'react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { addDays, andList, can, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import { addDays, andList, can, onTask, ownsTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
-import { type Activity, type Clash, type Note, type Person, type PR, type Task } from './demo';
+import { type Activity, type Clash, type DonePR, type Note, type Person, type PR, type Task } from './demo';
 import { createPortal } from 'react-dom';
 import { PlanHistory } from './PlanHistory';
 import { Markdown } from './Markdown';
@@ -14,7 +14,7 @@ import { agoWord, Avatar, checkWord, colourOf, daysUntil, dueTone, dueWord, firs
 
 export type Go = (route: string, opts?: { replace?: boolean }) => void;
 /** The repo's data. Sample data in /demo; GitHub's in the real dashboard. Pages never read the demo file directly. */
-export type Data = { team: Person[]; prs: PR[]; clashes: Clash[]; phases: Phase[]; planDoc: string };
+export type Data = { team: Person[]; prs: PR[]; donePrs: DonePR[]; clashes: Clash[]; phases: Phase[]; planDoc: string };
 export type Ctx = {
   main: string; tasks: Task[]; notes: Note[]; activity: Activity[]; go: Go; sub?: string;
   actor: Actor; lctx: LCtx; flash: number | null; data: Data;
@@ -41,7 +41,7 @@ const RECENT_DAYS = 14;
 // ---- Needs you: everything waiting on the signed-in person, each with a way to act ----
 export function needsYou(tasks: Task[], notes: Note[], d: Data) {
   const items: { key: string; text: string; tone: 'accent' | 'main' | 'late'; to: string }[] = [];
-  for (const t of tasks.filter((t) => t.assignee === ME && open(t) && t.due && daysUntil(t.due) < 0)) items.push({ key: `o${t.number}`, text: `#${t.number} ${t.title} is overdue.`, tone: 'late', to: 'mine' });
+  for (const t of tasks.filter((t) => onTask(t, ME) && open(t) && t.due && daysUntil(t.due) < 0)) items.push({ key: `o${t.number}`, text: `#${t.number} ${t.title} is overdue.`, tone: 'late', to: 'mine' });
   for (const t of tasks.filter((t) => t.offer?.to === ME)) items.push({ key: `a${t.number}`, text: `${firstName(t.offer!.from)} asked you to take #${t.number} ${t.title}.`, tone: 'main', to: 'mine' });
   // A no to your request stays here for 3 days, with their reason.
   for (const t of tasks.filter((t) => t.declined?.from === ME && !t.offer && daysBetween(t.declined.when.slice(0, 10), store.snap.today) <= 3)) {
@@ -62,6 +62,12 @@ const personOptions = (team: Person[], withNobody: boolean, main: string, only?:
     hint: asks && p.login !== ME ? 'Sends a request: stays yours until they accept' : p.role === 'lead' ? 'Lead' : undefined,
   })),
 ];
+/** "Jon", or "Jon with Amira and Priya" when others help. */
+const withWords = (t: Task, d: Data) => {
+  const nm = (l: string) => (inTeamList(d, l) ? firstName(l) : `${l} (former member)`);
+  const owner = t.assignee ? (inTeamList(d, t.assignee) ? nameOf(t.assignee) : `${t.assignee} (former member)`) : 'Nobody yet';
+  return t.helpers?.length ? `${owner} with ${andList(t.helpers.map(nm))}` : owner;
+};
 const phaseOptions = (d: Data): Option<number>[] => planPhases(d.phases).map((p) => ({ value: p.number, label: p.title, hint: dueWord(p.due).replace('Due', 'Deadline') }));
 
 /** Why something is locked, shown on tap or focus too, not only on mouse hover. */
@@ -200,7 +206,7 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
         )}
         <Block icon="tasks" title="Details">
           <dl className="facts">
-            <dt>Who</dt><dd>{t.assignee ? (inTeamList(c.data, t.assignee) ? nameOf(t.assignee) : `${t.assignee} (former member)`) : 'Nobody yet'}{t.offer ? ` · asked ${t.offer.to === ME ? 'you' : firstName(t.offer.to)} to take it` : ''}</dd>
+            <dt>Who</dt><dd>{withWords(t, c.data)}{t.offer ? ` · asked ${t.offer.to === ME ? 'you' : firstName(t.offer.to)} to take it` : ''}</dd>
             <dt>Status</dt><dd>{stateWords[t.state]}</dd>
             {t.declined && !t.offer && <><dt>Request</dt><dd>{t.declined.by === ME ? 'You' : firstName(t.declined.by)} said no to taking it{t.declined.reason ? `: ${t.declined.reason}` : ''}</dd></>}
             <dt>Due</dt><dd className={dueTone(t.due, t.state === 'done')}>{t.state === 'done' ? 'Done' : dueWord(t.due)}</dd>
@@ -210,6 +216,7 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
             {pr && <><dt>Pull request</dt><dd>#{pr.number} · <span className={`state ${checkWord[pr.checks][1]}`}>{checkWord[pr.checks][0].toLowerCase()}</span></dd></>}
           </dl>
         </Block>
+        {t.state !== 'done' && t.assignee && (ownsTask(t, c.actor.login) || c.actor.role === 'lead') && <People t={t} c={c} />}
       </div>
       <div className="detail-col">
         <Block icon="handoff" title="Notes and handoffs" count={about.length}>
@@ -233,6 +240,35 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
   );
 }
 
+/** Who works on a task with its owner. Helpers see it in their My tasks; an equal helper can also change the
+ * status, date, checklist and helpers. Only the owner or a lead hands the task itself on. */
+function People({ t, c }: { t: Task; c: Ctx }) {
+  const helpers = t.helpers || [], equal = t.equal || [];
+  const others = c.data.team.filter((p) => p.login !== t.assignee);
+  const ownerName = t.assignee === ME ? 'you' : firstName(t.assignee!);
+  const save = (h: string[], e: string[]) => c.act({ name: 'setHelpers', n: t.number, helpers: h, equal: e.filter((x) => h.includes(x)) }, t.number);
+  return (
+    <Block icon="members" title="Working on it" count={1 + helpers.length}>
+      <p className="people-line">{t.assignee === ME ? 'You own it.' : `${nameOf(t.assignee!)} owns it.`} Helpers see it in their My tasks.</p>
+      {others.length > 0 && (
+        <Select multi none="" label={`Helpers on #${t.number}`} value={helpers.join(',')} placeholder="Add helpers"
+          options={personOptions(others, false, c.main)} onChange={(v) => { const h = String(v).split(',').filter(Boolean); if (h.length <= HELPERS_MAX) save(h, equal); }} />
+      )}
+      {helpers.length > 0 && (
+        <ul className="checklist people-list">
+          {helpers.map((h) => (
+            <li key={h}>
+              <Avatar login={h} main={c.main} size={24} />
+              <span>{h === ME ? 'You' : firstName(h)}</span>
+              <label className="tick"><input type="checkbox" checked={equal.includes(h)} onChange={(e) => save(helpers, e.target.checked ? [...equal, h] : equal.filter((x) => x !== h))} /><span className="box" aria-hidden="true"><Icon name="check" size={12} /></span>Same rights as {ownerName}</label>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Block>
+  );
+}
+
 function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c: Ctx; showWho?: boolean; controls?: boolean; extra?: ReactNode }) {
   // Kept by the app, not this row, so a task that moves to another group stays open.
   const expanded = c.opened.has(t.number);
@@ -252,7 +288,7 @@ function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c
             <b>#{t.number} {t.title}</b>
             <span>
               {[
-                showWho && (t.assignee ? (inTeamList(c.data, t.assignee) ? nameOf(t.assignee) : `${t.assignee} (former member)`) : 'Nobody yet'),
+                showWho ? withWords(t, c.data) : t.assignee && t.assignee !== ME ? `Helping ${firstName(t.assignee)}` : !!t.helpers?.length && `with ${andList(t.helpers.map(firstName))}`,
                 !stateShown && !(t.state === 'done' && !controls) && stateWords[t.state],
                 !phaseShown && (ph?.title || 'No phase'),
                 list.length > 0 && t.state !== 'done' && `${list.filter((i) => i.done).length}/${list.length} done`,
@@ -300,7 +336,7 @@ export function Overview(c: Ctx) {
   const { main, tasks, notes, go, activity } = c;
   const items = needsYou(tasks, notes, c.data);
   const week = tasks.filter((t) => open(t) && t.due && daysUntil(t.due) <= 7);
-  const mineWeek = week.filter((t) => t.assignee === ME).length;
+  const mineWeek = week.filter((t) => onTask(t, ME)).length;
   const unassigned = tasks.filter((t) => open(t) && !t.assignee);
   const phases = planPhases(c.data.phases);
   const current = phases.find((p) => daysUntil(p.due) >= 0) || phases[phases.length - 1];
@@ -364,7 +400,7 @@ export function Overview(c: Ctx) {
   return (
     <>
       <h1 className="sr-only">Overview</h1>
-      <section className="today" aria-label="Today">
+      <section className="today-band" aria-label="Today">
         <p className="today-hi">{greeting()}, {firstName(ME)}.</p>
         <p className="today-line">
           {items.length ? `${items.length} ${items.length === 1 ? 'thing needs' : 'things need'} you` : 'Nothing needs you right now'}
@@ -384,7 +420,7 @@ export function Overview(c: Ctx) {
 // ---------------- My tasks ----------------
 export function Mine(c: Ctx) {
   const [older, setOlder] = useState(false);
-  const mine = c.tasks.filter((t) => t.assignee === ME);
+  const mine = c.tasks.filter((t) => onTask(t, ME));
   const doneAll = mine.filter((t) => !open(t)).sort((a, b) => doneOn(b).localeCompare(doneOn(a)));
   const doneShown = older ? doneAll : doneAll.filter((t) => daysBetween(doneOn(t), store.snap.today) <= RECENT_DAYS);
   const groups: [string, Task[], string][] = [
@@ -561,7 +597,8 @@ export function Tasks(c: Ctx) {
 }
 
 // ---------------- Pull requests ----------------
-export function PRs({ main, data }: Ctx) {
+export function PRs({ main, data, sub }: Ctx) {
+  const history = sub === 'history';
   // Every PR lands in exactly one group (prGroup), so none can fall between them.
   const GROUPS: [PrGroup, string, string][] = [
     ['review', 'Needs your review', 'Nothing to review.'],
@@ -578,7 +615,11 @@ export function PRs({ main, data }: Ctx) {
       <PageHead icon="prs" title="Pull requests" desc="Reviews, checks, and what is ready to merge.">
         <a className="btn-quiet small" href={`${repoUrl()}/pulls`}><Icon name="github" size={16} />On GitHub</a>
       </PageHead>
-      {groups.map(([title, list, empty], i) => (
+      <nav className="tabs" aria-label="Which pull requests">
+        <a href="#prs" aria-current={history ? undefined : 'page'}>Open <span className="pill">{data.prs.length}</span></a>
+        <a href="#prs/history" aria-current={history ? 'page' : undefined}>History <span className="pill">{data.donePrs.length}</span></a>
+      </nav>
+      {history ? <PrHistory main={main} list={data.donePrs} /> : groups.map(([title, list, empty], i) => (
         <section key={title} className="panel" aria-labelledby={`pr-${i}`}>
           <PanelHead id={`pr-${i}`} title={title} count={list.length} tone={i === 0 && list.length ? 'accent' : undefined} />
           {list.length ? (
@@ -602,6 +643,30 @@ export function PRs({ main, data }: Ctx) {
   );
 }
 
+/** Finished pull requests, newest first: who made it, and when it was merged (or closed without merging). */
+function PrHistory({ main, list }: { main: string; list: DonePR[] }) {
+  return (
+    <section className="panel" aria-labelledby="pr-history">
+      <PanelHead id="pr-history" title="Merged and closed" />
+      {list.length ? (
+        <ul className="rows">
+          {list.map((pr) => (
+            <li key={pr.number}>
+              <Avatar login={pr.by} main={main} size={26} />
+              <div className="row-main">
+                <b>#{pr.number} {pr.title}</b>
+                <span>{nameOf(pr.by)} · {pr.merged ? `merged ${agoWord(Math.max(0, Math.round((Date.now() - Date.parse(pr.when)) / 60000)))}${pr.mergedBy && pr.mergedBy !== pr.by ? ` by ${pr.mergedBy === ME ? 'you' : firstName(pr.mergedBy)}` : ''}` : `closed without merging, ${agoWord(Math.max(0, Math.round((Date.now() - Date.parse(pr.when)) / 60000)))}`}</span>
+              </div>
+              <span className={`state${pr.merged ? ' ok' : ''}`}>{pr.merged ? 'Merged' : 'Closed'}</span>
+              <a className="row-go" href={`${repoUrl()}/pull/${pr.number}`} aria-label={`Open PR #${pr.number} on GitHub`}>›</a>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="empty">Nothing merged yet. Finished pull requests show here.</p>}
+    </section>
+  );
+}
+
 // ---------------- Plan: timeline with a Today line, then a column per phase ----------------
 const short = (iso: string) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const stateIcon = (t: Task) => (t.state === 'done' ? '✓' : t.due && daysUntil(t.due) < 0 ? '!' : t.state === 'todo' ? '' : '•');
@@ -611,35 +676,40 @@ function Timeline({ tasks, phases: raw }: { tasks: Task[]; phases: Phase[] }) {
   if (!phases.length) return null;
   const start = phases[0].start;
   const lastDue = phases[phases.length - 1].due;
-  const end = addDays(lastDue, 1);
+  // At least two weeks wide, so a short plan reads as short bars, not one bar stretched across the page.
+  const end = [addDays(lastDue, 1), addDays(start, 14)].sort().at(-1)!;
   const span = Math.max(1, daysBetween(start, end));
   const pos = (iso: string) => Math.min(100, Math.max(0, (daysBetween(start, iso) / span) * 100));
-  const MIN = 4; // a 0-day phase still gets a visible bar
+  const MIN = 2.5; // a 0-day phase still gets a visible bar
   // Today outside the plan is said in words, so the line never sits on a phase it isn't in.
   const before = daysBetween(store.snap.today, start) > 0;
   const after = daysBetween(lastDue, store.snap.today) > 0;
   return (
     <div className="timeline" role="img" aria-label={`Timeline. Today is ${short(store.snap.today)}. ` + phases.map((p) => `${p.title}: ${phaseStatus(p, tasks, store.snap.today, p.start)}, deadline ${short(p.due)}`).join('. ')}>
       {(before || after) && <p className="tl-outside">{before ? `The plan starts ${short(start)}, in ${daysBetween(store.snap.today, start)} days.` : `The plan ended ${short(lastDue)}, ${daysBetween(lastDue, store.snap.today)} days ago.`}</p>}
-      <div className="tl-track">
+      {/* One row per phase: its name on the left, its bar on the right, so two phases can never sit on each other. */}
+      <div className="tl-rows">
         {phases.map((p, i) => {
           const from = pos(p.start);
-          const width = Math.max(MIN, pos(p.due) - from);
+          const width = Math.max(MIN, pos(addDays(p.due, 1)) - from);
           const list = tasks.filter((t) => t.phase === p.number);
           const done = list.filter((t) => t.state === 'done').length;
           const st = phaseStatus(p, tasks, store.snap.today, p.start);
+          const left = Math.min(from, 100 - width);
+          const dateAfter = left + width < 86; // the deadline sits after the bar, or inside its end when there's no room
           return (
-            <div key={p.number} className={`tl-seg ${STATUS_TONE[st]}`} style={{ left: `${Math.min(from, 100 - width)}%`, width: `${width}%` }}>
-              <span className="tl-bar"><span className="tl-fill" style={{ width: `${(done / Math.max(1, list.length)) * 100}%` }} /></span>
-              <span className="tl-label"><b>{i + 1}. {p.title}</b><span><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {done} of {list.length} done</span></span>
+            <div key={p.number} className={`tl-row ${STATUS_TONE[st]}`}>
+              <div className="tl-name"><b>{i + 1}. {p.title}</b><span><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {done} of {list.length} done</span></div>
+              <div className="tl-lane">
+                <span className="tl-bar" style={{ left: `${left}%`, width: `${width}%` }}><span className="tl-fill" style={{ width: `${(done / Math.max(1, list.length)) * 100}%` }} /></span>
+                <span className={`tl-date${dateAfter ? '' : ' inside'}`} style={dateAfter ? { left: `calc(${left + width}% + 10px)` } : { right: `calc(${100 - left - width}% + 10px)` }}>{short(p.due)}</span>
+              </div>
             </div>
           );
         })}
-        {!before && !after && <div className="tl-today" style={{ left: `${pos(store.snap.today)}%` }}><span>Today</span></div>}
+        {!before && !after && <div className="tl-today-lane" aria-hidden="true"><div className="tl-today" style={{ left: `${pos(store.snap.today)}%` }}><span>Today</span></div></div>}
       </div>
-      <div className="tl-axis" aria-hidden="true">
-        {[...new Set([start, ...phases.map((p) => p.due)])].map((d, i) => <span key={d} style={{ left: `${pos(d)}%` }}>{i === 0 ? `Start · ${short(d)}` : short(d)}</span>)}
-      </div>
+      <div className="tl-axis" aria-hidden="true"><span>{short(start)}</span><span>{short(end)}</span></div>
     </div>
   );
 }
@@ -760,6 +830,37 @@ function PlanDoc({ c }: { c: Ctx }) {
   );
 }
 
+/** One task as a small card on the Plan page. */
+function MiniCard({ c, t }: { c: Ctx; t: Task }) {
+  return (
+    <button type="button" className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} onClick={() => c.openTask(t.number)} aria-label={`#${t.number} ${t.title}, ${t.assignee ? nameOf(t.assignee) : 'nobody yet'}, ${t.state === 'done' ? 'done' : dueWord(t.due)}. Open details.`}>
+      <span className="mini-state" aria-hidden="true">{stateIcon(t)}</span>
+      <span className="mini-words"><b>#{t.number} {t.title}</b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
+    </button>
+  );
+}
+
+/** Tasks in no phase: a slim list under the phases, open ones only. Done ones wait behind a button. */
+function Unphased({ c, list }: { c: Ctx; list: Task[] }) {
+  const [showDone, setShowDone] = useState(false);
+  const openOnes = list.filter((t) => t.state !== 'done').sort(byDue);
+  const doneOnes = list.filter((t) => t.state === 'done');
+  return (
+    <section className="panel unphased" aria-labelledby="unphased-title">
+      <PanelHead id="unphased-title" title="Not in a phase yet" count={openOnes.length || undefined}>
+        {doneOnes.length > 0 && <button type="button" className="link-btn" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>{showDone ? 'Hide done' : `Show ${doneOnes.length} done`}</button>}
+      </PanelHead>
+      {openOnes.length > 0 && <p className="unphased-line">{c.actor.role === 'lead' ? 'Open a task to put it in a phase.' : 'A lead puts these into phases.'}</p>}
+      {(openOnes.length > 0 || showDone) && (
+        <ul className="mini-cards unphased-list">
+          {openOnes.map((t) => <li key={t.number}><MiniCard c={c} t={t} /></li>)}
+          {showDone && doneOnes.map((t) => <li key={t.number}><MiniCard c={c} t={t} /></li>)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function Plan(c: Ctx) {
   const lead = c.actor.role === 'lead';
   const phases = planPhases(c.data.phases);
@@ -806,39 +907,29 @@ export function Plan(c: Ctx) {
         </ol>
       </section>
       <div className="phase-cols">
-        {[...phases, ...(lost.length ? [{ number: -1, title: 'No phase', due: '', goal: 'Tasks not in a phase yet. A lead can move each one into a phase.', start: '' }] : [])].map((p, i) => {
-          const noPhase = p.number === -1;
-          const list = (noPhase ? lost : c.tasks.filter((t) => t.phase === p.number)).sort((a, b) => Number(a.state === 'done') - Number(b.state === 'done') || byDue(a, b));
+        {phases.map((p, i) => {
+          const list = c.tasks.filter((t) => t.phase === p.number).sort((a, b) => Number(a.state === 'done') - Number(b.state === 'done') || byDue(a, b));
           const done = list.filter((t) => t.state === 'done').length;
-          const st: PhaseStatus = noPhase ? 'No tasks' : phaseStatus(p, c.tasks, store.snap.today, p.start);
-          void i;
+          const st: PhaseStatus = phaseStatus(p, c.tasks, store.snap.today, p.start);
           return (
             <section key={p.number} className={`panel phase-col ${STATUS_TONE[st]}`} aria-labelledby={`ph-${p.number}`}>
               <div className="phase-col-head">
-                <span className="phase-num">{noPhase ? '?' : phases.indexOf(p as (typeof phases)[number]) + 1}</span>
+                <span className="phase-num">{i + 1}</span>
                 <div>
                   <h2 id={`ph-${p.number}`}>{p.title}</h2>
-                  {noPhase ? <p>{list.length} task{list.length === 1 ? '' : 's'}</p> : <p><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {dueWord(p.due).replace('Due', 'Deadline')}</p>}
+                  <p><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {dueWord(p.due).replace('Due', 'Deadline')}</p>
                 </div>
-                {lead && !noPhase && editing !== p.number && <button type="button" className="link-btn phase-edit-btn" onClick={() => setEditing(p.number)} aria-label={`Change ${p.title}`}>Edit</button>}
+                {lead && editing !== p.number && <button type="button" className="link-btn phase-edit-btn" onClick={() => setEditing(p.number)} aria-label={`Change ${p.title}`}>Edit</button>}
               </div>
               {editing === p.number ? <PhaseForm c={c} phase={p} onDone={() => setEditing(null)} /> : p.goal && <p className="phase-goal">{p.goal}</p>}
               <div className={`bar ${STATUS_TONE[st]}`} role="img" aria-label={`${done} of ${list.length} done`}><span style={{ width: `${(done / Math.max(1, list.length)) * 100}%` }} /></div>
-              <p className="bar-words">{done} of {list.length} done</p>
-              <ul className="mini-cards">
-                {list.map((t) => (
-                  <li key={t.number}>
-                    <button type="button" className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} onClick={() => c.openTask(t.number)} aria-label={`#${t.number} ${t.title}, ${t.assignee ? nameOf(t.assignee) : 'nobody yet'}, ${t.state === 'done' ? 'done' : dueWord(t.due)}. Open details.`}>
-                      <span className="mini-state" aria-hidden="true">{stateIcon(t)}</span>
-                      <span className="mini-words"><b>#{t.number} {t.title}</b><span>{t.assignee ? nameOf(t.assignee) : 'Nobody yet'} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <p className="bar-words">{list.length ? `${done} of ${list.length} done` : 'No tasks in this phase yet.'}</p>
+              <ul className="mini-cards">{list.map((t) => <li key={t.number}><MiniCard c={c} t={t} /></li>)}</ul>
             </section>
           );
         })}
       </div>
+      {lost.length > 0 && <Unphased c={c} list={lost} />}
       <PlanDoc c={c} />
     </>
   );

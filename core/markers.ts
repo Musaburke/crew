@@ -52,6 +52,23 @@ export function writeDue(body: string | null | undefined, due: string | null): s
   return line ? `${line}\n${b}` : b;
 }
 
+// ---- who owns a shared task: <!-- crew:with owner=jon equal=amira,priya --> ----
+// GitHub keeps assignees as a set, so with helpers the owner is written down here. No line: the first assignee owns it.
+const WITH_LINE = /^[ \t]*<!--\s*crew:with(?:\s[^>]*)?-->[ \t]*\r?\n?/m;
+export function readWith(body: string | null | undefined): { owner: string; equal: string[] } | null {
+  const m = readMarkers(body).find((x) => x.kind === 'with');
+  if (!m?.attrs.owner) return null;
+  const ok = (l: string) => /^[A-Za-z0-9-]{1,39}$/.test(l);
+  return ok(m.attrs.owner) ? { owner: m.attrs.owner, equal: (m.attrs.equal || '').split(',').filter(ok) } : null;
+}
+/** The body with only its owner line changed. No helpers means no line. Everything else stays byte for byte. */
+export function writeWith(body: string | null | undefined, owner: string | null, helpers: string[], equal: string[]): string {
+  const b = body || '';
+  const line = owner && helpers.length ? marker('with', { owner, equal: equal.join(',') || undefined }) : '';
+  if (WITH_LINE.test(b)) return b.replace(WITH_LINE, line ? line + '\n' : '');
+  return line ? `${line}\n${b}` : b;
+}
+
 // ---- checklists: GitHub task-list lines ----
 export function readChecklist(body: string | null | undefined): { text: string; done: boolean }[] {
   return [...(body || '').matchAll(/^\s*[-*] \[( |x|X)\] (.+)$/gm)].map((m) => ({ text: m[2].trim(), done: m[1] !== ' ' }));

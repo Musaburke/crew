@@ -50,8 +50,10 @@ export interface Option<V> { value: V; label: string; hint?: string; dot?: strin
 
 /** multi: several values joined by commas ("amira,priya"). Picking one ticks it and keeps the list open; the value
  * `all` (Everyone) clears the ticks, and un-ticking the last one goes back to `all`. */
-export function Select<V extends string | number>({ value, options, onChange, label, className = '', placeholder = 'Choose', multi = false }: {
+export function Select<V extends string | number>({ value, options, onChange, label, className = '', placeholder = 'Choose', multi = false, none = 'all' }: {
   value: V; options: Option<V>[]; onChange: (v: V) => void; label: string; className?: string; placeholder?: string; multi?: boolean;
+  /** A multi-select's value with nothing ticked. */
+  none?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -88,7 +90,7 @@ export function Select<V extends string | number>({ value, options, onChange, la
     if (multi && String(o.value) !== 'all') {
       const rest = picked.filter((v) => v !== 'all');
       const next = rest.includes(String(o.value)) ? rest.filter((v) => v !== String(o.value)) : [...rest, String(o.value)];
-      onChange((next.length ? next.join(',') : 'all') as V);
+      onChange((next.length ? next.join(',') : none) as V);
       return; // stays open, so several people can be ticked in a row
     }
     setOpen(false);

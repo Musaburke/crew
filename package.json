@@ -1,6 +1,6 @@
 {
   "name": "crew",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "See who is working on what in a shared GitHub repo, catch clashes early, keep everyone off main. Claude Code plugin + CLI.",
   "type": "module",
   "bin": {

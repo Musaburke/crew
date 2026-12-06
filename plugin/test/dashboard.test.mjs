@@ -102,7 +102,16 @@ test('issuePatch: only what changed, assignees as an exact list', () => {
   assert.deepEqual(issuePatch(t, { ...t, assignee: 'cy', state: 'paused' }, issue), { assignees: ['cy'], labels: ['area:site', 'paused'] });
   assert.deepEqual(issuePatch(t, { ...t, phase: 2 }, issue), { milestone: 2 });
   assert.deepEqual(issuePatch(t, { ...t, phase: 0, assignee: null }, { ...issue }), { assignees: [] });
-  assert.deepEqual(issuePatch({ ...t, shared: ['ben', 'cy'] }, { ...t, shared: ['ben', 'cy'], due: '2026-12-01' }, issue), { body: '<!-- crew:due 2026-12-01 -->\nBody' }, 'a date change never touches shared assignees');
+  assert.deepEqual(issuePatch({ ...t, helpers: ['cy'] }, { ...t, helpers: ['cy'], due: '2026-12-01' }, issue), { body: '<!-- crew:due 2026-12-01 -->\nBody' }, 'a date change never touches helpers');
+});
+
+test('issuePatch: helpers are assignees after the owner, and the owner line says who owns it', () => {
+  const t = { number: 1, title: 'x', assignee: 'ben', due: null, phase: 0, area: '', state: 'todo' };
+  const issue = { body: 'Body', labels: [] };
+  assert.deepEqual(issuePatch(t, { ...t, helpers: ['cy'], equal: ['cy'] }, issue), { assignees: ['ben', 'cy'], body: '<!-- crew:with owner=ben equal=cy -->\nBody' });
+  const w = { body: '<!-- crew:with owner=ben equal=cy -->\nBody', labels: [] };
+  assert.deepEqual(issuePatch({ ...t, helpers: ['cy'], equal: ['cy'] }, { ...t, helpers: ['cy'] }, w), { body: '<!-- crew:with owner=ben -->\nBody' }, 'only the equal list changed');
+  assert.deepEqual(issuePatch({ ...t, helpers: ['cy'] }, t, w), { assignees: ['ben'], body: 'Body' }, 'no helpers, no line');
 });
 
 test('allowlist: issues, comments, milestones and the plan only', () => {

@@ -123,7 +123,7 @@ export function App() {
   const setPhases = (next: Phase[]) => { phasesRef.current = next; setPhasesState(next); };
   const setPlanDoc = (next: string) => { planRef.current = next; setPlanDocState(next); };
   // Everything the pages show comes from here: sample data in /demo, GitHub's snapshot in the real dashboard.
-  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, clashes: snap.clashes, phases, planDoc };
+  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, donePrs: snap.donePrs || [], clashes: snap.clashes, phases, planDoc };
   const LCTX: LCtx = { today: snap.today, team: snap.team.map((p) => ({ login: p.login, name: p.name, role: p.role })), phases, branches: live ? snap.branches : undefined };
 
   const [tasks, setTasksState] = useState<Task[]>(() => voidOffers(snap.tasks, LCTX));
@@ -391,7 +391,7 @@ export function App() {
 
   const counts: Partial<Record<Page, { n: number; tone?: 'accent' }>> = {
     overview: { n: needsYou(tasks, notes, DATA).length, tone: 'accent' },
-    mine: { n: tasks.filter((t) => t.assignee === ME && t.state !== 'done').length },
+    mine: { n: tasks.filter((t) => (t.assignee === ME || t.helpers?.includes(ME)) && t.state !== 'done').length },
     tasks: { n: tasks.filter((t) => t.state !== 'done').length },
     prs: { n: DATA.prs.length },
     members: { n: DATA.team.length },
@@ -406,7 +406,7 @@ export function App() {
   );
   const ctx: Ctx = {
     main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, act, live, compose, data: DATA,
-    setup: <Setup me={me} team={snap.team} phases={phases} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={picked || colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,
+    setup: <Setup me={me} team={snap.team} phases={phases} planWritten={Boolean(planDoc?.trim())} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={picked || colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,
     opened, toggleOpen: (n) => setOpened((s) => {
       const next = new Set(s);
       if (next.has(n)) next.delete(n); else next.add(n);
@@ -428,7 +428,7 @@ export function App() {
       onChange={(v) => { setViewAs(v); say({ text: `Now viewing as ${firstName(v)}.` }); }} />
   );
   const page = {
-    how: <How {...ctx} startTour={() => { localStorage.setItem('crew:how', 'seen'); setTour(true); }} copied={(t) => say({ text: `Copied “${t}”. Say it to Claude in your repo.` })} />,
+    how: <How {...ctx} startTour={() => { localStorage.setItem('crew:how', 'seen'); if (live) { sessionStorage.setItem('crew:tourBack', location.href); location.href = '/demo?tour'; } else setTour(true); }} copied={(t) => say({ text: `Copied “${t}”. Say it to Claude in your repo.` })} />,
     overview: <Overview {...ctx} />, mine: <Mine {...ctx} />, tasks: <Tasks {...ctx} />, prs: <PRs {...ctx} />,
     plan: <Plan {...ctx} />, history: <History {...ctx} />, members: <Members main={colours.main} tasks={tasks} go={go} sub={route.sub} />, notes: <Notes {...ctx} />,
   }[route.page];

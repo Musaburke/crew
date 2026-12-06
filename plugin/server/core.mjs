@@ -120,6 +120,7 @@ function can(actor, action, task, ctx, to) {
 	if (actor.role === "lead") return yes;
 	const owner = task?.assignee ?? null;
 	const ownerName = nameIn(ctx, owner);
+	const runs = ownsTask(task, actor.login);
 	switch (action) {
 		case "postNote": return yes;
 		case "create": return to == null || to === actor.login ? yes : {
@@ -131,7 +132,7 @@ function can(actor, action, task, ctx, to) {
 				ok: false,
 				reason: "No task."
 			};
-			return owner === null ? yes : owner === actor.login ? {
+			return owner === null ? yes : runs ? {
 				ok: false,
 				reason: "This is already yours."
 			} : {
@@ -154,17 +155,23 @@ function can(actor, action, task, ctx, to) {
 				reason: `This is ${ownerName}’s task. Only ${ownerName} or a lead can change who has it.`
 			};
 		case "setDue":
-			if (owner === actor.login) return yes;
+			if (runs) return yes;
 			return {
 				ok: false,
 				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change its date.` : "Only a lead can set a date on a free task."
 			};
 		case "setState":
 		case "tick":
-			if (owner === actor.login) return yes;
+			if (runs) return yes;
 			return {
 				ok: false,
 				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can ${action === "tick" ? "tick its checklist" : "change its status"}.` : "Nobody has this task yet. Take it first."
+			};
+		case "setHelpers":
+			if (runs) return yes;
+			return {
+				ok: false,
+				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change who works on it with them.` : "Give the task an owner first."
 			};
 		case "setPhase":
 		case "editPlan": return {
@@ -203,6 +210,79 @@ function dueWarning(due, phase, today) {
 	if (!due) return void 0;
 	if (daysBetween(today, due) < 0) return "That date is already past, so the task shows as overdue.";
 	if (phase && daysBetween(phase.due, due) > 0) return `That is after the “${phase.title}” deadline.`;
+}
+/** Whoever may run a task: its owner, or a helper the owner made equal. */
+var ownsTask = (t, login) => Boolean(t && login && (t.assignee === login || (t.equal || []).includes(login)));
+/** When someone becomes the owner they stop being a helper; with no owner left, nobody helps. */
+function withoutHelper(t, owner) {
+	if (owner === null) return {
+		helpers: void 0,
+		equal: void 0
+	};
+	const helpers = (t.helpers || []).filter((h) => h !== owner);
+	const equal = (t.equal || []).filter((h) => h !== owner);
+	return {
+		helpers: helpers.length ? helpers : void 0,
+		equal: equal.length ? equal : void 0
+	};
+}
+/** Who works on a task with its owner, and which of them are equal to the owner. */
+function setHelpers(tasks, n, input, actor, ctx) {
+	const t = find(tasks, n);
+	if (!t) return {
+		ok: false,
+		error: `There is no task #${n}.`
+	};
+	const allowed = can(actor, "setHelpers", t, ctx);
+	if (!allowed.ok) return {
+		ok: false,
+		error: allowed.reason
+	};
+	if (!t.assignee) return {
+		ok: false,
+		error: "Give the task an owner first."
+	};
+	const helpers = [...new Set(input.helpers)];
+	if (helpers.length > 5) return {
+		ok: false,
+		error: `Up to 5 people can help on one task.`
+	};
+	for (const h of helpers) {
+		if (!inTeam(ctx, h)) return {
+			ok: false,
+			error: `${h} isn’t on this team.`
+		};
+		if (h === t.assignee) return {
+			ok: false,
+			error: `${nameIn(ctx, h)} already owns this task.`
+		};
+	}
+	const equal = [...new Set(input.equal)].filter((h) => helpers.includes(h));
+	const before = t.helpers || [], beforeEq = t.equal || [];
+	const added = helpers.filter((h) => !before.includes(h)), gone = before.filter((h) => !helpers.includes(h));
+	const madeEq = equal.filter((h) => !beforeEq.includes(h)), unEq = beforeEq.filter((h) => helpers.includes(h) && !equal.includes(h));
+	if (!added.length && !gone.length && !madeEq.length && !unEq.length) return {
+		ok: true,
+		value: tasks,
+		activity: "",
+		unchanged: true
+	};
+	const names = (l) => andList(l.map((h) => nameIn(ctx, h)));
+	const activity = [
+		added.length && `added ${names(added)} to #${n}`,
+		gone.length && `took ${names(gone)} off #${n}`,
+		madeEq.length && `made ${names(madeEq)} equal on #${n}`,
+		unEq.length && `made ${names(unEq)} a helper again on #${n}`
+	].filter(Boolean).join(", ");
+	return {
+		ok: true,
+		value: replace(tasks, withHistory({
+			...t,
+			helpers: helpers.length ? helpers : void 0,
+			equal: equal.length ? equal : void 0
+		}, ctx, activity, actor.login)),
+		activity
+	};
 }
 /**
 * Change who has a task.
@@ -278,6 +358,7 @@ function assign(tasks, n, to, actor, ctx, confirmed = false) {
 		ok: true,
 		value: replace(tasks, withHistory({
 			...t,
+			...withoutHelper(t, to),
 			assignee: to,
 			state,
 			offer: void 0
@@ -338,6 +419,7 @@ function respondOffer(tasks, n, accept, actor, ctx, reason = "") {
 		ok: true,
 		value: replace(tasks, withHistory({
 			...t,
+			...withoutHelper(t, actor.login),
 			assignee: actor.login,
 			state,
 			offer: void 0
@@ -995,6 +1077,26 @@ function writeDue(body, due) {
 	if (DUE_LINE.test(b)) return b.replace(DUE_LINE, line ? line + "\n" : "");
 	return line ? `${line}\n${b}` : b;
 }
+var WITH_LINE = /^[ \t]*<!--\s*crew:with(?:\s[^>]*)?-->[ \t]*\r?\n?/m;
+function readWith(body) {
+	const m = readMarkers(body).find((x) => x.kind === "with");
+	if (!m?.attrs.owner) return null;
+	const ok = (l) => /^[A-Za-z0-9-]{1,39}$/.test(l);
+	return ok(m.attrs.owner) ? {
+		owner: m.attrs.owner,
+		equal: (m.attrs.equal || "").split(",").filter(ok)
+	} : null;
+}
+/** The body with only its owner line changed. No helpers means no line. Everything else stays byte for byte. */
+function writeWith(body, owner, helpers, equal) {
+	const b = body || "";
+	const line = owner && helpers.length ? marker("with", {
+		owner,
+		equal: equal.join(",") || void 0
+	}) : "";
+	if (WITH_LINE.test(b)) return b.replace(WITH_LINE, line ? line + "\n" : "");
+	return line ? `${line}\n${b}` : b;
+}
 function readChecklist(body) {
 	return [...(body || "").matchAll(/^\s*[-*] \[( |x|X)\] (.+)$/gm)].map((m) => ({
 		text: m[2].trim(),
@@ -1058,6 +1160,9 @@ var QUERY = `query Snapshot($owner: String!, $name: String!) {
         ... on ReopenedEvent { createdAt actor { login } }
         ... on LabeledEvent { createdAt actor { login } label { name } }
       } }
+    } }
+    donePrs: pullRequests(first: 20, states: [MERGED, CLOSED], orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
+      number title headRefName merged mergedAt closedAt author { login } mergedBy { login }
     } }
     pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
       number title isDraft headRefName body createdAt updatedAt
@@ -1206,6 +1311,16 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	const tasks = [];
 	const activity = [];
 	const notes = [];
+	const whoIsOn = (assignees, w) => {
+		const owner = w && assignees.find((a) => lower(a) === lower(w.owner)) || assignees[0] || null;
+		const helpers = assignees.filter((a) => a !== owner);
+		const equal = helpers.filter((h) => w?.equal.some((e) => lower(e) === lower(h)));
+		return {
+			assignee: owner,
+			...helpers.length ? { helpers } : {},
+			...equal.length ? { equal } : {}
+		};
+	};
 	for (const i of issues) {
 		if (i.labels.nodes.some((l) => l.name === "crew:board")) continue;
 		const labels = i.labels.nodes.map((l) => l.name);
@@ -1323,9 +1438,9 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		});
 		const area = labels.find((l) => l.startsWith("area:"))?.slice(5) || "";
 		tasks.push({
+			...whoIsOn(assignees, readWith(i.body)),
 			number: i.number,
 			title: i.title,
-			assignee: assignees[0] || null,
 			due: readDue(i.body),
 			phase: i.milestone?.number ?? 0,
 			area,
@@ -1339,8 +1454,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			offer,
 			updatedAt: i.updatedAt,
 			...declined ? { declined } : {},
-			...state === "done" && i.closedAt ? { closedAt: i.closedAt } : {},
-			...assignees.length > 1 ? { shared: assignees } : {}
+			...state === "done" && i.closedAt ? { closedAt: i.closedAt } : {}
 		});
 	}
 	for (const c of boardComments) {
@@ -1413,6 +1527,14 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		avatar: `https://avatars.githubusercontent.com/${encodeURIComponent(m.login)}?size=80`
 	}));
 	const staleMs = (cfg?.staleDays || 2) * 864e5;
+	const donePrs = (r.donePrs?.nodes || []).map((p) => ({
+		number: p.number,
+		title: p.title,
+		merged: Boolean(p.merged),
+		when: p.mergedAt || p.closedAt,
+		by: canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName)) : canon(p.author?.login) || p.author?.login || "?",
+		...p.mergedBy?.login ? { mergedBy: canon(p.mergedBy.login) || p.mergedBy.login } : {}
+	})).sort((a, b) => b.when.localeCompare(a.when));
 	for (const p of prsRaw) {
 		const by = canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName)) : canon(p.author?.login) || p.author?.login || "?";
 		const last = p.commits?.nodes?.at(-1)?.commit;
@@ -1528,6 +1650,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			notes,
 			phases,
 			prs,
+			donePrs,
 			clashes,
 			detail,
 			activity: activity.slice(0, 40),
@@ -1591,6 +1714,10 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 		}, actor, b.tasks, ctx));
 		case "setState": return onTasks(b, setState(b.tasks, a.n, a.state, actor, ctx, confirmed));
 		case "tick": return onTasks(b, tick(b.tasks, a.n, a.index, a.done, actor, ctx));
+		case "setHelpers": return onTasks(b, setHelpers(b.tasks, a.n, {
+			helpers: a.helpers,
+			equal: a.equal
+		}, actor, ctx));
 		case "deleteNote": return onNotes(b, deleteNote(b.notes, a.id, actor, ctx));
 		case "markRead": return onNotes(b, markRead(b.notes, a.id, a.read, actor));
 		case "react":
@@ -1801,6 +1928,16 @@ function parseAction(x) {
 				read: o.read
 			} : null;
 		}
+		case "setHelpers": {
+			const list = (v) => Array.isArray(v) && v.length <= 8 && v.every((x) => typeof x === "string" && /^[A-Za-z0-9-]{1,39}$/.test(x)) ? v : null;
+			const helpers = list(o.helpers), equal = list(o.equal);
+			return n !== null && helpers && equal ? {
+				name: "setHelpers",
+				n,
+				helpers,
+				equal
+			} : null;
+		}
 		case "react": {
 			const i = id(o.id);
 			return i && typeof o.on === "boolean" ? {
@@ -1863,6 +2000,12 @@ function reverseOf(a, before, after, madeId) {
 			index: a.index,
 			done: !a.done
 		};
+		case "setHelpers": return t ? {
+			name: "setHelpers",
+			n: a.n,
+			helpers: t.helpers || [],
+			equal: t.equal || []
+		} : null;
 		case "markRead": return {
 			name: "markRead",
 			id: a.id,
@@ -2301,7 +2444,9 @@ async function ensureBoard(gh, board) {
 /** The fields of one issue that a change touched, and nothing else. Assignees are an exact list, never added to. */
 function issuePatch(before, after, issue) {
 	const patch = {};
-	if (after.assignee !== before.assignee) patch.assignees = after.assignee ? [after.assignee] : [];
+	const same = (a = [], b = []) => a.length === b.length && a.every((x) => b.includes(x));
+	const peopleChanged = after.assignee !== before.assignee || !same(after.helpers, before.helpers) || !same(after.equal, before.equal);
+	if (after.assignee !== before.assignee || !same(after.helpers, before.helpers)) patch.assignees = after.assignee ? [after.assignee, ...after.helpers || []] : [];
 	if (after.state !== before.state) {
 		const keep = issue.labels.filter((l) => !ALL_STATE_LABELS.includes(l));
 		const add = STATE_LABEL[after.state];
@@ -2309,7 +2454,10 @@ function issuePatch(before, after, issue) {
 		if (after.state === "done") patch.state = "closed";
 		if (before.state === "done") patch.state = "open";
 	}
-	if (after.due !== before.due) patch.body = writeDue(issue.body, after.due);
+	let body = issue.body;
+	if (after.due !== before.due) body = writeDue(body, after.due);
+	if (peopleChanged) body = writeWith(body, after.assignee, after.helpers || [], after.equal || []);
+	if (body !== issue.body) patch.body = body;
 	if (after.phase !== before.phase) patch.milestone = after.phase || null;
 	return patch;
 }

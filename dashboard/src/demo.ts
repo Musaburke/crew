@@ -2,8 +2,8 @@
 import type { HistoryItem, Note, Phase, Task } from './logic';
 export type { Note, Phase, Task, TaskState } from './logic';
 
-export type { Activity, Clash, Commit, Detail, Person, PR, State } from '../../core/types';
-import type { Activity, Clash, Detail, Person, PR } from '../../core/types';
+export type { Activity, Clash, Commit, Detail, DonePR, Person, PR, State } from '../../core/types';
+import type { Activity, Clash, Detail, DonePR, Person, PR } from '../../core/types';
 
 export const demoRepo = { owner: 'sample-team', name: 'flight-finder' };
 
@@ -89,6 +89,15 @@ export const demoPRs: PR[] = [
   { number: 11, title: 'Airport picker', by: 'priya', draft: true, checks: 'failing', review: 'waiting', reviewer: null },
 ];
 
+// Finished pull requests for the History tab. Times are fixed hours before the demo's today, so words stay the same.
+const before = (h: number) => new Date(Date.parse('2026-12-05T12:00:00Z') - h * 3600000).toISOString();
+export const demoDonePRs: DonePR[] = [
+  { number: 14, title: 'Search form', by: 'amira', merged: true, when: before(20), mergedBy: 'amira' },
+  { number: 12, title: 'Date picker', by: 'priya', merged: true, when: before(46), mergedBy: 'jon' },
+  { number: 10, title: 'Try a second price provider', by: 'jon', merged: false, when: before(70) },
+  { number: 8, title: 'Site layout and header', by: 'jon', merged: true, when: before(96), mergedBy: 'jon' },
+];
+
 export const demoUpNext = [
   { number: 15, title: 'Price alerts by email', area: 'search' },
   { number: 19, title: 'Empty results message', area: 'site' },
@@ -113,7 +122,7 @@ export const demoNotes: Note[] = [
 // ---- Tasks, phases, plan (sample data) ----
 export const DEMO_TODAY = '2026-12-05'; // fixed so due words stay the same in every screenshot
 export const demoTasks: Task[] = [
-  { number: 12, title: 'Flight price API', assignee: 'jon', due: '2026-12-06', phase: 1, area: 'search', state: 'doing' },
+  { number: 12, title: 'Flight price API', assignee: 'jon', helpers: ['amira'], due: '2026-12-06', phase: 1, area: 'search', state: 'doing' },
   { number: 14, title: 'Results page', assignee: 'amira', due: '2026-12-08', phase: 2, area: 'site', state: 'doing' },
   { number: 16, title: 'Currency switcher', assignee: 'jon', due: '2026-12-07', phase: 2, area: 'site', state: 'review' },
   { number: 9, title: 'Airport picker', assignee: 'priya', due: '2026-12-03', phase: 1, area: 'site', state: 'paused' },

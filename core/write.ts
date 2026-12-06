@@ -2,7 +2,7 @@
 // page ran, then make the smallest GitHub change that matches. Nothing is written if any check fails.
 import { runAction, taskOf, type ActionInput } from './actions';
 import { recipients, type Ctx, type Task, type TaskState } from './logic';
-import { marker, writeDue, writeTick } from './markers';
+import { marker, writeDue, writeTick, writeWith } from './markers';
 import { BOARD_LABEL, membersOf, readSnapshot, type Raw } from './snapshot';
 import type { Snapshot } from './types';
 import { GitHubError, type GitHub, type Repo } from './gh';
@@ -229,7 +229,9 @@ async function ensureBoard(gh: GitHub, board: number | null): Promise<number> {
 /** The fields of one issue that a change touched, and nothing else. Assignees are an exact list, never added to. */
 export function issuePatch(before: Task, after: Task, issue: { body: string; labels: string[] }): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
-  if (after.assignee !== before.assignee) patch.assignees = after.assignee ? [after.assignee] : [];
+  const same = (a: string[] = [], b: string[] = []) => a.length === b.length && a.every((x) => b.includes(x));
+  const peopleChanged = after.assignee !== before.assignee || !same(after.helpers, before.helpers) || !same(after.equal, before.equal);
+  if (after.assignee !== before.assignee || !same(after.helpers, before.helpers)) patch.assignees = after.assignee ? [after.assignee, ...(after.helpers || [])] : [];
   if (after.state !== before.state) {
     const keep = issue.labels.filter((l) => !ALL_STATE_LABELS.includes(l));
     const add = STATE_LABEL[after.state];
@@ -237,7 +239,10 @@ export function issuePatch(before: Task, after: Task, issue: { body: string; lab
     if (after.state === 'done') patch.state = 'closed';
     if (before.state === 'done') patch.state = 'open';
   }
-  if (after.due !== before.due) patch.body = writeDue(issue.body, after.due);
+  let body = issue.body;
+  if (after.due !== before.due) body = writeDue(body, after.due);
+  if (peopleChanged) body = writeWith(body, after.assignee, after.helpers || [], after.equal || []);
+  if (body !== issue.body) patch.body = body;
   if (after.phase !== before.phase) patch.milestone = after.phase || null;
   return patch;
 }

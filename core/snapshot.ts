@@ -2,8 +2,8 @@
 // GitHub is the only store: issues are tasks, milestones are phases, comments with crew markers are notes and
 // requests. Who did something is always the GitHub author, never what a marker claims.
 import { andList, voidOffers, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
-import { login as bare, readChecklist, readDue, readMarker, stripMarkers } from './markers';
-import type { Activity, Checks, Clash, Detail, Person, PR, Snapshot } from './types';
+import { login as bare, readChecklist, readDue, readMarker, readWith, stripMarkers } from './markers';
+import type { Activity, Checks, Clash, Detail, DonePR, Person, PR, Snapshot } from './types';
 import type { GitHub, Repo } from './gh';
 
 export const PALETTE = ['#8fb8e8', '#9fd0b4', '#d9a6c4', '#e0c08a', '#7fd3d6', '#b8d08f', '#ee9a86', '#cfd6df'];
@@ -58,6 +58,9 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!) {
         ... on ReopenedEvent { createdAt actor { login } }
         ... on LabeledEvent { createdAt actor { login } label { name } }
       } }
+    } }
+    donePrs: pullRequests(first: 20, states: [MERGED, CLOSED], orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
+      number title headRefName merged mergedAt closedAt author { login } mergedBy { login }
     } }
     pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
       number title isDraft headRefName body createdAt updatedAt
@@ -179,6 +182,13 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   const activity: Activity[] = [];
   const notes: Note[] = [];
 
+  // The owner and helpers of a task from its GitHub assignees and its crew:with line (when it has helpers).
+  const whoIsOn = (assignees: string[], w: ReturnType<typeof readWith>): Pick<Task, 'assignee' | 'helpers' | 'equal'> => {
+    const owner = (w && assignees.find((a) => lower(a) === lower(w.owner))) || assignees[0] || null;
+    const helpers = assignees.filter((a) => a !== owner);
+    const equal = helpers.filter((h) => w?.equal.some((e) => lower(e) === lower(h)));
+    return { assignee: owner, ...(helpers.length ? { helpers } : {}), ...(equal.length ? { equal } : {}) };
+  };
   for (const i of issues) {
     if (i.labels.nodes.some((l: any) => l.name === BOARD_LABEL)) continue;
     const labels: string[] = i.labels.nodes.map((l: any) => l.name);
@@ -227,11 +237,11 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
 
     const area = labels.find((l) => l.startsWith('area:'))?.slice(5) || '';
     tasks.push({
-      number: i.number, title: i.title, assignee: assignees[0] || null, due: readDue(i.body), phase: i.milestone?.number ?? 0, area, state,
+      ...whoIsOn(assignees, readWith(i.body)),
+      number: i.number, title: i.title, due: readDue(i.body), phase: i.milestone?.number ?? 0, area, state,
       createdBy: canon(i.author?.login) || undefined, body: stripMarkers(i.body || '').replace(/^\s*[-*] \[( |x|X)\] .+$/gm, '').trim(),
       checklist: readChecklist(i.body), history, branch: pr?.headRefName, pr: pr?.number, offer, updatedAt: i.updatedAt,
       ...(declined ? { declined } : {}), ...(state === 'done' && i.closedAt ? { closedAt: i.closedAt } : {}),
-      ...(assignees.length > 1 ? { shared: assignees } : {}),
     });
   }
 
@@ -279,6 +289,12 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   const people = new Map<string, Person>();
   members.forEach((m, idx) => people.set(lower(m.login), { login: m.login, name: m.name, role: m.role, colour: profileOf.get(lower(m.login))?.colour || PALETTE[idx % PALETTE.length], state: 'idle', lastPush: '', issue: null, area: [].concat((cfg!.people[idx].area as any) || []).join(', '), files: [], pr: null, lastCommit: null, avatar: `https://avatars.githubusercontent.com/${encodeURIComponent(m.login)}?size=80` }));
   const staleMs = (cfg?.staleDays || 2) * 86400000;
+
+  const donePrs: DonePR[] = (r.donePrs?.nodes || []).map((p: any) => ({
+    number: p.number, title: p.title, merged: Boolean(p.merged), when: p.mergedAt || p.closedAt,
+    by: canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName))! : canon(p.author?.login) || p.author?.login || '?',
+    ...(p.mergedBy?.login ? { mergedBy: canon(p.mergedBy.login) || p.mergedBy.login } : {}),
+  })).sort((a: DonePR, b: DonePR) => b.when.localeCompare(a.when));
 
   for (const p of prsRaw) {
     const by = canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName))! : canon(p.author?.login) || p.author?.login || '?';
@@ -335,7 +351,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   activity.sort((a, b) => a.ago - b.ago);
 
   const snap: Snapshot = {
-    repo, me: canon(me) || me, today, team: [...people.values()], tasks: voidOffers(tasks, { today, team: members, phases }), notes, phases, prs, clashes, detail,
+    repo, me: canon(me) || me, today, team: [...people.values()], tasks: voidOffers(tasks, { today, team: members, phases }), notes, phases, prs, donePrs, clashes, detail,
     activity: activity.slice(0, 40), planDoc: r.plan?.text || '', branches: (r.refs?.nodes || []).map((b: any) => b.name), board: boardIssue?.number ?? null, problems,
   };
   return { snap, raw };

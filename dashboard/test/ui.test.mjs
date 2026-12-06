@@ -262,7 +262,14 @@ for (const w of [1440, 390, 700]) {
   check('phases: remove asks first', (await page.locator('.confirm').textContent()).includes('tasks stay, with no phase'));
   await page.click('.confirm button:has-text("Remove phase")');
   await page.waitForTimeout(300);
-  check('phases: removed, its tasks wait under No phase', (await page.locator('h2:text-is("Launch beta")').count()) === 0 && (await page.locator('h2:text-is("No phase")').count()) === 1);
+  check('phases: removed, its tasks wait under No phase', (await page.locator('h2:text-is("Launch beta")').count()) === 0 && (await page.locator('h2:text-is("Not in a phase yet")').count()) === 1);
+  check('phases: the no-phase list sits under the phases, open tasks only', (await page.locator('.phase-cols .unphased').count()) === 0 && (await page.locator('.unphased .mini-card').count()) === 4);
+  check('roadmap: one row per phase', (await page.locator('.tl-row').count()) === 2);
+  await page.evaluate(() => { location.hash = "prs/history"; }); await page.waitForTimeout(300);
+  check('prs: history tab lists merged and closed', (await page.locator('#pr-history').count()) === 1 && (await page.locator('.rows li').count()) === 4);
+  await page.evaluate(() => { location.hash = "mine"; }); await page.waitForTimeout(300);
+  check('helpers: Jon sees who helps on his task', ((await page.locator('#task-12 .row-main > span').textContent()) || '').startsWith('with Amira'));
+  await page.evaluate(() => { location.hash = 'plan'; }); await page.waitForTimeout(300);
   await page.click('.plan-doc button:has-text("Edit")');
   await page.fill('#plan-text', '# Changed');
   await page.click('button:has-text("Save plan")');
@@ -294,7 +301,7 @@ for (const w of [1440, 390, 700]) {
   check('overview: no Customise', (await page.locator('text=Customise').count()) === 0);
   check('overview: greeting', /^(Morning|Afternoon|Evening), Amira\.$/.test((await page.locator('.today-hi').textContent()) || ''));
   check('overview: away line in the sample team', ((await page.locator('.today-away').textContent()) || '').startsWith('Since '));
-  check('overview: 3 numbers in the band', (await page.locator('.today .tile').count()) === 3);
+  check('overview: 3 numbers in the band', (await page.locator('.today-band .tile').count()) === 3);
   const steps = async () => page.locator('.setup-list li').count();
   const before = await steps();
   check('setup: shows for a member with steps left', before >= 1, String(before));

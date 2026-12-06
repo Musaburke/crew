@@ -1,6 +1,6 @@
 // Every change a person can make in the dashboard, by name. The page runs it on what it shows (instant answer,
 // confirm boxes); the server runs the same one again on fresh GitHub data before writing anything.
-import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setPhase, setPlanDoc, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
+import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
 
 export type ActionInput =
   | { name: 'assign'; n: number; to: string | null }
@@ -16,6 +16,8 @@ export type ActionInput =
   | { name: 'removePhase'; n: number }
   | { name: 'setState'; n: number; state: TaskState }
   | { name: 'tick'; n: number; index: number; done: boolean }
+  /** Everyone working on the task besides its owner, and which of them are equal to the owner. */
+  | { name: 'setHelpers'; n: number; helpers: string[]; equal: string[] }
   | { name: 'deleteNote'; id: string }
   | { name: 'markRead'; id: string; read: boolean }
   | { name: 'react'; id: string; on: boolean }
@@ -44,6 +46,7 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
     case 'postNote': return onNotes(b, postNote(b.notes, { text: a.text, to: a.to, about: a.about, replyTo: a.replyTo }, actor, b.tasks, ctx));
     case 'setState': return onTasks(b, setState(b.tasks, a.n, a.state, actor, ctx, confirmed));
     case 'tick': return onTasks(b, tick(b.tasks, a.n, a.index, a.done, actor, ctx));
+    case 'setHelpers': return onTasks(b, setHelpers(b.tasks, a.n, { helpers: a.helpers, equal: a.equal }, actor, ctx));
     case 'deleteNote': return onNotes(b, deleteNote(b.notes, a.id, actor, ctx));
     case 'markRead': return onNotes(b, markRead(b.notes, a.id, a.read, actor));
     case 'react': {
@@ -122,6 +125,11 @@ export function parseAction(x: unknown): ActionInput | null {
     case 'tick': { const index = num(o.index); return n !== null && index !== null && index < 500 && typeof o.done === 'boolean' ? { name: 'tick', n, index, done: o.done } : null; }
     case 'deleteNote': { const i = id(o.id); return i ? { name: 'deleteNote', id: i } : null; }
     case 'markRead': { const i = id(o.id); return i && typeof o.read === 'boolean' ? { name: 'markRead', id: i, read: o.read } : null; }
+    case 'setHelpers': {
+      const list = (v: unknown) => (Array.isArray(v) && v.length <= 8 && v.every((x) => typeof x === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(x)) ? (v as string[]) : null);
+      const helpers = list(o.helpers), equal = list(o.equal);
+      return n !== null && helpers && equal ? { name: 'setHelpers', n, helpers, equal } : null;
+    }
     case 'react': { const i = id(o.id); return i && typeof o.on === 'boolean' ? { name: 'react', id: i, on: o.on } : null; }
     case 'setProfile': {
       const display = str(o.display, 200), colour = o.colour === null ? null : typeof o.colour === 'string' && /^#[0-9a-f]{6}$/i.test(o.colour) ? o.colour : undefined;
@@ -150,6 +158,7 @@ export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: 
     case 'setPhase': return t && t.phase ? { name: 'setPhase', n: a.n, phase: t.phase } : null;
     case 'setState': return t ? { name: 'setState', n: a.n, state: t.state } : null;
     case 'tick': return { name: 'tick', n: a.n, index: a.index, done: !a.done };
+    case 'setHelpers': return t ? { name: 'setHelpers', n: a.n, helpers: t.helpers || [], equal: t.equal || [] } : null;
     case 'markRead': return { name: 'markRead', id: a.id, read: !a.read };
     case 'react': return { name: 'react', id: a.id, on: !a.on };
     case 'postNote': return madeId ? { name: 'deleteNote', id: madeId } : null;

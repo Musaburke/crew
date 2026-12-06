@@ -86,6 +86,9 @@ Say "open the dashboard" and Claude opens it in your browser: Overview, your tas
 - The written project plan is `docs/plan.md`. Leads edit it on the Plan page (one commit to `main`, or a pull request if `main` is protected), and **History** shows every earlier version and what each save changed, with Restore for leads.
 - Overview opens on a Today band in your own colours: what needs you, what the team did since you were last here, and the numbers.
 - Notes: a Team tab keeps everything said to the whole team (Decisions only is one tick away), a search box finds old notes, a note can go to several people at once, and 👍 says "seen, agreed" without a reply.
+- Several people can work on one task: the owner adds helpers, who see it in their My tasks. Tick "Same rights" and a helper can change its status, date and checklist too; only the owner or a lead hands the task itself on.
+- The roadmap gives each phase its own row, tasks in no phase sit in a list under the phases (done ones behind "Show done"), and Pull requests has a History tab of merged and closed ones.
+- The tour runs on a sample team, so every page has something to show, then brings you back to your own dashboard.
 - Leads can rename a phase, move its deadline or remove it from the Plan page (its tasks stay, with no phase). Saving the plan or changing a phase offers Undo.
 - On a keyboard, press `?` for shortcuts: `1` to `8` open the pages, `/` searches tasks.
 - GitHub is the only store: tasks are issues, phases are milestones, notes are comments on a pinned "crew board" issue.

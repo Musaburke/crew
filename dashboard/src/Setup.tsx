@@ -15,8 +15,8 @@ export const showSetup = (repoKey: string) => { const v = read(repoKey); delete 
 /** crew's own housekeeping issues (setting crew up, moving to a new version) aren't the team's work. */
 const crewChore = (t: Task) => /^(set up crew|update crew to|move to crew|crew:)/i.test(t.title.trim());
 
-export function Setup({ me, team, phases, tasks, repoKey, phone, coloursChosen, go, openColours }: {
-  me: { login: string; role: 'lead' | 'member' }; team: Person[]; phases: Phase[]; tasks: Task[]; repoKey: string; phone: boolean; coloursChosen: boolean;
+export function Setup({ me, team, phases, planWritten, tasks, repoKey, phone, coloursChosen, go, openColours }: {
+  me: { login: string; role: 'lead' | 'member' }; team: Person[]; phases: Phase[]; planWritten: boolean; tasks: Task[]; repoKey: string; phone: boolean; coloursChosen: boolean;
   go: (r: string) => void; openColours: () => void;
 }) {
   const [local, setLocal] = useState<Record<string, boolean>>(() => read(repoKey));
@@ -26,12 +26,16 @@ export function Setup({ me, team, phases, tasks, repoKey, phone, coloursChosen, 
   const phoneStep: Step = { key: 'phone', title: 'Put crew on your phone', text: 'Open this page on your phone, then Share › Add to Home Screen.', done: Boolean(local.phone), action: 'Done that', run: () => mark('phone') };
   const steps: Step[] = lead ? [
     { key: 'team', title: 'Your team is in', text: team.length > 1 ? `${team.length} people on the board.` : 'Just you so far. Invite teammates to the repo on GitHub, then tell Claude “add them to crew”.', done: team.length > 1, action: 'See members', run: () => go('members') },
-    { key: 'plan', title: 'Plan the phases', text: 'The big stages and their deadlines. Or tell Claude roughly what you’re building and by when.', done: phases.length > 0, action: 'Open plan', run: () => go('plan') },
+    // Two parts in one step, and the words say which part is still missing.
+    { key: 'plan', title: 'Write the plan and add a first phase', done: planWritten && phases.length > 0, action: 'Open plan', run: () => go('plan'),
+      text: planWritten && !phases.length ? 'Plan written ✓. Now add a first phase: a name and a deadline.'
+        : !planWritten && phases.length ? 'First phase added ✓. Now write the plan: what you’re building and why.'
+        : 'Both are on the Plan page: the plan in words, then phases with deadlines. Or tell Claude roughly what you’re building and by when.' },
     { key: 'tasks', title: 'Add the first tasks', text: 'A few small tasks so people can pick something up.', done: work.length >= 3, action: 'Open tasks', run: () => go('tasks') },
     ...(phone ? [phoneStep] : []),
   ] : [
     { key: 'colours', title: 'Pick your colours', text: 'So the team can spot you at a glance.', done: coloursChosen, action: 'Choose', run: openColours },
-    { key: 'task', title: 'Take your first task', text: work.some((t) => t.state !== 'done' && !t.assignee) ? 'Grab a free one here, or just ask Claude “what should I work on?”.' : 'No free tasks yet. Tell Claude what you want to build: it sets the task up for you.', done: work.some((t) => t.assignee === me.login), action: 'Free tasks', run: () => go('tasks/unassigned') },
+    { key: 'task', title: 'Take your first task', text: work.some((t) => t.state !== 'done' && !t.assignee) ? 'Grab a free one here, or just ask Claude “what should I work on?”.' : 'No free tasks yet. Tell Claude what you want to build: it sets the task up for you.', done: work.some((t) => t.assignee === me.login || t.helpers?.includes(me.login)), action: 'Free tasks', run: () => go('tasks/unassigned') },
     ...(phone ? [phoneStep] : []),
   ];
   const left = steps.filter((s) => !s.done).length;
