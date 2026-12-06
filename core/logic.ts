@@ -27,6 +27,8 @@ export interface Note {
   handoff?: { done: string; next: string; watch: string }; claude?: boolean;
   /** A reply points at the note it answers (always the first note of the thread: one level only). */
   replyTo?: string;
+  /** The id crew gave a note written from the command line or a handoff, so a retry never posts it twice. */
+  cid?: string;
   /** Deleted notes stay as a placeholder, so their replies still have a home. */
   deleted?: boolean; deletedBy?: string;
   /** Who has marked it read (a 👀 reaction on GitHub). */

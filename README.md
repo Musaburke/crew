@@ -46,6 +46,7 @@ You don't type crew commands: ask Claude in plain words and it runs the right on
 | `status` | Who is on what, clashes, reviews waiting, up next |
 | `start` | Clash check, claim, branch, draft PR. Resumes your own paused work |
 | `pause` | Push and leave a Done / Next / Watch out note on the issue |
+| `note` | "Tell Sayed the API changed": a note on the crew board. A note to one person pings them on GitHub |
 | `finish` | Write decisions to `docs/`, merge the latest main, run your checks, mark the PR ready, ask for review |
 | `review` | Review a teammate's PR against the issue and the shared notes |
 | `merge` | Squash-merge your approved, green PR. `--urgent` skips the approval and flags it to everyone |
@@ -63,6 +64,12 @@ Say "open the dashboard" and Claude opens it in your browser: Overview, your tas
 - GitHub is the only store: tasks are issues, phases are milestones, notes are comments on a pinned "crew board" issue.
 - Every change is checked against the team's rules again on fresh GitHub data before it's written, so nobody overwrites someone else's change.
 - Leads (`leads` in `crew.json`) can hand out any task and change the plan; everyone else changes their own work.
+
+## Handoffs and notes
+
+- **Handoffs write themselves.** When a chat that did work on a task branch ends, crew posts a handoff to the crew board from git alone (no model, no tokens): Done (this chat's commits), Next and Watch out (two lines Claude keeps as it works), Changed files, and files not committed yet. At most one per task per hour: a newer chat adds to the last one.
+- **Notes reach the right person.** A note to one person @mentions them, so GitHub notifies them; notes to everyone and handoffs mention nobody. Unread notes show as `✉ N` in the status line, and Claude mentions a new one once.
+- **Nothing is lost offline.** A note or handoff that can't be posted waits in an outbox and is sent at the next chat start, never twice.
 
 ## crew.json
 

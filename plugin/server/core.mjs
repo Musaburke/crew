@@ -1193,6 +1193,9 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		const readBy = [...eyes.keys()].filter((l) => isTeam(l) && l !== lower(who)).map((l) => canon(l));
 		const deleted = m.attrs.deleted === "1";
 		const replyTo = /^\d{1,15}$/.test(m.attrs.reply || "") ? m.attrs.reply : void 0;
+		const body = rest.join("\n").trim();
+		const handoff = kind === "handoff" && !deleted ? readHandoff(body) : void 0;
+		const cid = /^[a-z0-9]{6,32}$/.test(m.attrs.cid || "") ? m.attrs.cid : void 0;
 		notes.push({
 			id,
 			kind,
@@ -1200,9 +1203,11 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			to,
 			about: m.attrs.about || void 0,
 			title: deleted ? "" : first.trim().slice(0, 90) || "Note",
-			text: deleted ? "" : rest.join("\n").trim(),
+			text: deleted ? "" : body,
 			ago: minutesAgo(c.createdAt, now),
 			...m.attrs.by === "claude" ? { claude: true } : {},
+			...handoff ? { handoff } : {},
+			...cid ? { cid } : {},
 			...replyTo ? { replyTo } : {},
 			...readBy.length ? { readBy } : {},
 			...deleted ? {
@@ -1359,6 +1364,19 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		},
 		raw
 	};
+}
+/** A handoff's three parts, from lines that start "Done:", "Next:" and "Watch out:". Changed and Uncommitted lines
+* join Done and Watch out, so the dashboard's three headings hold everything. */
+function readHandoff(text) {
+	const get = (label) => new RegExp(`^${label}:\\s*(.*)$`, "mi").exec(text)?.[1].trim() || "";
+	const done = [get("Done"), get("Changed") && `Changed: ${get("Changed")}`].filter(Boolean).join(" · ");
+	const watch = [get("Watch out"), get("Uncommitted") && `Not committed yet: ${get("Uncommitted")}`].filter(Boolean).join(" · ");
+	const next = get("Next");
+	return done || next || watch ? {
+		done: done || "—",
+		next: next || "—",
+		watch: watch || "Nothing."
+	} : void 0;
 }
 // ../core/actions.ts
 var onTasks = (b, r) => r.ok ? {
@@ -1799,6 +1817,123 @@ async function perform(gh, repo, a, opts = {}) {
 		}
 	}
 }
+async function postOnce(gh, repo, n, opts = {}) {
+	if (!/^[a-z0-9]{6,32}$/.test(n.cid)) return {
+		ok: false,
+		error: "A note needs a proper id."
+	};
+	const { snap, raw } = await readSnapshot(gh, repo, opts.now);
+	const already = snap.notes.find((x) => x.cid === n.cid);
+	if (already) return {
+		ok: true,
+		activity: "already posted",
+		id: already.id
+	};
+	if (!raw.config) return {
+		ok: false,
+		error: "This repo has no crew.json yet."
+	};
+	const members = membersOf(raw.config, raw.admins, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])));
+	const me = members.find((m) => m.login.toLowerCase() === snap.me.toLowerCase());
+	if (!me) return {
+		ok: false,
+		error: `You (${snap.me}) aren’t in this repo’s crew.json. Ask a lead to add you.`
+	};
+	const actor = {
+		login: me.login,
+		role: me.role
+	};
+	const ctx = {
+		today: snap.today,
+		team: members,
+		phases: snap.phases,
+		now: new Date(opts.now ?? Date.now()).toISOString(),
+		branches: snap.branches
+	};
+	const text = n.text.replace(/\r\n?/g, "\n").trim();
+	if (n.kind === "handoff") {
+		if (!text || text.length > 8e3) return {
+			ok: false,
+			error: "A handoff needs some text, up to 8000 characters."
+		};
+		const about = /^#\d{1,9}$/.test(n.about || "") ? n.about : void 0;
+		const last = snap.notes.find((x) => x.kind === "handoff" && x.claude && !x.deleted && x.who.toLowerCase() === me.login.toLowerCase() && x.about === about && x.ago < 60);
+		const body = (t) => `${marker("note", {
+			kind: "handoff",
+			to: "all",
+			about,
+			by: "claude",
+			cid: n.cid
+		})}\n${safeText(t)}`;
+		if (last) {
+			await gh.rest("PATCH", `issues/comments/${last.id}`, { body: body(mergeHandoff([last.title, last.text].join("\n"), text)) });
+			return {
+				ok: true,
+				activity: "updated the handoff",
+				id: last.id
+			};
+		}
+		const board = await ensureBoard(gh, snap.board);
+		const made = await gh.rest("POST", `issues/${board}/comments`, { body: body(text) });
+		return {
+			ok: true,
+			activity: "left a handoff",
+			id: String(made.id)
+		};
+	}
+	const r = runAction({
+		name: "postNote",
+		text,
+		to: n.to,
+		about: n.about,
+		replyTo: n.replyTo
+	}, {
+		tasks: snap.tasks,
+		notes: snap.notes,
+		phases: snap.phases
+	}, actor, ctx);
+	if (!r.ok) return {
+		ok: false,
+		error: r.error || "That note isn’t allowed."
+	};
+	const note = r.value.notes[0];
+	const board = await ensureBoard(gh, snap.board);
+	const ping = note.to !== "all" ? `@${note.to} ` : "";
+	const made = await gh.rest("POST", `issues/${board}/comments`, { body: `${marker("note", {
+		kind: "note",
+		to: note.to,
+		about: note.about,
+		reply: note.replyTo,
+		cid: n.cid
+	})}\n${ping}${safeText([note.title, note.text].filter(Boolean).join("\n"))}` });
+	return {
+		ok: true,
+		activity: r.activity,
+		id: String(made.id)
+	};
+}
+/** Two chats' handoffs on one task within the hour become one: commits and changed files add up, Next and Watch out
+* come from the newer chat unless it wrote none, and Uncommitted is always the newer (it is what is left now). */
+function mergeHandoff(older, newer) {
+	const LABELS = [
+		"Done",
+		"Next",
+		"Watch out",
+		"Changed",
+		"Uncommitted"
+	];
+	const parse = (t) => Object.fromEntries(LABELS.map((l) => [l, new RegExp(`^${l}:\\s*(.*)$`, "mi").exec(t)?.[1].trim() || ""]));
+	const a = parse(older), b = parse(newer);
+	const empty = (v) => !v || /^(no commits this chat|not written down|nothing noted)/.test(v);
+	const out = {
+		Done: empty(a.Done) ? b.Done : empty(b.Done) ? a.Done : `${a.Done}; ${b.Done}`,
+		Next: empty(b.Next) ? a.Next || b.Next : b.Next,
+		"Watch out": empty(b["Watch out"]) ? a["Watch out"] || b["Watch out"] : b["Watch out"],
+		Changed: [...new Set([a.Changed, b.Changed].filter(Boolean).flatMap((v) => v.split(", ")))].join(", "),
+		Uncommitted: b.Uncommitted
+	};
+	return [newer.split("\n")[0], ...LABELS.filter((l) => out[l]).map((l) => `${l}: ${out[l].slice(0, 600)}`)].join("\n");
+}
 /** The crew board's number, making and pinning it first if the team has none yet. */
 async function ensureBoard(gh, board) {
 	if (board) return board;
@@ -1827,4 +1962,4 @@ function issuePatch(before, after, issue) {
 	if (after.phase !== before.phase) patch.milestone = after.phase || null;
 	return patch;
 }
-export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, readChecklist, readDue, readMarker, readMarkers, readSnapshot, reverseOf, runAction, stripMarkers, writeDue, writeTick };
+export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, stripMarkers, writeDue, writeTick };

@@ -27,6 +27,7 @@ if (root && loadConfig(root)) {
     const child = spawn(process.execPath, [path.join(here, 'crew.mjs'), 'refresh'], { cwd: root, detached: true, stdio: 'ignore', env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
     child.unref();
   }
-  out.push(line(s));
+  const box = readCache(root, 'outbox.json');
+  out.push(line(s) + (Array.isArray(box) && box.length ? ` · outbox ${box.length}` : ''));
 }
 process.stdout.write(out.join('\n'));
