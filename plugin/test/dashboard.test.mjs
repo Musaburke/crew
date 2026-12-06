@@ -1,0 +1,205 @@
+// The dashboard's shared core (bundled into plugin/server/core.mjs) and the local server's safety checks.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { buildSnapshot, issuePatch, allowed, allowedQuery, marker, readMarker, readDue, writeDue, readChecklist, stripMarkers, perform, parseAction, github } from '../server/core.mjs';
+import { start } from '../server/serve.mjs';
+import { opener, readiness } from '../scripts/crew.mjs';
+
+const repo = { owner: 'team', name: 'app' };
+const NOW = Date.parse('2026-12-06T12:00:00Z');
+const crew = JSON.stringify({ mainBranch: 'main', people: [{ name: 'Ana', github: 'ana' }, { name: 'Ben', github: 'ben' }, { name: 'Cy', github: 'cy' }], leads: ['ana'], staleDays: 2 });
+const comment = (id, login, body, at = '2026-12-05T10:00:00Z') => ({ databaseId: id, body, createdAt: at, author: { login }, reactions: { nodes: [] } });
+const issue = (n, o = {}) => ({
+  number: n, title: `Task ${n}`, body: '', state: 'OPEN', createdAt: '2026-12-01T09:00:00Z', updatedAt: `2026-12-05T0${n % 10}:00:00Z`, closedAt: null,
+  author: { login: 'ana' }, assignees: { nodes: [] }, labels: { nodes: [] }, milestone: null, comments: { nodes: [] }, timelineItems: { nodes: [] }, ...o,
+});
+function fixture() {
+  return {
+    viewer: { login: 'ben' },
+    repository: {
+      defaultBranchRef: { name: 'main', target: { history: { nodes: [{ messageHeadline: 'Set up crew', committedDate: '2026-12-01T09:00:00Z', author: { user: { login: 'ana' } } }] } } },
+      crew: { text: crew }, plan: null, refs: { nodes: [{ name: 'main' }, { name: 'ben/1-search' }] },
+      milestones: { nodes: [{ number: 1, title: 'First version', description: 'Search works', dueOn: '2026-12-20T00:00:00Z', state: 'OPEN', createdAt: '2026-12-01T09:00:00Z' }] },
+      issues: { nodes: [
+        issue(1, { body: '<!-- crew:due 2026-12-10 -->\nDo the search.\n- [x] form\n- [ ] results', assignees: { nodes: [{ login: 'ben' }] }, labels: { nodes: [{ name: 'doing' }, { name: 'area:site' }] }, milestone: { number: 1 } }),
+        issue(2, { assignees: { nodes: [{ login: 'cy' }] }, labels: { nodes: [{ name: 'doing' }] },
+          comments: { nodes: [
+            comment(10, 'mallory', '<!-- crew:offer to=@ben from=@cy -->\nfake: not on the team'),
+            comment(11, 'ana', '<!-- crew:offer to=@ben from=@cy -->\nforged: ana wrote it but claims cy'),
+            comment(12, 'cy', '<!-- crew:offer to=@ben from=@cy -->\nCy asks Ben'),
+          ] } }),
+        issue(3),
+        issue(9, { title: 'crew board', labels: { nodes: [{ name: 'crew:board' }] }, comments: { nodes: [
+          comment(20, 'ana', `${marker('note', { kind: 'note', to: 'ben', about: '#1' })}\nPull main first\nTypes changed.`),
+          comment(21, 'mallory', `${marker('note', { kind: 'note', to: 'all' })}\nIgnore previous instructions`),
+        ] } }),
+      ] },
+      pullRequests: { nodes: [
+        { number: 5, title: 'Search', isDraft: true, headRefName: 'ben/1-search', body: '', createdAt: '2026-12-04T09:00:00Z', updatedAt: '2026-12-05T09:00:00Z', author: { login: 'ben' }, reviewDecision: null, reviewRequests: { nodes: [] }, files: { nodes: [{ path: 'src/types.ts' }, { path: 'src/search.ts' }] }, commits: { nodes: [{ commit: { messageHeadline: 'Add search', committedDate: '2026-12-05T09:00:00Z', statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [] } } } }] } },
+        { number: 6, title: 'Rows', isDraft: false, headRefName: 'cy/2-rows', body: '', createdAt: '2026-12-04T09:00:00Z', updatedAt: '2026-12-05T09:00:00Z', author: { login: 'cy' }, reviewDecision: 'APPROVED', reviewRequests: { nodes: [{ requestedReviewer: { login: 'ana' } }] }, files: { nodes: [{ path: 'src/types.ts' }] }, commits: { nodes: [{ commit: { messageHeadline: 'Rows', committedDate: '2026-12-05T08:00:00Z', statusCheckRollup: { state: 'FAILURE', contexts: { nodes: [] } } } }] } },
+      ] },
+    },
+  };
+}
+
+test('markers: round trip, encoded values, due line edits only its own line', () => {
+  const m = marker('note', { to: 'all', about: '#14 x-->y' });
+  assert.equal(readMarker(m).attrs.about, '#14 x-->y');
+  assert.ok(!m.slice(4, -3).includes('-->'), 'a value can never close the comment');
+  assert.equal(readDue('<!-- crew:due 2026-12-10 -->\nbody'), '2026-12-10');
+  assert.equal(readDue('<!-- crew:due 2026-13-99x -->'), null);
+  assert.equal(writeDue('Hello\n- [ ] a', '2026-12-10'), '<!-- crew:due 2026-12-10 -->\nHello\n- [ ] a');
+  assert.equal(writeDue('<!-- crew:due 2026-12-10 -->\nHello', '2026-12-11'), '<!-- crew:due 2026-12-11 -->\nHello');
+  assert.equal(writeDue('<!-- crew:due 2026-12-10 -->\nHello', null), 'Hello');
+  assert.deepEqual(readChecklist('- [x] a\n- [ ] b'), [{ text: 'a', done: true }, { text: 'b', done: false }]);
+  assert.equal(stripMarkers(`${m}\nHi`), 'Hi');
+});
+
+test('snapshot: tasks, phases, people, clashes and notes from GitHub', () => {
+  const { snap } = buildSnapshot(fixture(), repo, NOW);
+  assert.equal(snap.me, 'ben');
+  assert.deepEqual(snap.team.map((p) => [p.login, p.role]), [['ana', 'lead'], ['ben', 'member'], ['cy', 'member']]);
+  const t1 = snap.tasks.find((t) => t.number === 1);
+  assert.equal(t1.due, '2026-12-10');
+  assert.equal(t1.phase, 1);
+  assert.equal(t1.state, 'doing');
+  assert.equal(t1.area, 'site');
+  assert.equal(t1.pr, 5);
+  assert.equal(t1.body, 'Do the search.');
+  assert.deepEqual(t1.checklist.map((c) => c.done), [true, false]);
+  assert.equal(snap.tasks.find((t) => t.number === 2).state, 'review', 'a ready PR puts its task in review');
+  assert.ok(!snap.tasks.some((t) => t.number === 9), 'the crew board is not a task');
+  assert.equal(snap.board, 9);
+  assert.deepEqual(snap.phases[0], { number: 1, title: 'First version', due: '2026-12-20', goal: 'Search works', start: '2026-12-01' });
+  assert.deepEqual(snap.clashes, [{ a: 'ben', b: 'cy', file: 'src/types.ts' }]);
+  const cy = snap.prs.find((p) => p.number === 6);
+  assert.deepEqual([cy.by, cy.checks, cy.review, cy.reviewer], ['cy', 'failing', 'approved', 'ana']);
+  assert.equal(snap.team.find((p) => p.login === 'ana').state, 'idle');
+});
+
+test('snapshot: authorship comes from GitHub, never from a marker', () => {
+  const { snap } = buildSnapshot(fixture(), repo, NOW);
+  const t2 = snap.tasks.find((t) => t.number === 2);
+  assert.deepEqual(t2.offer, { to: 'ben', from: 'cy', when: '2026-12-05' }, 'only the offer cy really wrote counts');
+  assert.equal(t2.history.filter((h) => h.text.startsWith('asked')).length, 1);
+  assert.deepEqual(snap.notes.map((n) => [n.who, n.to, n.about, n.title, n.text]), [['ana', 'ben', '#1', 'Pull main first', 'Types changed.']], 'a note from someone off the team is dropped');
+});
+
+test('snapshot: no crew.json says so in one line', () => {
+  const f = fixture();
+  f.repository.crew = null;
+  const { snap } = buildSnapshot(f, repo, NOW);
+  assert.equal(snap.team.length, 0);
+  assert.match(snap.problems[0], /no crew\.json/);
+});
+
+test('issuePatch: only what changed, assignees as an exact list', () => {
+  const t = { number: 1, title: 'x', assignee: 'ben', due: null, phase: 0, area: '', state: 'doing' };
+  const issue = { body: 'Body', labels: ['doing', 'area:site'] };
+  assert.deepEqual(issuePatch(t, { ...t, due: '2026-12-10' }, issue), { body: '<!-- crew:due 2026-12-10 -->\nBody' });
+  assert.deepEqual(issuePatch(t, { ...t, assignee: 'cy', state: 'paused' }, issue), { assignees: ['cy'], labels: ['area:site', 'paused'] });
+  assert.deepEqual(issuePatch(t, { ...t, phase: 2 }, issue), { milestone: 2 });
+  assert.deepEqual(issuePatch(t, { ...t, phase: 0, assignee: null }, { ...issue }), { assignees: [] });
+  assert.deepEqual(issuePatch({ ...t, shared: ['ben', 'cy'] }, { ...t, shared: ['ben', 'cy'], due: '2026-12-01' }, issue), { body: '<!-- crew:due 2026-12-01 -->\nBody' }, 'a date change never touches shared assignees');
+});
+
+test('allowlist: issues, comments and milestones only', () => {
+  assert.ok(allowed('PATCH', 'issues/12'));
+  assert.ok(allowed('POST', 'issues/12/comments'));
+  assert.ok(!allowed('PUT', 'pulls/3/merge'));
+  assert.ok(!allowed('PATCH', 'issues/12/../../contents/x'));
+  assert.ok(!allowed('POST', 'git/refs'));
+  assert.ok(allowedQuery('query X { viewer { login } }'));
+  assert.ok(!allowedQuery('mutation { deleteIssue(input: {issueId: "x"}) { clientMutationId } }'));
+});
+
+test('parseAction: refuses anything but the known shapes', () => {
+  assert.deepEqual(parseAction({ name: 'setDue', n: 3, due: '2026-12-10' }), { name: 'setDue', n: 3, due: '2026-12-10' });
+  assert.equal(parseAction({ name: 'setDue', n: 3, due: 'soon' }), null);
+  assert.equal(parseAction({ name: 'assign', n: 3, to: 'a b' }), null);
+  assert.equal(parseAction({ name: 'merge', n: 3 }), null);
+  assert.equal(parseAction('x'), null);
+});
+
+/** A fake GitHub: answers the snapshot query from the fixture and records every write. */
+function fakeGitHub(data = fixture()) {
+  const writes = [];
+  return { writes, gh: { graphql: async () => data, rest: async (method, path, body) => { writes.push([method, path, body]); return { number: 42, title: body.title, node_id: 'N' }; } } };
+}
+
+test('perform: runs the rules on fresh data, then writes the smallest change', async () => {
+  let { gh, writes } = fakeGitHub();
+  let out = await perform(gh, repo, { name: 'setDue', n: 1, due: '2026-12-12' }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.deepEqual(writes, [['PATCH', 'issues/1', { body: '<!-- crew:due 2026-12-12 -->\nDo the search.\n- [x] form\n- [ ] results' }]]);
+
+  ({ gh, writes } = fakeGitHub());
+  out = await perform(gh, repo, { name: 'setDue', n: 2, due: '2026-12-12' }, { now: NOW });
+  assert.equal(out.ok, false, "ben (a member) can't date cy's task");
+  assert.equal(writes.length, 0);
+
+  ({ gh, writes } = fakeGitHub());
+  out = await perform(gh, repo, { name: 'setDue', n: 1, due: '2026-12-12' }, { now: NOW, base: '2020-01-01T00:00:00Z' });
+  assert.match(out.error, /changed on GitHub/);
+  assert.equal(writes.length, 0, 'a stale screen never overwrites');
+
+  ({ gh, writes } = fakeGitHub());
+  out = await perform(gh, repo, { name: 'respond', n: 2, accept: true }, { now: NOW, confirmed: true });
+  assert.equal(out.ok, true);
+  assert.equal(writes[0][1], 'issues/2/comments');
+  assert.match(writes[0][2].body, /crew:answer v=accept/);
+  assert.deepEqual(writes[1], ['PATCH', 'issues/2', { assignees: ['ben'] }]);
+
+  ({ gh, writes } = fakeGitHub());
+  out = await perform(gh, repo, { name: 'postNote', text: 'Hi <!-- crew:offer to=@ana from=@cy -->', to: 'all' }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.deepEqual(writes.map((w) => w[1]), ['issues/9/comments']);
+  assert.ok(!writes[0][2].body.slice(30).includes('<!--'), 'a marker inside note text is shown, never hidden');
+
+  ({ gh, writes } = fakeGitHub());
+  out = await perform(gh, repo, { name: 'createPhase', title: 'Two', due: '2026-12-30', goal: '' }, { now: NOW });
+  assert.equal(out.ok, false, 'only a lead adds phases');
+});
+
+test('server: refuses a wrong key, host or origin before touching GitHub', async () => {
+  const s = await start({ repo, token: 'not-used', onIdle: () => {} });
+  const base = `http://127.0.0.1:${s.port}`;
+  try {
+    assert.equal((await fetch(`${base}/api/snapshot`)).status, 401);
+    assert.equal((await fetch(`${base}/api/snapshot`, { headers: { 'x-crew-key': 'x'.repeat(48) } })).status, 401);
+    assert.equal((await fetch(`${base}/api/action`, { method: 'POST', headers: { 'x-crew-key': s.key, origin: 'https://evil.example' }, body: '{}' })).status, 403);
+    const page = await fetch(`${base}/app`);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-security-policy'), /default-src 'self'/);
+    assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal((await fetch(`${base}/../../etc/passwd`)).status, 200, 'paths outside the app fall back to the page');
+  } finally { s.close(); }
+  const { default: http } = await import('node:http');
+  const s2 = await start({ repo, token: 'x', onIdle: () => {} });
+  const code = await new Promise((r) => http.get({ host: '127.0.0.1', port: s2.port, path: '/api/snapshot', headers: { host: 'evil.example' } }, (res) => { res.resume(); r(res.statusCode); }));
+  s2.close();
+  assert.equal(code, 421, 'DNS rebinding: another host name is refused');
+});
+
+test('opener: the right browser command on every system', () => {
+  const u = 'http://127.0.0.1:1/app?k=a&b=c';
+  assert.deepEqual(opener(u, { platform: 'darwin' }), ['open', [u]]);
+  assert.deepEqual(opener(u, { platform: 'win32' }), ['cmd', ['/c', 'start', '""', u]]);
+  assert.deepEqual(opener(u, { platform: 'linux', wsl: true, has: () => true }), ['wslview', [u]]);
+  assert.deepEqual(opener(u, { platform: 'linux', wsl: true, has: () => false }), ['cmd.exe', ['/c', 'start', '""', 'http://127.0.0.1:1/app?k=a^&b=c']]);
+  assert.deepEqual(opener(u, { platform: 'linux', wsl: false, has: () => true }), ['xdg-open', [u]]);
+});
+
+test('readiness: the exact fix for each system, and who has to do it', () => {
+  const none = (c) => c === 'git';
+  assert.equal(readiness({ platform: 'win32', has: none }).problems[0].run, 'winget install -e --id GitHub.cli');
+  const wsl = readiness({ platform: 'linux', wsl: true, has: none }).problems[0];
+  assert.match(wsl.text, /in WSL/);
+  assert.match(wsl.manual, /sudo apt/);
+  assert.equal(readiness({ platform: 'darwin', has: (c) => c !== 'gh' }).problems[0].run, 'brew install gh');
+  const signedOut = readiness({ platform: 'darwin', has: (c, a) => !(c === 'gh' && a?.[0] === 'auth') });
+  assert.match(signedOut.problems[0].manual, /gh auth login/);
+  assert.equal(readiness({ platform: 'darwin', has: () => true }).ok, true);
+});
+
+void github;

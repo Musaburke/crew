@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:plugin": "node build-plugin.mjs",
     "preview": "vite preview",
     "test": "node --test --experimental-strip-types test/logic.test.ts test/safety.test.ts",
     "test:ui": "node test/ui.test.mjs"

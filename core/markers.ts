@@ -1,0 +1,58 @@
+// crew's hidden markers in GitHub text: <!-- crew:kind key=value ... -->. One parser for the plugin, the local
+// server and the hosted Worker. Values are URI-encoded, so text can never close the comment or add a key.
+// Who wrote a marker always comes from GitHub (the comment author), never from the marker itself.
+
+export interface Marker { kind: string; attrs: Record<string, string>; arg?: string }
+
+const ONE = /<!--\s*crew:([a-z][a-z-]*)((?:\s+[^\s>]+)*)\s*-->/;
+const ALL = new RegExp(ONE.source, 'g');
+
+function parse(m: RegExpExecArray | RegExpMatchArray): Marker {
+  const attrs: Record<string, string> = {};
+  let arg: string | undefined;
+  for (const part of (m[2] || '').trim().split(/\s+/).filter(Boolean)) {
+    const eq = part.indexOf('=');
+    if (eq < 1) { arg ??= part; continue; }
+    try { attrs[part.slice(0, eq)] = decodeURIComponent(part.slice(eq + 1)); } catch { /* a broken value is skipped */ }
+  }
+  return { kind: m[1], attrs, ...(arg ? { arg } : {}) };
+}
+
+/** The first crew marker in a text, or null. */
+export function readMarker(text: string | null | undefined): Marker | null {
+  const m = ONE.exec(text || '');
+  return m ? parse(m) : null;
+}
+export function readMarkers(text: string | null | undefined): Marker[] {
+  return [...(text || '').matchAll(ALL)].map(parse);
+}
+
+/** Write a marker. Logins lose a leading @; every value is encoded. */
+export function marker(kind: string, attrs: Record<string, string | number | undefined> = {}, arg?: string): string {
+  const parts = Object.entries(attrs).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`);
+  return `<!-- crew:${kind}${arg ? ' ' + arg : ''}${parts.length ? ' ' + parts.join(' ') : ''} -->`;
+}
+
+/** Text with every crew marker taken out, for showing to people. */
+export const stripMarkers = (text: string) => text.replace(ALL, '').replace(/\n{3,}/g, '\n\n').trim();
+export const login = (v: string | undefined) => (v || '').replace(/^@/, '');
+
+// ---- the due date in an issue body: <!-- crew:due 2026-12-10 --> ----
+const DUE_LINE = /^[ \t]*<!--\s*crew:due(?:\s[^>]*)?-->[ \t]*\r?\n?/m;
+export function readDue(body: string | null | undefined): string | null {
+  const m = readMarkers(body).find((x) => x.kind === 'due');
+  const v = m?.arg || m?.attrs.date;
+  return v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null;
+}
+/** The body with only its due line changed (added, replaced or removed). Everything else stays byte for byte. */
+export function writeDue(body: string | null | undefined, due: string | null): string {
+  const b = body || '';
+  const line = due ? `<!-- crew:due ${due} -->` : '';
+  if (DUE_LINE.test(b)) return b.replace(DUE_LINE, line ? line + '\n' : '');
+  return line ? `${line}\n${b}` : b;
+}
+
+// ---- checklists: GitHub task-list lines ----
+export function readChecklist(body: string | null | undefined): { text: string; done: boolean }[] {
+  return [...(body || '').matchAll(/^\s*[-*] \[( |x|X)\] (.+)$/gm)].map((m) => ({ text: m[2].trim(), done: m[1] !== ' ' }));
+}

@@ -42,7 +42,7 @@ test('session start: the rules survive a long status and digest; the digest keep
   assert.ok(fitted.endsWith(FENCE_END));
   assert.equal(fitDigest(digest, 10), '');
   const src = fs.readFileSync(fileURLToPath(new URL('../scripts/session-start.mjs', import.meta.url)), 'utf8');
-  assert.match(src, /let out = `\$\{rules\}\\n\\n\$\{status\}`/, 'rules first');
+  assert.match(src, /let out = `\$\{ready\}\$\{rules\}\\n\\n\$\{status\}`/, 'rules first (after the one-line setup fix, if any)');
 });
 
 test('guard: the bypasses found in the audit are closed', () => {

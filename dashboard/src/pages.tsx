@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { addDays, assign, can, cancelOffer, createTask, respondOffer, daysBetween, historyText, phaseless, phaseStatus, planPhases, postNote, prGroup, setDue, setPhase, TITLE_MAX, type Actor, type Change, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
-import { DEMO_TODAY, type Activity, type Clash, type Note, type Person, type PR, type Task } from './demo';
+import { addDays, can, daysBetween, GOAL_MAX, historyText, phaseless, phaseStatus, planPhases, prGroup, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import type { ActionInput } from '../../core/actions';
+import { type Activity, type Clash, type Note, type Person, type PR, type Task } from './demo';
 import { Markdown } from './Markdown';
+import { store } from './store';
 import { agoWord, Avatar, checkWord, colourOf, daysUntil, dueTone, dueWord, firstName, ME, nameOf, notesForMe, PageHead, PanelHead, repoUrl, stateWords } from './shared';
 
 export type Go = (route: string, opts?: { replace?: boolean }) => void;
@@ -12,8 +14,9 @@ export type Data = { team: Person[]; prs: PR[]; clashes: Clash[]; phases: Phase[
 export type Ctx = {
   main: string; tasks: Task[]; notes: Note[]; activity: Activity[]; go: Go; sub?: string;
   actor: Actor; lctx: LCtx; flash: number | null; data: Data;
-  runTasks: (op: (current: Task[], confirmed: boolean) => Change<Task[]>, n?: number, opts?: { quiet?: boolean }) => string | null;
-  runNotes: (op: () => Change<Note[]>) => string | null;
+  /** Run one named change: checked here at once, then saved to GitHub in the real dashboard. Returns an error or null. */
+  act: (a: ActionInput, n?: number, opts?: { quiet?: boolean }) => string | null;
+  live: boolean;
   compose: { to: string; about: string; key: number } | null;
   askChange: (t: Task) => void; noteAbout: (t: Task) => void; openTask: (n: number) => void;
   opened: Set<number>; toggleOpen: (n: number) => void;
@@ -26,7 +29,7 @@ const phaseOf = (d: Data, n: number) => d.phases.find((p) => p.number === n);
 export const STATUS_TONE: Record<PhaseStatus, string> = { Done: 'done', Late: 'late', 'At risk': 'risk', 'On track': 'track', 'Not started': 'idle', 'No tasks': 'idle' };
 const inTeamList = (d: Data, login: string | null) => !login || d.team.some((p) => p.login === login);
 /** When a done task was finished: its last history line, else its due date. */
-const doneOn = (t: Task) => (t.history?.at(-1)?.when || t.due || DEMO_TODAY).slice(0, 10);
+const doneOn = (t: Task) => (t.history?.at(-1)?.when || t.due || store.snap.today).slice(0, 10);
 const RECENT_DAYS = 14;
 
 // ---- Needs you: everything waiting on the signed-in person, each with a way to act ----
@@ -37,7 +40,7 @@ export function needsYou(tasks: Task[], notes: Note[], d: Data) {
   for (const pr of d.prs) if (pr.reviewer === ME) items.push({ key: `r${pr.number}`, text: `${firstName(pr.by)} asked you to review PR #${pr.number}, ${pr.title}.`, tone: 'main', to: 'prs' });
   for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, text: `${firstName(n.who)} left you a note: ${n.title}.`, tone: 'main', to: 'notes' });
   for (const c of d.clashes) if (c.a === ME || c.b === ME) items.push({ key: `c${c.file}`, text: `You and ${firstName(c.a === ME ? c.b : c.a)} both change ${c.file.split('/').pop()}. Talk first?`, tone: 'accent', to: 'members' });
-  for (const p of d.team) if (p.state === 'stale' && p.login !== ME) items.push({ key: `s${p.login}`, text: `${p.name}’s ${p.issue.title.toLowerCase()} has had no push for 3 days.`, tone: 'accent', to: `members/${p.login}` });
+  for (const p of d.team) if (p.state === 'stale' && p.login !== ME) items.push({ key: `s${p.login}`, text: `${p.name}’s ${p.issue ? p.issue.title.toLowerCase() : 'work'} has had no push for a while.`, tone: 'accent', to: `members/${p.login}` });
   return items;
 }
 
@@ -83,8 +86,8 @@ export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
       <div className="editors">
         <span className="offer-ask">
           <span>{firstName(offer.from)} asks you to take this</span>
-          <button type="button" className="btn small" onClick={() => c.runTasks((ts) => respondOffer(ts, t.number, true, c.actor, c.lctx), t.number)}>Accept</button>
-          <button type="button" className="btn-quiet small" onClick={() => c.runTasks((ts) => respondOffer(ts, t.number, false, c.actor, c.lctx), t.number)}>Decline</button>
+          <button type="button" className="btn small" onClick={() => c.act({ name: 'respond', n: t.number, accept: true }, t.number)}>Accept</button>
+          <button type="button" className="btn-quiet small" onClick={() => c.act({ name: 'respond', n: t.number, accept: false }, t.number)}>Decline</button>
         </span>
       </div>
     );
@@ -96,28 +99,28 @@ export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
         // While a request is out, the owner sees it in place of the Who menu, with a way to take it back.
         <span className="offer-wait">
           <span>Asked {firstName(offer.to)}{offer.from === c.actor.login ? '' : ` for ${firstName(offer.from)}`}</span>
-          {canCancel && <button type="button" className="link-btn" onClick={() => c.runTasks((ts) => cancelOffer(ts, t.number, c.actor, c.lctx), t.number)}>Cancel request</button>}
+          {canCancel && <button type="button" className="link-btn" onClick={() => c.act({ name: 'cancelOffer', n: t.number }, t.number)}>Cancel request</button>}
         </span>
       )}
       {offer && owner && c.actor.role !== 'lead' ? null : assignOk ? (
         <Select label={`Who has #${t.number}`} value={t.assignee || ''}
           options={[...personOptions(c.data.team, true, c.main, undefined, owner && c.actor.role !== 'lead'), ...(former && t.assignee ? [{ value: t.assignee, label: `${t.assignee} (former member)`, hint: 'Left the team: reassign this' }] : [])]}
-          onChange={(v) => c.runTasks((ts, ok) => assign(ts, t.number, v || null, c.actor, c.lctx, ok), t.number)} />
+          onChange={(v) => c.act({ name: 'assign', n: t.number, to: v || null }, t.number)} />
       ) : takeOk ? (
-        <button type="button" className="btn small take" onClick={() => c.runTasks((ts, ok) => assign(ts, t.number, c.actor.login, c.actor, c.lctx, ok), t.number)}>Take it</button>
+        <button type="button" className="btn small take" onClick={() => c.act({ name: 'assign', n: t.number, to: c.actor.login }, t.number)}>Take it</button>
       ) : (
         <Locked reason={former ? 'This person has left the team. A lead can reassign it.' : can(c.actor, 'assign', t, c.lctx).reason}>
           {t.assignee ? `${who(t.assignee)}’s task` : 'A lead assigns this'}
         </Locked>
       )}
       {dueOk ? (
-        <DatePicker label={`Due date for #${t.number}`} value={t.due} today={DEMO_TODAY} display={(v) => (v ? dueWord(v) : 'Set date')}
+        <DatePicker label={`Due date for #${t.number}`} value={t.due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'Set date')}
           mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined}
-          onChange={(v) => c.runTasks((ts) => setDue(ts, t.number, v, c.actor, c.lctx), t.number)} />
+          onChange={(v) => c.act({ name: 'setDue', n: t.number, due: v }, t.number)} />
       ) : <span className={`due-chip ${dueTone(t.due)}`}>{dueWord(t.due)}</span>}
       {phaseOk && (
         <Select label={`Phase for #${t.number}`} value={t.phase} options={phaseOptions(c.data)} className="phase-field" placeholder="No phase"
-          onChange={(v) => c.runTasks((ts) => setPhase(ts, t.number, v, c.actor, c.lctx), t.number)} />
+          onChange={(v) => c.act({ name: 'setPhase', n: t.number, phase: v }, t.number)} />
       )}
       {!assignOk && !takeOk && t.assignee && !former && <button type="button" className="link-btn" onClick={() => c.askChange(t)}>Ask {firstName(t.assignee)}</button>}
     </div>
@@ -180,7 +183,7 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
         </Block>
         <div className="links">
           {t.state !== 'done' && <button type="button" className="btn-quiet small" onClick={() => c.noteAbout(t)}>Leave a note about this</button>}
-          <a className="btn-quiet small" href={`${repoUrl}/issues/${t.number}`}><Icon name="github" size={16} />Open on GitHub</a>
+          <a className="btn-quiet small" href={`${repoUrl()}/issues/${t.number}`}><Icon name="github" size={16} />Open on GitHub</a>
         </div>
       </div>
     </div>
@@ -228,7 +231,7 @@ export function Overview(c: Ctx) {
   const current = phases.find((p) => daysUntil(p.due) >= 0) || phases[phases.length - 1];
   const inPhase = current ? tasks.filter((t) => t.phase === current.number) : [];
   const done = inPhase.filter((t) => t.state === 'done').length;
-  const status = current ? phaseStatus(current, tasks, DEMO_TODAY, current.start) : 'No tasks';
+  const status = current ? phaseStatus(current, tasks, store.snap.today, current.start) : 'No tasks';
   const tiles = [
     { label: 'Needs you', value: items.length, to: 'overview', tone: 'accent', hint: 'Listed below' },
     { label: 'Due this week', value: week.length, to: 'mine', tone: '', hint: mineWeek === 1 ? '1 is yours' : `${mineWeek} are yours` },
@@ -286,7 +289,7 @@ export function Mine(c: Ctx) {
   const [older, setOlder] = useState(false);
   const mine = c.tasks.filter((t) => t.assignee === ME);
   const doneAll = mine.filter((t) => !open(t)).sort((a, b) => doneOn(b).localeCompare(doneOn(a)));
-  const doneShown = older ? doneAll : doneAll.filter((t) => daysBetween(doneOn(t), DEMO_TODAY) <= RECENT_DAYS);
+  const doneShown = older ? doneAll : doneAll.filter((t) => daysBetween(doneOn(t), store.snap.today) <= RECENT_DAYS);
   const groups: [string, Task[], string][] = [
     ['Asked to take', c.tasks.filter((t) => t.offer?.to === ME && open(t)), 'late'],
     ['Overdue', mine.filter((t) => open(t) && t.due && daysUntil(t.due) < 0), 'late'],
@@ -317,12 +320,12 @@ function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
   const [title, setTitle] = useState('');
   const [who, setWho] = useState('');
   const [due, setDueV] = useState<string | null>(null);
-  const [phase, setPhaseV] = useState(planPhases(c.data.phases).find((p) => daysUntil(p.due) >= 0)?.number || c.data.phases[0]?.number || 1);
+  const [phase, setPhaseV] = useState(planPhases(c.data.phases).find((p) => p.due && daysUntil(p.due) >= 0)?.number || c.data.phases[0]?.number || 0);
   const [error, setError] = useState('');
   const submit = (e: FormEvent) => {
     e.preventDefault();
     // The error shows once, here by the field, not in a toast as well.
-    const err = c.runTasks((ts) => createTask(ts, { title, assignee: who || null, due, phase }, c.actor, c.lctx), undefined, { quiet: true });
+    const err = c.act({ name: 'createTask', title, assignee: who || null, due, phase }, undefined, { quiet: true });
     if (err) setError(err);
     else onDone();
   };
@@ -333,8 +336,8 @@ function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
       <div className="new-grid">
         <label className="labelled grow"><span>Title <small className="count" aria-live="polite">{title.length > TITLE_MAX - 30 ? `${title.length} / ${TITLE_MAX}` : ''}</small></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="What needs doing?" autoFocus aria-invalid={!!error} aria-describedby={error ? 'new-err' : undefined} /></label>
         <div className="labelled"><span>Who</span><Select label="Who" value={who} options={personOptions(c.data.team, true, c.main, lead ? undefined : [c.actor.login])} onChange={setWho} /></div>
-        <div className="labelled"><span>Due</span><DatePicker label="Due date" value={due} today={DEMO_TODAY} display={(v) => (v ? dueWord(v) : 'No date')} onChange={setDueV} mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined} /></div>
-        <div className="labelled"><span>Phase</span><Select label="Phase" value={phase} options={phaseOptions(c.data)} onChange={setPhaseV} /></div>
+        <div className="labelled"><span>Due</span><DatePicker label="Due date" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'No date')} onChange={setDueV} mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined} /></div>
+        {c.data.phases.length > 0 && <div className="labelled"><span>Phase</span><Select label="Phase" value={phase} options={phaseOptions(c.data)} onChange={setPhaseV} /></div>}
       </div>
       {!lead && <p className="panel-note">As a member you can add tasks for yourself or leave them free. A lead can assign them to others.</p>}
       {error && <p className="form-error" id="new-err" role="alert">{error}</p>}
@@ -398,7 +401,7 @@ export function Tasks(c: Ctx) {
   // People not in the team list (they left, or were never added) get their own group, so nothing vanishes.
   const others = active.filter((t) => t.assignee && !inTeamList(c.data, t.assignee)).sort(byDue);
   const doneAll = shown.filter((t) => !open(t)).sort((a, b) => doneOn(b).localeCompare(doneOn(a)));
-  const doneShown = older ? doneAll : doneAll.filter((t) => daysBetween(doneOn(t), DEMO_TODAY) <= RECENT_DAYS);
+  const doneShown = older ? doneAll : doneAll.filter((t) => daysBetween(doneOn(t), store.snap.today) <= RECENT_DAYS);
   const filtering = Boolean(q || f.phase || f.late);
   return (
     <>
@@ -443,7 +446,7 @@ export function Tasks(c: Ctx) {
           <p className="panel-note">{c.actor.role === 'lead' ? 'Give one to someone, or start it in Claude with the command.' : 'Take one here, or start it in Claude with the command.'}</p>
           {free.length ? (
             <ul className="rows tasks">
-              {free.map((t) => <TaskItem key={t.number} t={t} c={c} extra={<CopyCmd text={`/crew:start ${t.number}`} />} />)}
+              {free.map((t) => <TaskItem key={t.number} t={t} c={c} extra={<CopyCmd text={`Start #${t.number} with crew`} />} />)}
             </ul>
           ) : <p className="empty">{filtering ? 'No free task matches.' : 'Every task has someone.'}</p>}
         </section>
@@ -455,7 +458,7 @@ export function Tasks(c: Ctx) {
           {doneAll.length > doneShown.length && <button type="button" className="link-btn more-btn" onClick={() => setOlder(true)}>Show {doneAll.length - doneShown.length} older</button>}
         </section>
       )}
-      <p className="demo-note">Sample data: changes stay in this tab.</p>
+      {!c.live && <p className="demo-note">Sample data: changes stay in this tab.</p>}
     </>
   );
 }
@@ -476,7 +479,7 @@ export function PRs({ main, data }: Ctx) {
   return (
     <>
       <PageHead icon="prs" title="Pull requests" desc="Reviews, checks, and what is ready to merge.">
-        <a className="btn-quiet small" href={`${repoUrl}/pulls`}><Icon name="github" size={16} />On GitHub</a>
+        <a className="btn-quiet small" href={`${repoUrl()}/pulls`}><Icon name="github" size={16} />On GitHub</a>
       </PageHead>
       {groups.map(([title, list, empty], i) => (
         <section key={title} className="panel" aria-labelledby={`pr-${i}`}>
@@ -491,7 +494,7 @@ export function PRs({ main, data }: Ctx) {
                     <span>{nameOf(pr.by)} · {pr.draft ? 'draft, still being built' : pr.review === 'approved' ? 'approved' : pr.reviewer ? `review asked from ${pr.reviewer === ME ? 'you' : firstName(pr.reviewer)}` : 'no reviewer yet'}</span>
                   </div>
                   <span className={`state ${checkWord[pr.checks][1]}`}>{checkWord[pr.checks][0]}</span>
-                  <a className="row-go" href={`${repoUrl}/pull/${pr.number}`} aria-label={`Open PR #${pr.number} on GitHub`}>›</a>
+                  <a className="row-go" href={`${repoUrl()}/pull/${pr.number}`} aria-label={`Open PR #${pr.number} on GitHub`}>›</a>
                 </li>
               ))}
             </ul>
@@ -507,7 +510,7 @@ const short = (iso: string) => new Date(iso + 'T12:00:00Z').toLocaleDateString('
 const stateIcon = (t: Task) => (t.state === 'done' ? '✓' : t.due && daysUntil(t.due) < 0 ? '!' : t.state === 'todo' ? '' : '•');
 
 function Timeline({ tasks, phases: raw }: { tasks: Task[]; phases: Phase[] }) {
-  const phases = planPhases(raw);
+  const phases = planPhases(raw.filter((p) => p.due)); // a milestone with no due date has no place on a timeline
   if (!phases.length) return null;
   const start = phases[0].start;
   const lastDue = phases[phases.length - 1].due;
@@ -516,18 +519,18 @@ function Timeline({ tasks, phases: raw }: { tasks: Task[]; phases: Phase[] }) {
   const pos = (iso: string) => Math.min(100, Math.max(0, (daysBetween(start, iso) / span) * 100));
   const MIN = 4; // a 0-day phase still gets a visible bar
   // Today outside the plan is said in words, so the line never sits on a phase it isn't in.
-  const before = daysBetween(DEMO_TODAY, start) > 0;
-  const after = daysBetween(lastDue, DEMO_TODAY) > 0;
+  const before = daysBetween(store.snap.today, start) > 0;
+  const after = daysBetween(lastDue, store.snap.today) > 0;
   return (
-    <div className="timeline" role="img" aria-label={`Timeline. Today is ${short(DEMO_TODAY)}. ` + phases.map((p) => `${p.title}: ${phaseStatus(p, tasks, DEMO_TODAY, p.start)}, deadline ${short(p.due)}`).join('. ')}>
-      {(before || after) && <p className="tl-outside">{before ? `The plan starts ${short(start)}, in ${daysBetween(DEMO_TODAY, start)} days.` : `The plan ended ${short(lastDue)}, ${daysBetween(lastDue, DEMO_TODAY)} days ago.`}</p>}
+    <div className="timeline" role="img" aria-label={`Timeline. Today is ${short(store.snap.today)}. ` + phases.map((p) => `${p.title}: ${phaseStatus(p, tasks, store.snap.today, p.start)}, deadline ${short(p.due)}`).join('. ')}>
+      {(before || after) && <p className="tl-outside">{before ? `The plan starts ${short(start)}, in ${daysBetween(store.snap.today, start)} days.` : `The plan ended ${short(lastDue)}, ${daysBetween(lastDue, store.snap.today)} days ago.`}</p>}
       <div className="tl-track">
         {phases.map((p, i) => {
           const from = pos(p.start);
           const width = Math.max(MIN, pos(p.due) - from);
           const list = tasks.filter((t) => t.phase === p.number);
           const done = list.filter((t) => t.state === 'done').length;
-          const st = phaseStatus(p, tasks, DEMO_TODAY, p.start);
+          const st = phaseStatus(p, tasks, store.snap.today, p.start);
           return (
             <div key={p.number} className={`tl-seg ${STATUS_TONE[st]}`} style={{ left: `${Math.min(from, 100 - width)}%`, width: `${width}%` }}>
               <span className="tl-bar"><span className="tl-fill" style={{ width: `${(done / Math.max(1, list.length)) * 100}%` }} /></span>
@@ -535,7 +538,7 @@ function Timeline({ tasks, phases: raw }: { tasks: Task[]; phases: Phase[] }) {
             </div>
           );
         })}
-        {!before && !after && <div className="tl-today" style={{ left: `${pos(DEMO_TODAY)}%` }}><span>Today</span></div>}
+        {!before && !after && <div className="tl-today" style={{ left: `${pos(store.snap.today)}%` }}><span>Today</span></div>}
       </div>
       <div className="tl-axis" aria-hidden="true">
         {[...new Set([start, ...phases.map((p) => p.due)])].map((d, i) => <span key={d} style={{ left: `${pos(d)}%` }}>{i === 0 ? `Start · ${short(d)}` : short(d)}</span>)}
@@ -544,15 +547,80 @@ function Timeline({ tasks, phases: raw }: { tasks: Task[]; phases: Phase[] }) {
   );
 }
 
+/** The sentence to give Claude, so planning works without knowing any command. */
+export const PLAN_ASK = 'Plan the project in crew: here is our plan. ';
+
+/** A lead adds a phase: a name, a deadline and a one-line goal. Saved as a GitHub milestone. */
+function NewPhase({ c, onDone }: { c: Ctx; onDone: () => void }) {
+  const [title, setTitle] = useState('');
+  const [due, setDueV] = useState<string | null>(null);
+  const [goal, setGoal] = useState('');
+  const [error, setError] = useState('');
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!due) { setError('Pick a deadline.'); return; }
+    const err = c.act({ name: 'createPhase', title, due, goal }, undefined, { quiet: true });
+    if (err) setError(err);
+    else onDone();
+  };
+  return (
+    <form className="panel new-task" onSubmit={submit} aria-labelledby="new-phase-title" noValidate>
+      <PanelHead id="new-phase-title" title="New phase" />
+      <div className="new-grid">
+        <label className="labelled grow"><span>Name</span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="For example: First working version" autoFocus aria-invalid={!!error} /></label>
+        <div className="labelled"><span>Deadline</span><DatePicker label="Deadline" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v).replace('Due', 'Deadline') : 'Pick a date')} onChange={(v) => { setDueV(v); setError(''); }} /></div>
+        <label className="labelled grow"><span>Goal</span><input className="text-field" value={goal} onChange={(e) => setGoal(e.target.value)} maxLength={GOAL_MAX} placeholder="What is true when this phase is done?" /></label>
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="form-actions"><button className="btn small" type="submit">Add phase</button><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button></div>
+    </form>
+  );
+}
+
+/** A new project: two ways to start, here or by telling Claude. */
+function PlanStart({ c, onAdd }: { c: Ctx; onAdd: () => void }) {
+  const lead = c.actor.role === 'lead';
+  return (
+    <section className="panel plan-start" aria-labelledby="start-title">
+      <PanelHead id="start-title" title="Plan your project" />
+      <p className="panel-lead">Split the work into phases, each with a deadline, then add the tasks for each one. Two ways to start:</p>
+      <div className="start-ways">
+        <div className="start-way">
+          <h3>Add it here</h3>
+          <p>{lead ? 'Add your first phase, then tasks from the Tasks page.' : 'A lead adds the phases. You can add tasks from the Tasks page.'}</p>
+          {lead ? <button type="button" className="btn small" onClick={onAdd}>Add a phase</button> : <a className="btn-quiet small" href="#tasks">Go to Tasks</a>}
+        </div>
+        <div className="start-way">
+          <h3>Tell Claude your plan</h3>
+          <p>In a Claude chat in this repo, start with this sentence, then paste or describe your plan. Claude shows you the phases and tasks before it adds anything.</p>
+          <CopyCmd text={PLAN_ASK} />
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function Plan(c: Ctx) {
   const lead = c.actor.role === 'lead';
   const phases = planPhases(c.data.phases);
   const lost = phaseless(c.tasks, c.data.phases);
+  const [adding, setAdding] = useState(false);
+  if (!c.data.phases.length) {
+    return (
+      <>
+        <PageHead icon="plan" title="Plan" desc="Where the project is, what each phase needs, and the plan behind it." />
+        {adding ? <NewPhase c={c} onDone={() => setAdding(false)} /> : <PlanStart c={c} onAdd={() => setAdding(true)} />}
+        {c.data.planDoc && <section className="panel" aria-labelledby="doc-title"><PanelHead id="doc-title" title="Project plan" /><Markdown text={c.data.planDoc} /></section>}
+      </>
+    );
+  }
   return (
     <>
       <PageHead icon="plan" title="Plan" desc="Where the project is, what each phase needs, and the plan behind it.">
-        <a className="btn-quiet small" href={`${repoUrl}/milestones`}><Icon name="github" size={16} />Milestones</a>
+        {lead && !adding && <button type="button" className="btn small" onClick={() => setAdding(true)}>Add a phase</button>}
+        <a className="btn-quiet small" href={`${repoUrl()}/milestones`}><Icon name="github" size={16} />Milestones</a>
       </PageHead>
+      {adding && <NewPhase c={c} onDone={() => setAdding(false)} />}
       <section className="panel" aria-labelledby="road-title">
         <PanelHead id="road-title" title="Roadmap">
           <ul className="status-key" aria-label="What the colours mean">
@@ -562,12 +630,12 @@ export function Plan(c: Ctx) {
         <Timeline tasks={c.tasks} phases={c.data.phases} />
         <ol className="tl-list">
           {phases.map((p, i) => {
-            const st = phaseStatus(p, c.tasks, DEMO_TODAY, p.start);
+            const st = phaseStatus(p, c.tasks, store.snap.today, p.start);
             const list = c.tasks.filter((t) => t.phase === p.number);
             const todayHere = daysUntil(p.due) >= 0 && (i === 0 || daysUntil(phases[i - 1].due) < 0);
             return (
               <li key={p.number} className={STATUS_TONE[st]}>
-                {todayHere && <span className="tl-list-today">Today · {short(DEMO_TODAY)}</span>}
+                {todayHere && <span className="tl-list-today">Today · {short(store.snap.today)}</span>}
                 <span className="tl-dot" />
                 <b>{i + 1}. {p.title}</b>
                 <span><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {list.filter((t) => t.state === 'done').length} of {list.length} done · deadline {short(p.due)}</span>
@@ -577,11 +645,11 @@ export function Plan(c: Ctx) {
         </ol>
       </section>
       <div className="phase-cols">
-        {[...phases, ...(lost.length ? [{ number: -1, title: 'No phase', due: '', goal: 'Tasks whose milestone was deleted. A lead can move them to a phase.', start: '' }] : [])].map((p, i) => {
+        {[...phases, ...(lost.length ? [{ number: -1, title: 'No phase', due: '', goal: 'Tasks not in a phase yet. A lead can move each one into a phase.', start: '' }] : [])].map((p, i) => {
           const noPhase = p.number === -1;
           const list = (noPhase ? lost : c.tasks.filter((t) => t.phase === p.number)).sort((a, b) => Number(a.state === 'done') - Number(b.state === 'done') || byDue(a, b));
           const done = list.filter((t) => t.state === 'done').length;
-          const st: PhaseStatus = noPhase ? 'No tasks' : phaseStatus(p, c.tasks, DEMO_TODAY, p.start);
+          const st: PhaseStatus = noPhase ? 'No tasks' : phaseStatus(p, c.tasks, store.snap.today, p.start);
           void i;
           return (
             <section key={p.number} className={`panel phase-col ${STATUS_TONE[st]}`} aria-labelledby={`ph-${p.number}`}>
@@ -611,9 +679,9 @@ export function Plan(c: Ctx) {
       </div>
       <section className="panel" aria-labelledby="doc-title">
         <PanelHead id="doc-title" title="Project plan">
-          <span className="panel-aside">{lead ? <>Change it with <code>/crew:plan</code> in Claude</> : 'Only a lead can change the plan'}</span>
+          <span className="panel-aside">{lead ? 'Ask Claude to change it' : 'Only a lead can change the plan'}</span>
         </PanelHead>
-        <Markdown text={c.data.planDoc} />
+        {c.data.planDoc ? <Markdown text={c.data.planDoc} /> : <p className="panel-note">No written plan in docs/plan.md yet.</p>}
       </section>
     </>
   );
@@ -644,13 +712,13 @@ export function Notes(c: Ctx) {
   const lists = { you: notesForMe(notes, tasks), handoffs: notes.filter((n) => n.kind === 'handoff'), all: notes, decisions: notes.filter((n) => n.kind === 'decision') };
   const post = (e: FormEvent) => {
     e.preventDefault();
-    const err = c.runNotes(() => postNote(notes, { text, to, about: about || undefined }, c.actor, tasks, c.lctx));
+    const err = c.act({ name: 'postNote', text, to, ...(about ? { about } : {}) });
     if (err) setError(err);
     else { setText(''); setAbout(''); setError(''); }
   };
   const list = lists[tab];
   const meta = NOTE_TABS.find((t) => t.id === tab)!;
-  const empty = { you: 'No notes for you right now.', handoffs: 'No handoffs yet. One is left automatically when a Claude chat ends.', all: 'No notes yet.', decisions: 'No decisions written down yet.' }[tab];
+  const empty = { you: 'No notes for you right now.', handoffs: 'No handoffs yet.', all: 'No notes yet.', decisions: 'No decisions written down yet.' }[tab];
   const toOptions: Option<string>[] = [{ value: 'all', label: 'Everyone', hint: 'The whole team' }, ...personOptions(c.data.team, false, main).filter((o) => o.value !== ME)];
   const aboutOptions: Option<string>[] = [
     { value: '', label: 'Nothing specific' },
@@ -715,7 +783,7 @@ export function Notes(c: Ctx) {
 // ---------------- History: every change, newest first ----------------
 type Entry = { key: string; when: string; by: string | null; text: string; kind: 'task' | 'note'; task?: number };
 const dayWord = (iso: string) => {
-  const d = daysBetween(iso, DEMO_TODAY);
+  const d = daysBetween(iso, store.snap.today);
   return d === 0 ? 'Today' : d === 1 ? 'Yesterday' : new Date(iso + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
 };
 const clock = (iso: string) => (iso.length > 10 ? new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '');
@@ -730,7 +798,7 @@ export function History(c: Ctx) {
   // Each line is data (who, when, what), so names are looked up now: a rename shows everywhere at once.
   c.tasks.forEach((t) => (t.history || []).forEach((h, i) => entries.push({ key: `t${t.number}-${i}`, when: h.when, by: h.by || null, text: historyText(h, nm), kind: 'task', task: t.number })));
   c.notes.forEach((n) => entries.push({
-    key: `n${n.id}`, when: new Date(Date.parse(`${DEMO_TODAY}T18:00:00Z`) - n.ago * 60000).toISOString(), by: n.who, kind: 'note',
+    key: `n${n.id}`, when: new Date(Date.parse(`${store.snap.today}T18:00:00Z`) - n.ago * 60000).toISOString(), by: n.who, kind: 'note',
     text: `${n.kind === 'handoff' ? 'left a handoff' : n.kind === 'decision' ? 'wrote down a decision' : 'left a note'}${n.to !== 'all' ? ` for ${n.to === ME ? 'you' : firstName(n.to)}` : ''}: ${n.title}`,
   }));
   // Full times sort first; a line with only a date sorts as the end of that day's dated lines, in the order made.

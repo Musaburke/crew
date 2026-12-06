@@ -1,11 +1,12 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Icon } from './Icons';
-import { DEMO_TODAY, demoClashes, demoDetail, demoNotes, demoRepo, demoTeam, PAIRS, type Note, type Person, type Task } from './demo';
+import { PAIRS, type Note, type Person, type Task } from './demo';
+import { repoUrl, store } from './store';
+export { repoUrl };
 
 /** The signed-in person. The demo can switch it ("Viewing as"); App re-renders everything when it changes. */
 export let ME = 'amira';
 export const setMe = (login: string) => { ME = login; };
-export const repoUrl = `https://github.com/${demoRepo.owner}/${demoRepo.name}`;
 
 export function Logo({ size = 26 }: { size?: number }) {
   // Mini fence: stepped columns, one prism-lit top.
@@ -29,7 +30,7 @@ export function Logo({ size = 26 }: { size?: number }) {
 }
 
 // ---- People ----
-export const person = (login: string) => demoTeam.find((p) => p.login === login);
+export const person = (login: string) => store.snap.team.find((p) => p.login === login);
 export const firstName = (login: string) => person(login)?.name || login;
 export const nameOf = (login: string) => (login === ME ? 'You' : firstName(login));
 export const colourOf = (login: string | null, main: string) => (!login ? '#6b6d73' : login === ME ? main : person(login)?.colour || '#a3a5ab');
@@ -44,7 +45,7 @@ export function Avatar({ login, main, size = 30 }: { login: string | null; main:
 
 // ---- Time words ----
 const DAY = 86400000;
-export const daysUntil = (iso: string) => Math.round((Date.parse(iso) - Date.parse(DEMO_TODAY)) / DAY);
+export const daysUntil = (iso: string) => Math.round((Date.parse(iso) - Date.parse(store.snap.today)) / DAY);
 export function dueWord(iso: string | null) {
   if (!iso) return 'No date';
   const d = daysUntil(iso);
@@ -155,7 +156,7 @@ const SHOW_FILES = 3;
 /** For one person: who they share files with, and which files. */
 export function sharesFor(login: string) {
   const byOther = new Map<string, string[]>();
-  for (const c of demoClashes) {
+  for (const c of store.snap.clashes) {
     const other = c.a === login ? c.b : c.b === login ? c.a : null;
     if (!other) continue;
     byOther.set(other, [...(byOther.get(other) || []), c.file]);
@@ -167,23 +168,24 @@ const areaOfFile = (f: string) => (f.startsWith('src/server') ? 'search' : f.sta
 function stateWord(p: Person) {
   if (p.state === 'stale') return `Stale · ${p.lastPush}`;
   if (p.state === 'paused') return 'Paused';
+  if (p.state === 'idle') return 'Not on a task right now';
   return `Working · ${p.lastPush}`;
 }
 
 export function Card({ p, main, open, onOpen, onClose, lit, onLight, index, tasks }: {
   p: Person; main: string; open: boolean; onOpen: () => void; onClose: () => void; lit: string | null; onLight: (f: string | null) => void; index: number; tasks: Task[];
 }) {
-  const [label, cls] = checkWord[p.pr.checks];
+  const [label, cls] = p.pr ? checkWord[p.pr.checks] : ['No pull request yet', ''];
   const shares = sharesFor(p.login);
   const shared = new Set([...shares.values()].flat());
   const files = [...p.files].sort((a, b) => Number(shared.has(b)) - Number(shared.has(a)));
   const shown = files.slice(0, SHOW_FILES);
   const more = files.length - shown.length;
-  const d = demoDetail[p.login];
+  const d = store.snap.detail[p.login];
   const byArea = new Map<string, string[]>();
   for (const f of files) byArea.set(areaOfFile(f), [...(byArea.get(areaOfFile(f)) || []), f]);
   const myTasks = tasks.filter((t) => t.assignee === p.login && t.state !== 'done');
-  const handoff = demoNotes.find((n) => n.kind === 'handoff' && n.who === p.login);
+  const handoff = store.snap.notes.find((n) => n.kind === 'handoff' && n.who === p.login);
 
   const fileItem = (f: string) => (
     <li key={f} className={`${shared.has(f) ? 'shared' : ''}${lit === f ? ' lit' : ''}`}
@@ -205,8 +207,8 @@ export function Card({ p, main, open, onOpen, onClose, lit, onLight, index, task
         </div>
         {open && <button className="close" onClick={onClose}>Close</button>}
       </div>
-      <p className="issue"><em>#{p.issue.number}</em>{p.issue.title}</p>
-      <p className="meta">{p.area} · {p.pr.draft ? 'draft ' : ''}PR #{p.pr.number}</p>
+      {p.issue ? <p className="issue"><em>#{p.issue.number}</em>{p.issue.title}</p> : <p className="issue">No task picked up</p>}
+      <p className="meta">{[p.area, p.pr && `${p.pr.draft ? 'draft ' : ''}PR #${p.pr.number}`].filter(Boolean).join(' · ')}</p>
       {[...shares].map(([other, fs]) => (
         <p key={other} className="overlap">Shares {fs.length === 1 ? '1 file' : `${fs.length} files`} with {firstName(other)}</p>
       ))}
@@ -217,7 +219,7 @@ export function Card({ p, main, open, onOpen, onClose, lit, onLight, index, task
             {shown.map(fileItem)}
             {more > 0 && <li className="more">+ {more} more</li>}
           </ul>
-          <p className="commit"><span>Last commit · {p.lastCommit.when}</span>{p.lastCommit.message}</p>
+          {p.lastCommit && <p className="commit"><span>Last commit · {p.lastCommit.when}</span>{p.lastCommit.message}</p>}
           <div className="pr"><span className={cls}>{label}</span><span>Open</span></div>
         </>
       )}
@@ -254,13 +256,17 @@ export function Card({ p, main, open, onOpen, onClose, lit, onLight, index, task
             <ol className="commits">
               {d.commits.map((c) => <li key={c.message}><span>{c.message}</span><time>{c.when}</time></li>)}
             </ol>
-            <h3>Checks on PR #{p.pr.number}</h3>
-            <ul className="checks">
-              {d.checks.map((c) => <li key={c.name} className={c.state}><i />{c.name}<span>{c.state}</span></li>)}
-            </ul>
+            {p.pr && (
+              <>
+                <h3>Checks on PR #{p.pr.number}</h3>
+                <ul className="checks">
+                  {d.checks.map((c) => <li key={c.name} className={c.state}><i />{c.name}<span>{c.state}</span></li>)}
+                </ul>
+              </>
+            )}
             <div className="links">
-              <a className="btn small" href={`${repoUrl}/pull/${p.pr.number}`}>Open PR #{p.pr.number}</a>
-              <a className="btn-quiet small" href={`${repoUrl}/issues/${p.issue.number}`}>Open issue</a>
+              {p.pr && <a className="btn small" href={`${repoUrl()}/pull/${p.pr.number}`}>Open PR #{p.pr.number}</a>}
+              {p.issue && <a className="btn-quiet small" href={`${repoUrl()}/issues/${p.issue.number}`}>Open issue</a>}
             </div>
           </section>
         </div>

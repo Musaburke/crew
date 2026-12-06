@@ -6,8 +6,12 @@ import { Icon } from './Icons';
 import { Members } from './Members';
 import { History, Mine, needsYou, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
 import { Tour } from './Tour';
-import { undoChange, voidOffers, type Change, type Ctx as LCtx } from './logic';
-import { DEMO_TODAY, demoActivity, demoClashes, demoNotes, demoPhases, demoPlanDoc, demoPRs, demoRepo, demoTasks, demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
+import { undoChange, voidOffers, type Change, type Ctx as LCtx, type Phase } from './logic';
+import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
+import { runAction, type ActionInput } from '../../core/actions';
+import type { Snapshot } from '../../core/types';
+import { setSnapshot, store } from './store';
+import { loadSnapshot, sendAction } from './api';
 import { ColourPicker, colourOf, firstName, Logo, ME, notesForMe, setMe, smooth } from './shared';
 
 export { Logo };
@@ -17,9 +21,8 @@ type Page = (typeof PAGES)[number];
 const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', members: 'Members', notes: 'Notes', history: 'History' };
 const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan']], ['Team', ['members', 'notes', 'history']]];
 const TABS: Page[] = ['overview', 'mine', 'tasks', 'prs'];
-// Everything the pages show comes from here, so the real version swaps in GitHub's data in one place.
-const DATA: Ctx['data'] = { team: demoTeam, prs: demoPRs, clashes: demoClashes, phases: demoPhases, planDoc: demoPlanDoc };
-const LCTX: LCtx = { today: DEMO_TODAY, team: DATA.team.map((p) => ({ login: p.login, name: p.name, role: p.role })), phases: DATA.phases };
+/** "/app" is the real dashboard (crew's local server, later the hosted one); "/demo" is the sample team. */
+export const LIVE = location.pathname.replace(/\/$/, '') === '/app';
 const HEX = /^#[0-9a-f]{6}$/i;
 /** Saved colours, only if they are real #rrggbb values; anything else falls back to the default pair. */
 function savedColours() {
@@ -38,20 +41,47 @@ function readRoute(): { page: Page; sub?: string } {
 type Toast = { id: number; text: string; tone?: 'error' | 'warn'; undo?: () => void };
 type Confirm = { title: string; message: string; yes: string; onYes: () => void };
 
-export function App() {
-  const [route, setRoute] = useState(readRoute);
-  const [viewAs, setViewAs] = useState(() => localStorage.getItem('crew:viewAs') || 'amira');
-  setMe(viewAs); // every helper reads the signed-in person from here, before this render
-  const me = demoTeam.find((p) => p.login === viewAs) || demoTeam[0];
-  const actor = { login: me.login, role: me.role };
+/** The real dashboard: load GitHub's data first, then show the same App on it. */
+export function Live() {
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    loadSnapshot().then((s) => { setSnapshot(s); store.live = true; setSnap(s); }).catch((e: Error) => setError(e.message));
+  }, []);
+  if (snap) return <App />;
+  return (
+    <>
+      <Fence mode="low" />
+      <main className="loading" aria-live="polite">
+        <Logo size={34} />
+        {error ? <><h1>The dashboard couldn’t load</h1><p>{error}</p><button type="button" className="btn small" onClick={() => location.reload()}>Try again</button></> : <p>Loading your team from GitHub…</p>}
+      </main>
+    </>
+  );
+}
 
-  const [tasks, setTasksState] = useState<Task[]>(() => voidOffers(demoTasks, LCTX));
+export function App() {
+  const live = store.live;
+  const [route, setRoute] = useState(readRoute);
+  const [viewAs, setViewAs] = useState(() => (live ? store.snap.me : localStorage.getItem('crew:viewAs') || 'amira'));
+  const [, setVersion] = useState(0); // a new snapshot from GitHub re-renders everything
+  setMe(live ? store.snap.me : viewAs); // every helper reads the signed-in person from here, before this render
+  const snap = store.snap;
+  const me = snap.team.find((p) => p.login === (live ? snap.me : viewAs)) || (live ? { login: snap.me, name: snap.me, role: 'member' as const } : demoTeam[0]);
+  // Someone not in crew.json can look but not change anything: the rules treat them as a member of nothing.
+  const actor = { login: me.login, role: me.role };
+  const [phases, setPhases] = useState<Phase[]>(snap.phases);
+  // Everything the pages show comes from here: sample data in /demo, GitHub's snapshot in the real dashboard.
+  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, clashes: snap.clashes, phases, planDoc: snap.planDoc };
+  const LCTX: LCtx = { today: snap.today, team: snap.team.map((p) => ({ login: p.login, name: p.name, role: p.role })), phases, branches: live ? snap.branches : undefined };
+
+  const [tasks, setTasksState] = useState<Task[]>(() => voidOffers(snap.tasks, LCTX));
   // The latest tasks, for changes that run later (a confirm, an undo): never a copy from an older screen.
   const tasksRef = useRef(tasks);
   const setTasks = (next: Task[]) => { tasksRef.current = next; setTasksState(next); };
   const [opened, setOpened] = useState<Set<number>>(() => new Set(new URLSearchParams(location.hash.split('?')[1] || '').getAll('open').map(Number).filter(Boolean)));
-  const [notes, setNotes] = useState<Note[]>(demoNotes);
-  const [activity, setActivity] = useState<Activity[]>(demoActivity);
+  const [notes, setNotes] = useState<Note[]>(snap.notes);
+  const [activity, setActivity] = useState<Activity[]>(snap.activity);
   const [toast, setToast] = useState<Toast | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [flash, setFlash] = useState<number | null>(null);
@@ -74,7 +104,7 @@ export function App() {
     document.documentElement.style.setProperty('--accent', colours.accent);
     localStorage.setItem('crew:colours', JSON.stringify(colours));
   }, [colours]);
-  useEffect(() => { localStorage.setItem('crew:viewAs', viewAs); }, [viewAs]);
+  useEffect(() => { if (!live) localStorage.setItem('crew:viewAs', viewAs); }, [viewAs, live]);
   useEffect(() => {
     if (!intro) return;
     sessionStorage.setItem('crew:intro', '1');
@@ -109,6 +139,7 @@ export function App() {
   }, []);
 
   const lctx = (): LCtx => ({ ...LCTX, now: new Date().toISOString() });
+  void viewAs;
   const log = (kind: Activity['kind'], text: string) => setActivity((a) => [{ who: actor.login, kind, text, ago: 0 }, ...a]);
   const flashTask = (num: number | null) => {
     setFlash(num);
@@ -119,7 +150,7 @@ export function App() {
 
   // Every task change goes through here: confirm when asked, apply, log it, offer undo. Each op runs on the
   // tasks as they are at that moment, so a confirm or undo never works from an older copy.
-  const runTasks = (op: (current: Task[], confirmed: boolean) => Change<Task[]>, n?: number, opts: { quiet?: boolean } = {}): string | null => {
+  const runTasks = (op: (current: Task[], confirmed: boolean) => Change<Task[]>, n?: number, opts: { quiet?: boolean } = {}, wire?: ActionInput): string | null => {
     const apply = (confirmed: boolean) => {
       const before = tasksRef.current;
       const r = op(before, confirmed);
@@ -129,6 +160,7 @@ export function App() {
       setTasks(after);
       log('task', r.activity);
       flashTask(n ?? after[after.length - 1]?.number ?? null);
+      if (live && wire) { save(wire, confirmed, n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined, r); return null; }
       say({
         text: `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`, tone: r.warning ? 'warn' : undefined,
         undo: () => {
@@ -148,12 +180,60 @@ export function App() {
     }
     return apply(false);
   };
-  const runNotes = (op: () => Change<Note[]>): string | null => {
+  // The real dashboard: the change is already on screen; GitHub gets it now. The server checks it again on fresh
+  // data, so a change someone else made in the meantime is never overwritten. Then the screen shows GitHub's copy.
+  const saving = useRef(0);
+  const applySnap = (s: Snapshot) => {
+    setSnapshot(s);
+    setTasks(voidOffers(s.tasks, { ...LCTX, phases: s.phases, team: s.team.map((p) => ({ login: p.login, name: p.name, role: p.role })) }));
+    setNotes(s.notes); setActivity(s.activity); setPhases(s.phases); setVersion((v) => v + 1);
+  };
+  const save = (a: ActionInput, confirmed: boolean, base: string | undefined, r: { activity: string; warning?: string }) => {
+    saving.current++;
+    say({ text: `Saving: you ${r.activity}…` });
+    sendAction(a, confirmed, base).then((out) => {
+      if (out.snapshot) applySnap(out.snapshot);
+      if (out.ok) say({ text: `Saved: you ${out.activity || r.activity}.${out.warning ? ' ' + out.warning : ''}`, tone: out.warning ? 'warn' : undefined });
+      else say({ text: out.error || 'GitHub didn’t take that change.', tone: 'error' });
+    }).catch((e: Error) => { say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(); });
+  };
+  const refresh = useCallback(() => {
+    if (!live || saving.current) return;
+    loadSnapshot().then((s) => { if (!saving.current) applySnap(s); }).catch(() => { /* the next try will do; the page keeps what it has */ });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live]);
+  useEffect(() => {
+    if (!live) return;
+    const t = setInterval(() => { if (!document.hidden) refresh(); }, 30000);
+    const onShow = () => { if (!document.hidden) refresh(); };
+    document.addEventListener('visibilitychange', onShow);
+    addEventListener('focus', onShow);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onShow); removeEventListener('focus', onShow); };
+  }, [live, refresh]);
+
+  /** Every change from a page, by name: checked here at once, then saved to GitHub in the real dashboard. */
+  const act = (a: ActionInput, n?: number, opts: { quiet?: boolean } = {}): string | null => {
+    const board = (ts: Task[]) => ({ tasks: ts, notes, phases });
+    if (a.name === 'postNote') return runNotes(() => { const r = runAction(a, board(tasksRef.current), actor, lctx()); return r.ok ? { ...r, value: r.value.notes } : r; }, a);
+    if (a.name === 'createPhase') {
+      const r = runAction(a, board(tasksRef.current), actor, lctx());
+      if (!r.ok) return r.error || 'Something is missing.';
+      setPhases(r.value.phases);
+      log('task', r.activity);
+      if (live) save(a, true, undefined, r);
+      else say({ text: `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`, tone: r.warning ? 'warn' : undefined });
+      return null;
+    }
+    return runTasks((ts, ok) => { const r = runAction(a, board(ts), actor, lctx(), ok); return r.ok ? { ...r, value: r.value.tasks } : r; }, n, opts, a);
+  };
+
+  const runNotes = (op: () => Change<Note[]>, wire?: ActionInput): string | null => {
     const r = op();
     if (!r.ok) return r.error || 'Something is missing.';
     const posted = r.value[0];
     setNotes(r.value);
     log('note', r.activity);
+    if (live && wire) { save(wire, true, undefined, r); return null; }
     // Undo takes back only this note, never anything posted since.
     say({ text: 'Note posted.', undo: () => { setNotes((list) => list.filter((x) => x.id !== posted.id)); log('note', 'took back a note'); say({ text: 'Undone.' }); } });
     return null;
@@ -204,7 +284,7 @@ export function App() {
     </a>
   );
   const ctx: Ctx = {
-    main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, runTasks, runNotes, compose, data: DATA,
+    main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, act, live, compose, data: DATA,
     opened, toggleOpen: (n) => setOpened((s) => {
       const next = new Set(s);
       if (next.has(n)) next.delete(n); else next.add(n);
@@ -243,9 +323,9 @@ export function App() {
         <aside className="sidebar glass" aria-label="crew">
           <a className="brand" href="#overview" aria-label="crew, overview"><Logo />crew</a>
           <div className="repo-switch">
-            <span className="repo-owner">{demoRepo.owner} /</span>
-            <strong>{demoRepo.name}</strong>
-            <span className="sample">sample data</span>
+            <span className="repo-owner">{snap.repo.owner} /</span>
+            <strong>{snap.repo.name}</strong>
+            {!live && <span className="sample">sample data</span>}
           </div>
           <nav aria-label="Sections">
             {GROUPS.map(([label, items]) => (
@@ -259,7 +339,7 @@ export function App() {
             <button type="button" className="tour-again" onClick={() => setTour(true)}>Take the tour</button>
             <div className="me">
               <span className="avatar" aria-hidden="true" style={{ background: `color-mix(in oklab, ${colours.main} 30%, #1a1a1d)` }}>{me.name[0]}</span>
-              <div className="me-words"><span className="me-label">Viewing as</span>{viewAsSelect}</div>
+              {live ? <div className="me-words"><span className="me-label">Signed in as</span><b className="me-name">{me.name}</b></div> : <div className="me-words"><span className="me-label">Viewing as</span>{viewAsSelect}</div>}
               <button className="swatch" aria-label="Choose your colours" aria-expanded={picker === 'side'} onClick={() => setPicker((v) => (v === 'side' ? null : 'side'))} />
               {picker === 'side' && <ColourPicker className="up" main={colours.main} accent={colours.accent} onPick={pickColours} onClose={() => setPicker(null)} />}
             </div>
@@ -269,12 +349,13 @@ export function App() {
         <header className="mobile-top glass">
           <a className="brand" href="#overview" aria-label="crew, overview"><Logo size={22} /></a>
           <span className="mobile-title">{TITLES[route.page]}</span>
-          <span className="sample">sample data</span>
+          {!live && <span className="sample">sample data</span>}
           <button className="swatch" aria-label="Choose your colours" aria-expanded={picker === 'top'} onClick={() => setPicker((v) => (v === 'top' ? null : 'top'))} />
           {picker === 'top' && <ColourPicker className="down" main={colours.main} accent={colours.accent} onPick={pickColours} onClose={() => setPicker(null)} />}
         </header>
 
         <main id="main" className="main" tabIndex={-1} key={`${route.page}-${viewAs}`}>
+          {snap.problems.map((p) => <p key={p} className="problem glass" role="status">{p}</p>)}
           {page}
         </main>
       </div>
@@ -295,7 +376,7 @@ export function App() {
           <div className="sheet-scrim" onClick={() => setMore(false)} />
           <div ref={moreRef} className="sheet glass" role="dialog" aria-modal="true" aria-label="More sections">
             <div role="list">{(['plan', 'members', 'notes', 'history'] as Page[]).map(navItem)}</div>
-            <div className="sheet-foot"><span className="me-label">Viewing as</span>{viewAsSelect}<button type="button" className="tour-again" onClick={() => { setMore(false); setTour(true); }}>Take the tour</button></div>
+            <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}<button type="button" className="tour-again" onClick={() => { setMore(false); setTour(true); }}>Take the tour</button></div>
           </div>
         </>
       )}

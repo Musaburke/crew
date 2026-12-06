@@ -1,0 +1,46 @@
+// The shapes the dashboard shows. Filled from sample data in /demo, and from GitHub by snapshot.ts.
+import type { Note, Phase, Role, Task } from './logic';
+
+export type State = 'working' | 'paused' | 'stale' | 'idle';
+export type Checks = 'passing' | 'running' | 'failing';
+
+export interface Person {
+  login: string;
+  name: string;
+  role: Role; // lead: can hand out any work and change the plan; member: own tasks only
+  colour: string; // their own main colour
+  state: State; // idle: on the team, not working on a task right now
+  lastPush: string; // plain words
+  issue: { number: number; title: string } | null;
+  area: string;
+  files: string[];
+  pr: { number: number; checks: Checks; draft: boolean } | null;
+  lastCommit: { message: string; when: string } | null;
+  avatar?: string;
+}
+export interface Clash { a: string; b: string; file: string }
+export interface Commit { message: string; when: string }
+export interface Detail { body: string; commits: Commit[]; checks: { name: string; state: Checks }[] }
+export interface PR { number: number; title: string; by: string; draft: boolean; checks: Checks; review: 'approved' | 'waiting' | 'changes'; reviewer: string | null }
+export interface Activity { who: string; kind: 'commit' | 'pr' | 'note' | 'handoff' | 'task'; text: string; ago: number }
+
+/** Everything one dashboard screen needs, in one object. */
+export interface Snapshot {
+  repo: { owner: string; name: string };
+  me: string;
+  today: string;
+  team: Person[];
+  tasks: Task[];
+  notes: Note[];
+  phases: Phase[];
+  prs: PR[];
+  clashes: Clash[];
+  detail: Record<string, Detail>;
+  activity: Activity[];
+  planDoc: string;
+  branches: string[];
+  /** The crew board issue that holds notes; null until the first note creates it. */
+  board: number | null;
+  /** Problems worth one calm line at the top (crew.json missing, list cut short). */
+  problems: string[];
+}

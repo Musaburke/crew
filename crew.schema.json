@@ -37,6 +37,7 @@
       "additionalProperties": { "type": "string" },
       "properties": { "test": { "type": "string" }, "lint": { "type": "string" }, "build": { "type": "string" } }
     },
+    "leads": { "type": "array", "items": { "type": "string" }, "description": "GitHub logins who can hand out any task and change the plan in the dashboard. Leave out to make everyone a lead." },
     "staleDays": { "type": "number", "default": 2, "description": "Days without a push before work shows as stale." },
     "checks": {
       "type": "object",

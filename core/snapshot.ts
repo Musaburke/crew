@@ -1,0 +1,276 @@
+// Reads one repo from GitHub in a single GraphQL call and turns it into what the dashboard shows.
+// GitHub is the only store: issues are tasks, milestones are phases, comments with crew markers are notes and
+// requests. Who did something is always the GitHub author, never what a marker claims.
+import { voidOffers, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
+import { login as bare, readChecklist, readDue, readMarker, stripMarkers } from './markers';
+import type { Activity, Checks, Clash, Detail, Person, PR, Snapshot } from './types';
+import type { GitHub, Repo } from './gh';
+
+export const PALETTE = ['#8fb8e8', '#9fd0b4', '#d9a6c4', '#e0c08a', '#7fd3d6', '#b8d08f', '#ee9a86', '#cfd6df'];
+export const BOARD_LABEL = 'crew:board';
+const STATE_LABELS = ['doing', 'paused', 'crew:review'];
+
+export interface CrewConfig {
+  mainBranch: string;
+  people: { name: string; github: string; area?: string | string[] }[];
+  leads?: string[];
+  staleDays: number;
+}
+/** What the server needs to write safely: each issue exactly as GitHub has it now. */
+export interface Raw {
+  issues: Map<number, { body: string; labels: string[]; assignees: string[]; milestone: number | null; updatedAt: string; state: 'OPEN' | 'CLOSED'; title: string }>;
+  config: CrewConfig | null;
+}
+
+export const QUERY = `query Snapshot($owner: String!, $name: String!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name target { ... on Commit { history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
+    crew: object(expression: "HEAD:crew.json") { ... on Blob { text } }
+    plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
+    refs(refPrefix: "refs/heads/", first: 100) { nodes { name } }
+    milestones(first: 50, states: [OPEN, CLOSED]) { nodes { number title description dueOn state createdAt } }
+    issues(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
+      number title body state createdAt updatedAt closedAt
+      author { login }
+      assignees(first: 5) { nodes { login } }
+      labels(first: 20) { nodes { name } }
+      milestone { number }
+      comments(last: 60) { nodes { databaseId body createdAt author { login } reactions(content: EYES, first: 10) { nodes { user { login } } } } }
+      timelineItems(last: 30, itemTypes: [ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT]) { nodes {
+        __typename
+        ... on AssignedEvent { createdAt actor { login } assignee { ... on User { login } } }
+        ... on UnassignedEvent { createdAt actor { login } assignee { ... on User { login } } }
+        ... on MilestonedEvent { createdAt actor { login } milestoneTitle }
+        ... on ClosedEvent { createdAt actor { login } }
+        ... on ReopenedEvent { createdAt actor { login } }
+        ... on LabeledEvent { createdAt actor { login } label { name } }
+      } }
+    } }
+    pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
+      number title isDraft headRefName body createdAt updatedAt
+      author { login }
+      reviewDecision
+      reviewRequests(first: 5) { nodes { requestedReviewer { ... on User { login } } } }
+      files(first: 60) { nodes { path } }
+      commits(last: 5) { nodes { commit { messageHeadline committedDate statusCheckRollup { state contexts(first: 20) { nodes {
+        __typename ... on CheckRun { name conclusion status } ... on StatusContext { context state }
+      } } } } } }
+    } }
+  }
+}`;
+
+// ---------- small helpers ----------
+const lower = (s: string | null | undefined) => (s || '').toLowerCase();
+const minutesAgo = (iso: string, now: number) => Math.max(0, Math.round((now - Date.parse(iso)) / 60000));
+export function agoWords(iso: string, now: number) {
+  const m = minutesAgo(iso, now);
+  if (m < 60) return `${m} min ago`;
+  if (m < 1440) return `${Math.round(m / 60)} h ago`;
+  const d = Math.round(m / 1440);
+  return `${d} day${d === 1 ? '' : 's'} ago`;
+}
+/** The issue a branch is for: crew names branches login/12-short-name. */
+export const issueOfBranch = (branch: string) => Number(/^[^/]+\/(\d+)-/.exec(branch)?.[1]) || null;
+const ownerOfBranch = (branch: string) => /^([^/]+)\/\d+-/.exec(branch)?.[1] || null;
+const closes = (body: string) => Number(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/i.exec(body || '')?.[1]) || null;
+
+function checksOf(rollup: any): Checks {
+  const s = rollup?.state;
+  if (!s) return 'passing';
+  if (s === 'SUCCESS') return 'passing';
+  if (s === 'PENDING' || s === 'EXPECTED') return 'running';
+  return 'failing';
+}
+function checkList(rollup: any): { name: string; state: Checks }[] {
+  return (rollup?.contexts?.nodes || []).map((c: any) => {
+    if (c.__typename === 'CheckRun') return { name: c.name, state: c.status !== 'COMPLETED' ? 'running' : ['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(c.conclusion) ? 'passing' : 'failing' };
+    return { name: c.context, state: c.state === 'SUCCESS' ? 'passing' : c.state === 'PENDING' || c.state === 'EXPECTED' ? 'running' : 'failing' };
+  });
+}
+
+export function parseConfig(text: string | null | undefined): CrewConfig | null {
+  if (!text) return null;
+  try {
+    const c = JSON.parse(text);
+    if (!c || !Array.isArray(c.people)) return null;
+    const people = c.people.filter((p: any) => p && typeof p.github === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(p.github))
+      .map((p: any) => ({ name: typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 40) : p.github, github: p.github, area: p.area }));
+    const leads = Array.isArray(c.leads) ? c.leads.filter((l: unknown) => typeof l === 'string') : undefined;
+    return { mainBranch: typeof c.mainBranch === 'string' ? c.mainBranch : 'main', people, leads, staleDays: Number(c.staleDays) > 0 ? Number(c.staleDays) : 2 };
+  } catch { return null; }
+}
+
+/** Leads come from crew.json's leads list. With no list (older setups), everyone on the team is a lead. */
+export function membersOf(cfg: CrewConfig): Member[] {
+  const leads = cfg.leads ? new Set(cfg.leads.map(lower)) : null;
+  return cfg.people.map((p) => ({ login: p.github, name: p.name, role: !leads || leads.has(lower(p.github)) ? 'lead' : 'member' }));
+}
+
+// ---------- the snapshot ----------
+export async function readSnapshot(gh: GitHub, repo: Repo, now = Date.now()): Promise<{ snap: Snapshot; raw: Raw }> {
+  const data = await gh.graphql(QUERY, { owner: repo.owner, name: repo.name });
+  return buildSnapshot(data, repo, now);
+}
+
+export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: Snapshot; raw: Raw } {
+  const r = data.repository;
+  const me: string = data.viewer.login;
+  const today = new Date(now - new Date(now).getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const problems: string[] = [];
+  const cfg = parseConfig(r.crew?.text);
+  if (!cfg) problems.push('This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.');
+  const members = cfg ? membersOf(cfg) : [];
+  const team = new Map(members.map((m) => [lower(m.login), m]));
+  const canon = (l: string | null | undefined) => (l ? team.get(lower(l))?.login || l : null);
+  const isTeam = (l: string | null | undefined) => Boolean(l && team.has(lower(l)));
+  const isLead = (l: string | null | undefined) => Boolean(l && team.get(lower(l))?.role === 'lead');
+  if (cfg && !isTeam(me)) problems.push(`You (${me}) aren't in this repo's crew.json, so you can look but not change anything. Ask a lead to add you.`);
+
+  // Phases: GitHub milestones. The deadline is the milestone's due date.
+  // A phase starts when its milestone was made, unless the deadline came first.
+  const phases: Phase[] = (r.milestones?.nodes || []).map((m: any) => {
+    const due = m.dueOn ? String(m.dueOn).slice(0, 10) : '';
+    const made = String(m.createdAt || '').slice(0, 10);
+    return { number: m.number, title: m.title, due, goal: m.description || '', ...(made && (!due || made <= due) ? { start: made } : {}) };
+  });
+
+  const raw: Raw = { issues: new Map(), config: cfg };
+  const prsRaw: any[] = r.pullRequests?.nodes || [];
+  const issues: any[] = r.issues?.nodes || [];
+  // The crew board: the open issue labelled crew:board that a teammate opened. Notes live in its comments.
+  const boardIssue = issues.find((i) => i.state === 'OPEN' && i.labels.nodes.some((l: any) => l.name === BOARD_LABEL) && isTeam(i.author?.login));
+  if (issues.length >= 100) problems.push('Showing the 100 most recently changed issues only.');
+
+  const prFor = (n: number) => prsRaw.find((p) => issueOfBranch(p.headRefName) === n || closes(p.body) === n);
+  const tasks: Task[] = [];
+  const activity: Activity[] = [];
+  const notes: Note[] = [];
+
+  for (const i of issues) {
+    if (i.labels.nodes.some((l: any) => l.name === BOARD_LABEL)) continue;
+    const labels: string[] = i.labels.nodes.map((l: any) => l.name);
+    const assignees: string[] = i.assignees.nodes.map((a: any) => canon(a.login)!);
+    raw.issues.set(i.number, { body: i.body || '', labels, assignees, milestone: i.milestone?.number ?? null, updatedAt: i.updatedAt, state: i.state, title: i.title });
+    const pr = prFor(i.number);
+    const state: TaskState = i.state === 'CLOSED' ? 'done' : labels.includes('crew:review') || (pr && !pr.isDraft) ? 'review' : labels.includes('doing') ? 'doing' : labels.includes('paused') ? 'paused' : 'todo';
+    // Closed tasks older than 30 days stay off the board.
+    if (state === 'done' && i.closedAt && now - Date.parse(i.closedAt) > 30 * 86400000) continue;
+
+    // History: GitHub's own events, plus crew's request markers, in time order.
+    const history: HistoryItem[] = [{ when: i.createdAt, text: 'created it', by: canon(i.author?.login) || undefined }];
+    for (const e of i.timelineItems?.nodes || []) {
+      const by = canon(e.actor?.login) || undefined;
+      const who = canon(e.assignee?.login);
+      if (e.__typename === 'AssignedEvent' && who) history.push(who === by ? { when: e.createdAt, text: `took #${i.number}`, by } : { when: e.createdAt, text: `assigned #${i.number} to {to}`, by, to: who });
+      else if (e.__typename === 'UnassignedEvent' && who) history.push(who === by ? { when: e.createdAt, text: `gave up #${i.number}`, by } : { when: e.createdAt, text: `unassigned {to} from #${i.number}`, by, to: who });
+      else if (e.__typename === 'MilestonedEvent') history.push({ when: e.createdAt, text: `moved #${i.number} to ${e.milestoneTitle}`, by });
+      else if (e.__typename === 'ClosedEvent') history.push({ when: e.createdAt, text: `marked #${i.number} done`, by });
+      else if (e.__typename === 'ReopenedEvent') history.push({ when: e.createdAt, text: `reopened #${i.number}`, by });
+      else if (e.__typename === 'LabeledEvent' && STATE_LABELS.includes(e.label?.name)) history.push({ when: e.createdAt, text: e.label.name === 'doing' ? `started #${i.number}` : e.label.name === 'paused' ? `paused #${i.number}` : `put #${i.number} up for review`, by });
+    }
+
+    // Requests to take a task: an offer stands until the person asked answers, or the sender (or a lead) cancels.
+    let offer: Offer | undefined;
+    for (const c of i.comments?.nodes || []) {
+      const m = readMarker(c.body);
+      const author = canon(c.author?.login);
+      if (!m || !isTeam(author)) continue;
+      if (m.kind === 'offer' && lower(bare(m.attrs.from)) === lower(author) && isTeam(bare(m.attrs.to))) {
+        offer = { to: canon(bare(m.attrs.to))!, from: author!, when: String(c.createdAt).slice(0, 10) };
+        history.push({ when: c.createdAt, text: `asked {to} to take #${i.number}`, by: author!, to: offer.to });
+      } else if (m.kind === 'answer' && offer && lower(offer.to) === lower(author)) {
+        history.push({ when: c.createdAt, text: m.attrs.v === 'accept' ? `took over #${i.number} from {to}` : `said no to taking #${i.number} from {to}`, by: author!, to: offer.from });
+        offer = undefined;
+      } else if (m.kind === 'cancel' && offer && (lower(offer.from) === lower(author) || isLead(author))) {
+        history.push({ when: c.createdAt, text: `cancelled the request for {to} to take #${i.number}`, by: author!, to: offer.to });
+        offer = undefined;
+      }
+    }
+    history.sort((a, b) => a.when.localeCompare(b.when));
+    for (const h of history.slice(1)) if (h.by) activity.push({ who: h.by, kind: 'task', text: h.text.replace('{to}', team.get(lower(h.to))?.name || h.to || ''), ago: minutesAgo(h.when, now) });
+
+    const area = labels.find((l) => l.startsWith('area:'))?.slice(5) || '';
+    tasks.push({
+      number: i.number, title: i.title, assignee: assignees[0] || null, due: readDue(i.body), phase: i.milestone?.number ?? 0, area, state,
+      createdBy: canon(i.author?.login) || undefined, body: stripMarkers(i.body || '').replace(/^\s*[-*] \[( |x|X)\] .+$/gm, '').trim(),
+      checklist: readChecklist(i.body), history, branch: pr?.headRefName, pr: pr?.number, offer, updatedAt: i.updatedAt,
+      ...(assignees.length > 1 ? { shared: assignees } : {}),
+    });
+  }
+
+  // Notes: comments on the crew board with a crew:note marker, written by a teammate.
+  for (const c of boardIssue?.comments?.nodes || []) {
+    const m = readMarker(c.body);
+    const who = canon(c.author?.login);
+    if (!m || m.kind !== 'note' || !isTeam(who)) continue;
+    const to = m.attrs.to === 'all' ? 'all' : canon(bare(m.attrs.to)) || 'all';
+    const [first = '', ...rest] = stripMarkers(c.body).split('\n');
+    const kind = m.attrs.kind === 'handoff' || m.attrs.kind === 'decision' ? m.attrs.kind : 'note';
+    notes.push({ id: String(c.databaseId), kind, who: who!, to, about: m.attrs.about || undefined, title: first.trim().slice(0, 90) || 'Note', text: rest.join('\n').trim(), ago: minutesAgo(c.createdAt, now), ...(m.attrs.by === 'claude' ? { claude: true } : {}) });
+    activity.push({ who: who!, kind: kind === 'handoff' ? 'handoff' : 'note', text: kind === 'handoff' ? 'left a handoff' : `left a note${to === 'all' ? '' : ` for ${team.get(lower(to))?.name || to}`}`, ago: minutesAgo(c.createdAt, now) });
+  }
+  notes.sort((a, b) => a.ago - b.ago);
+
+  // Pull requests, each with its owner: crew's branch name first (login/12-name), else the author.
+  const prs: PR[] = [];
+  const detail: Record<string, Detail> = {};
+  const people = new Map<string, Person>();
+  members.forEach((m, idx) => people.set(lower(m.login), { login: m.login, name: m.name, role: m.role, colour: PALETTE[idx % PALETTE.length], state: 'idle', lastPush: '', issue: null, area: [].concat((cfg!.people[idx].area as any) || []).join(', '), files: [], pr: null, lastCommit: null, avatar: `https://avatars.githubusercontent.com/${encodeURIComponent(m.login)}?size=80` }));
+  const staleMs = (cfg?.staleDays || 2) * 86400000;
+
+  for (const p of prsRaw) {
+    const by = canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName))! : canon(p.author?.login) || p.author?.login || '?';
+    const last = p.commits?.nodes?.at(-1)?.commit;
+    const checks = checksOf(last?.statusCheckRollup);
+    const reviewer = canon(p.reviewRequests?.nodes?.map((n: any) => n.requestedReviewer?.login).find(Boolean)) || null;
+    const review = p.reviewDecision === 'APPROVED' ? 'approved' : p.reviewDecision === 'CHANGES_REQUESTED' ? 'changes' : 'waiting';
+    prs.push({ number: p.number, title: p.title, by, draft: p.isDraft, checks, review, reviewer });
+    activity.push({ who: by, kind: 'pr', text: `opened PR #${p.number}, ${p.title}`, ago: minutesAgo(p.createdAt, now) });
+    const person = people.get(lower(by));
+    if (!person || person.pr) continue; // newest PR per person shows on their card
+    const n = issueOfBranch(p.headRefName) || closes(p.body);
+    const task = tasks.find((t) => t.number === n);
+    const pushed = last?.committedDate || p.updatedAt;
+    person.pr = { number: p.number, checks, draft: p.isDraft };
+    person.issue = n ? { number: n, title: task?.title || p.title } : { number: p.number, title: p.title };
+    person.files = (p.files?.nodes || []).map((f: any) => f.path);
+    person.lastCommit = last ? { message: last.messageHeadline, when: agoWords(last.committedDate, now) } : null;
+    person.lastPush = `pushed ${agoWords(pushed, now)}`;
+    person.state = task?.state === 'paused' ? 'paused' : now - Date.parse(pushed) > staleMs ? 'stale' : 'working';
+    detail[person.login] = {
+      body: task?.body || stripMarkers(p.body || '') || 'No description.',
+      commits: (p.commits?.nodes || []).slice().reverse().map((c: any) => ({ message: c.commit.messageHeadline, when: agoWords(c.commit.committedDate, now) })),
+      checks: checkList(last?.statusCheckRollup),
+    };
+  }
+  // Someone on a task with no PR yet still shows as working on it.
+  for (const t of tasks) {
+    const person = t.assignee ? people.get(lower(t.assignee)) : null;
+    if (!person || person.issue || !['doing', 'paused', 'review'].includes(t.state)) continue;
+    person.issue = { number: t.number, title: t.title };
+    person.state = t.state === 'paused' ? 'paused' : 'working';
+    person.lastPush = t.updatedAt ? `updated ${agoWords(t.updatedAt, now)}` : '';
+    detail[person.login] = { body: t.body || 'No description.', commits: [], checks: [] };
+  }
+  for (const p of people.values()) detail[p.login] ??= { body: '', commits: [], checks: [] };
+
+  // Clashes: two people whose open work changes the same file.
+  const clashes: Clash[] = [];
+  const list = [...people.values()].filter((p) => p.state !== 'paused');
+  list.forEach((a, i) => list.slice(i + 1).forEach((b) => {
+    for (const f of a.files) if (b.files.includes(f)) clashes.push({ a: a.login, b: b.login, file: f });
+  }));
+
+  for (const c of r.defaultBranchRef?.target?.history?.nodes || []) {
+    const who = canon(c.author?.user?.login);
+    if (who) activity.push({ who, kind: 'commit', text: c.messageHeadline, ago: minutesAgo(c.committedDate, now) });
+  }
+  activity.sort((a, b) => a.ago - b.ago);
+
+  const snap: Snapshot = {
+    repo, me: canon(me) || me, today, team: [...people.values()], tasks: voidOffers(tasks, { today, team: members, phases }), notes, phases, prs, clashes, detail,
+    activity: activity.slice(0, 40), planDoc: r.plan?.text || '', branches: (r.refs?.nodes || []).map((b: any) => b.name), board: boardIssue?.number ?? null, problems,
+  };
+  return { snap, raw };
+}

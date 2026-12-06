@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+// crew's dashboard on this computer. Serves the built dashboard and two API routes, signed in as whoever the
+// GitHub CLI is signed in as. Safe by design:
+// - listens on 127.0.0.1 only, never the network
+// - every API call must carry this run's secret key, from a page on this exact address (no other site or
+//   DNS-rebinding page can use it)
+// - the GitHub token stays in this process and is never sent to the page
+// - stops by itself 30 minutes after the last request (an open tab asks every 30 seconds)
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { github, readSnapshot, perform, parseAction, GitHubError } from './core.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC = path.join(HERE, 'public');
+const IDLE_MS = Number(process.env.CREW_DASHBOARD_IDLE_MS) || 30 * 60 * 1000;
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.json': 'application/json' };
+const CSP = "default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+/** Start the server. Resolves with { port, key, close } once it listens. */
+export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toString('hex'), onIdle = () => process.exit(0) }) {
+  const gh = github(token, repo);
+  let last = Date.now();
+  let cache = null; // { at, promise }: several tabs asking at once share one GitHub call
+  const snapshot = (fresh = false) => {
+    if (!fresh && cache && Date.now() - cache.at < 10000) return cache.promise;
+    const promise = readSnapshot(gh, repo).then((r) => r.snap);
+    cache = { at: Date.now(), promise };
+    promise.catch(() => { cache = null; });
+    return promise;
+  };
+
+  const server = http.createServer(async (req, res) => {
+    last = Date.now();
+    const addr = `127.0.0.1:${server.address().port}`;
+    const head = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
+    const send = (code, body, type = 'application/json') => { res.writeHead(code, { ...head, 'content-type': type }); res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
+    // DNS rebinding: a page on some other name that resolves here is refused outright.
+    if (req.headers.host !== addr && req.headers.host !== `localhost:${addr.split(':')[1]}`) return send(421, { error: 'Wrong address.' });
+    const url = new URL(req.url, `http://${addr}`);
+
+    if (url.pathname.startsWith('/api/')) {
+      const origin = req.headers.origin;
+      if (origin && origin !== `http://${addr}` && origin !== `http://localhost:${addr.split(':')[1]}`) return send(403, { error: 'Not from the dashboard.' });
+      const given = String(req.headers['x-crew-key'] || '');
+      if (given.length !== key.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(key))) return send(401, { error: 'This dashboard link has expired. Ask Claude to open the dashboard again.' });
+      try {
+        if (req.method === 'GET' && url.pathname === '/api/snapshot') return send(200, await snapshot(url.searchParams.has('fresh')));
+        if (req.method === 'POST' && url.pathname === '/api/action') {
+          const body = await readBody(req);
+          const action = parseAction(body?.action);
+          if (!action) return send(400, { ok: false, error: 'That change wasn’t understood.' });
+          const out = await perform(gh, repo, action, { base: typeof body.base === 'string' ? body.base : undefined, confirmed: body.confirmed === true });
+          cache = null;
+          // Saved: answer at once (the page already shows the change, and fetches GitHub's copy next).
+          // Refused: send GitHub's current copy, so the page puts back what is really there.
+          return send(200, out.ok ? out : { ...out, snapshot: await snapshot(true) });
+        }
+        return send(404, { error: 'No such route.' });
+      } catch (e) {
+        const message = e instanceof GitHubError ? e.message : 'Something went wrong reading GitHub. Try again in a moment.';
+        if (!(e instanceof GitHubError)) process.stderr.write(`crew dashboard: ${e?.stack || e}\n`);
+        return send(e instanceof GitHubError && e.status === 401 ? 401 : 502, { ok: false, error: message });
+      }
+    }
+
+    if (req.method !== 'GET') return send(405, { error: 'Read only.' });
+    // Static files: the built dashboard. Every other path is the app page.
+    let rel = '';
+    try { rel = decodeURIComponent(url.pathname); } catch { return send(400, 'Bad address.', 'text/plain'); }
+    const file = path.normalize(path.join(PUBLIC, rel));
+    const inside = file.startsWith(PUBLIC + path.sep);
+    if (inside && fs.existsSync(file) && fs.statSync(file).isFile()) {
+      res.writeHead(200, { ...head, 'content-type': TYPES[path.extname(file)] || 'application/octet-stream', 'cache-control': url.pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-store' });
+      return fs.createReadStream(file).pipe(res);
+    }
+    res.writeHead(200, { ...head, 'content-type': TYPES['.html'], 'content-security-policy': CSP, 'x-frame-options': 'DENY' });
+    res.end(fs.readFileSync(path.join(PUBLIC, 'index.html')));
+  });
+
+  const timer = setInterval(() => { if (Date.now() - last > IDLE_MS) { clearInterval(timer); server.close(); onIdle(); } }, Math.min(60000, IDLE_MS));
+  timer.unref?.();
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => resolve({ port: server.address().port, key, close: () => { clearInterval(timer); server.close(); } }));
+  });
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => { size += c.length; if (size > 64 * 1024) { req.destroy(); resolve(null); } else chunks.push(c); });
+    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { resolve(null); } });
+    req.on('error', () => resolve(null));
+  });
+}
+
+// Run directly: node serve.mjs <owner/name> <state-file>. The token comes on stdin, never in the arguments
+// (other users on the machine can read process arguments).
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const [full, stateFile] = process.argv.slice(2);
+  const [owner, name] = String(full || '').split('/');
+  let token = '';
+  process.stdin.on('data', (c) => { token += c; });
+  process.stdin.on('end', async () => {
+    token = token.trim();
+    if (!owner || !name || !token) { process.stderr.write('crew dashboard: missing repo or token\n'); process.exit(2); }
+    const s = await start({ repo: { owner, name }, token, onIdle: () => { try { fs.rmSync(stateFile, { force: true }); } catch {} process.exit(0); } });
+    if (stateFile) fs.writeFileSync(stateFile, JSON.stringify({ port: s.port, key: s.key, pid: process.pid, repo: full, at: Date.now() }), { mode: 0o600 });
+    process.stdout.write(JSON.stringify({ port: s.port }) + '\n');
+  });
+}

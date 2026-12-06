@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, assign, can, cancelOffer, respondOffer, cleanTitle, createTask, historyText, isDate, phaseless, phaseStatus, planPhases, postNote, prGroup, setDue, setPhase, undoChange, voidOffers, type Ctx, type Note, type PrLite, type Task } from '../src/logic.ts';
+import { addDays, assign, can, cancelOffer, respondOffer, cleanTitle, createTask, historyText, isDate, phaseless, phaseStatus, planPhases, postNote, prGroup, setDue, setPhase, undoChange, voidOffers, type Ctx, type Note, type PrLite, type Task } from '../../core/logic.ts';
 
 const ctx: Ctx = {
   today: '2026-12-05',

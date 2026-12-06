@@ -30,5 +30,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: plugin/server matches the source (run npm run build:plugin in dashboard/ and commit)
+        run: npm run build:plugin && git diff --exit-code -- ../plugin/server
       - run: npx playwright install --with-deps chromium
       - run: npm run test:ui
