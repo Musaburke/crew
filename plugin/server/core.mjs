@@ -1502,10 +1502,14 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	}));
 	for (const c of r.defaultBranchRef?.target?.history?.nodes || []) {
 		const who = canon(c.author?.user?.login);
-		if (who) activity.push({
+		if (!who) continue;
+		const head = String(c.messageHeadline || "").trim();
+		const pr = /^Merge pull request #(\d+)\b/.exec(head);
+		if (/^Merge (branch|remote-tracking branch)\b/.test(head)) continue;
+		activity.push({
 			who,
 			kind: "commit",
-			text: c.messageHeadline,
+			text: pr ? `merged PR #${pr[1]}` : `committed “${head.slice(0, 100)}”`,
 			ago: minutesAgo(c.committedDate, now)
 		});
 	}

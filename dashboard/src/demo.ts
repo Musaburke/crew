@@ -196,8 +196,8 @@ Find cheap flights.
 ];
 
 export const demoActivity: Activity[] = [
-  { who: 'amira', kind: 'commit', text: 'Show stops and flight time on each row', ago: 4 },
-  { who: 'jon', kind: 'commit', text: 'Cache prices for 10 minutes', ago: 22 },
+  { who: 'amira', kind: 'commit', text: 'committed “Show stops and flight time on each row”', ago: 4 },
+  { who: 'jon', kind: 'commit', text: 'committed “Cache prices for 10 minutes”', ago: 22 },
   { who: 'jon', kind: 'note', text: 'left Amira a note on #14', ago: 38 },
   { who: 'jon', kind: 'handoff', text: 'left a handoff on #12', ago: 52 },
   { who: 'jon', kind: 'pr', text: 'asked Amira to review PR #16, Currency switcher', ago: 70 },

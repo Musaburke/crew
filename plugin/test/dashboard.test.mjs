@@ -521,6 +521,17 @@ test('notes to several people: read back, pinged, counted unread for each', asyn
   assert.deepEqual(got.map((x) => [x.id, x.to, x.title]), [['1', 'you', 'Hello']]);
 });
 
+test('activity: commits on main read as a sentence after the name', () => {
+  const d = fixture();
+  d.repository.defaultBranchRef.target.history.nodes = [
+    { messageHeadline: 'Merge pull request #10 from ana/9-x', committedDate: '2026-12-05T09:00:00Z', author: { user: { login: 'ana' } } },
+    { messageHeadline: "Merge branch 'main' into ana/9-x", committedDate: '2026-12-05T08:00:00Z', author: { user: { login: 'ana' } } },
+    { messageHeadline: 'Add search', committedDate: '2026-12-05T07:00:00Z', author: { user: { login: 'ben' } } },
+  ];
+  const texts = buildSnapshot(d, repo, NOW).snap.activity.filter((a) => a.kind === 'commit').map((a) => a.text);
+  assert.deepEqual(texts, ['merged PR #10', 'committed “Add search”']);
+});
+
 test('👍: a teammate adds or takes back only their own', async () => {
   const d = fixture();
   d.repository.board.nodes[0].comments.nodes[0].thumbs = { nodes: [{ databaseId: 81, user: { login: 'ben' } }, { databaseId: 82, user: { login: 'cy' } }] };

@@ -325,7 +325,12 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
 
   for (const c of r.defaultBranchRef?.target?.history?.nodes || []) {
     const who = canon(c.author?.user?.login);
-    if (who) activity.push({ who, kind: 'commit', text: c.messageHeadline, ago: minutesAgo(c.committedDate, now) });
+    if (!who) continue;
+    // Read as a sentence after the person's name: "Musa merged PR #10", "Musa committed “Add search”".
+    const head = String(c.messageHeadline || '').trim();
+    const pr = /^Merge pull request #(\d+)\b/.exec(head);
+    if (/^Merge (branch|remote-tracking branch)\b/.test(head)) continue; // catching up with main is noise here
+    activity.push({ who, kind: 'commit', text: pr ? `merged PR #${pr[1]}` : `committed “${head.slice(0, 100)}”`, ago: minutesAgo(c.committedDate, now) });
   }
   activity.sort((a, b) => a.ago - b.ago);
 
