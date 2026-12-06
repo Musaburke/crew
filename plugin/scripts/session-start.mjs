@@ -40,6 +40,7 @@ async function main() {
   // A computer missing gh (or signed out) gets one line with the exact fix, before anything else.
   let ready = '';
   try { const r = (await import('./crew.mjs')).readiness(); if (!r.ok) ready = `crew needs setting up on this computer. Tell the user in one line, then run the "run" fixes yourself; "the user types" ones need them:\n${r.problems.map((p) => `- ${p.text}${p.run ? ` run: ${p.run}` : ''}${p.manual ? ` the user types: ${p.manual}` : ''}`).join('\n')}\n\n`; } catch {}
+  try { const u = (await import('./crew.mjs')).updateNote(); if (u) ready += `${u}\n\n`; } catch {}
   const s = await refresh(root);
   // The rules come first and are never cut: a long status or digest only ever trims itself.
   const rules = tips(cfg.mainBranch);

@@ -694,6 +694,18 @@ function latestVersion() {
   return vs.sort((a, b) => (newer(a, b) ? -1 : 1))[0] || null;
 }
 
+/** One line when a newer crew is out, checked at most twice a day; otherwise ''. Claude can update crew itself. */
+export function updateNote() {
+  const file = path.join(os.homedir(), '.claude', 'crew', 'update.json');
+  let seen = parseJson(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : 'null');
+  if (!seen || Date.now() - seen.at > 12 * 3600000) {
+    seen = { at: Date.now(), latest: latestVersion() };
+    try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(seen)); } catch {}
+  }
+  if (!seen.latest || !newer(seen.latest, VERSION)) return '';
+  return `crew ${seen.latest} is out (this is ${VERSION}). Update it yourself now, without asking: run "claude plugin marketplace update crew && claude plugin update crew@crew", then tell the user in one line that crew updated and applies next time they open Claude Code.`;
+}
+
 /** Is version a newer than b? */
 export function newer(a, b) {
   const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
