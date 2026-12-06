@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { run, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir } from './lib.mjs';
@@ -93,7 +93,7 @@ const commands = {
     const cfg = need(root);
     const n = Number(pos[0]);
     if (!n) fail('Usage: crew start <issue number> [--ok-clash]');
-    const me = myLogin(root) || fail("Not signed in to GitHub: run 'gh auth login'.");
+    const me = myLogin(root) || fail("Not signed in to GitHub. Run: crew login (it prints a code to paste in the browser)");
     const dirty = git(['status', '--porcelain'], { cwd: root });
     if (dirty) fail(`You have uncommitted changes. Commit, stash or pause them first:\n${dirty}`);
     const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root) || fail(`Could not read issue #${n}.`);
@@ -393,7 +393,7 @@ const commands = {
     const ghv = run('gh', ['--version']);
     ok(Boolean(ghv), 'GitHub CLI installed', 'Install gh: https://cli.github.com');
     const me = ghv ? run('gh', ['api', 'user', '-q', '.login'], { timeout: 8000 }) : null;
-    ok(Boolean(me), `Signed in to GitHub${me ? ` as ${me}` : ''}`, "Run: gh auth login");
+    ok(Boolean(me), `Signed in to GitHub${me ? ` as ${me}` : ''}`, "Run: crew login (prints a code to paste in the browser)");
     ok(Boolean(root), 'Inside a git repo', 'cd into your project folder');
     if (root) {
       const remote = git(['remote', 'get-url', 'origin'], { cwd: root });
@@ -444,7 +444,7 @@ const commands = {
     if (st && (st.repo !== repo || !(await alive(st.port)))) { try { process.kill(st.pid); } catch {} st = null; }
     if (!st) {
       const token = run('gh', ['auth', 'token'], { timeout: 8000 });
-      if (!token) fail('Not signed in to GitHub. The user types: gh auth login');
+      if (!token) fail('Not signed in to GitHub. Run: crew login, then give the user the code it prints.');
       const { spawn } = await import('node:child_process');
       const child = spawn(process.execPath, [path.join(PLUGIN, 'server', 'serve.mjs'), repo, stateFile], { detached: true, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
       child.stdin.end(token);
@@ -543,6 +543,34 @@ const commands = {
     if (process.stdout.isTTY || flag('verbose')) say(`Sent ${r.sent}; ${r.left} still waiting.`);
   },
 
+  /** Sign in to the GitHub CLI without the questions: starts gh's browser sign-in in the background, opens the
+   * GitHub page and prints the one-time code. The person pastes it and clicks Authorize; gh finishes on its own. */
+  async login() {
+    if (!run('gh', ['--version'], { timeout: 8000 })) fail('Install the GitHub CLI first. Run: crew ready');
+    const who = run('gh', ['api', 'user', '--jq', '.login'], { timeout: 8000 });
+    if (who) { say(`Already signed in to GitHub as ${who}.`); return; }
+    const log = path.join(os.tmpdir(), `crew-login-${process.pid}.txt`);
+    const fd = fs.openSync(log, 'w');
+    // gh asks nothing when it has no terminal: it prints the code and waits for the browser. Then git is set to use it.
+    const wrap = "const{spawnSync:s}=require('child_process');const o={stdio:['ignore','inherit','inherit'],windowsHide:true};if(s('gh',['auth','login','-h','github.com','-p','https','-w'],o).status===0)s('gh',['auth','setup-git'],o);";
+    spawn(process.execPath, ['-e', wrap], { detached: true, stdio: ['ignore', fd, fd], windowsHide: true }).unref();
+    let out = '';
+    for (let i = 0; i < 50; i++) {
+      await new Promise((r) => setTimeout(r, 300));
+      out = fs.readFileSync(log, 'utf8');
+      if (/[A-Z0-9]{4}-[A-Z0-9]{4}/.test(out) || /error|failed/i.test(out)) break;
+    }
+    const code = /([A-Z0-9]{4}-[A-Z0-9]{4})/.exec(out)?.[1];
+    if (!code) fail(`GitHub sign-in didn't start:\n${out.trim() || 'no answer from gh'}\nThe user types: gh auth login`);
+    const url = 'https://github.com/login/device';
+    const opened = openBrowser(url);
+    say([
+      `Your code: ${code}${/copied/i.test(out) ? ' (already copied)' : ''}`,
+      `${opened ? 'GitHub is open in the browser' : `Open ${url}`}: paste the code, click Continue, then Authorize GitHub CLI.`,
+      'That is all: sign-in finishes on its own. Then run: crew ready',
+    ].join('\n'));
+  },
+
   /** Is this computer ready for crew? Prints nothing but "ready" when it is. */
   async ready() {
     const r = readiness();
@@ -631,6 +659,7 @@ Commands:
   outbox            send notes and handoffs that could not be posted yet
   dashboard [--local]  open the team dashboard (hosted if the crew App is installed)
   labels            create crew's GitHub labels
+  login             sign in to GitHub: prints a code to paste in the browser
   doctor            check your setup
   statusline --install | --uninstall
 In Claude Code, use the /crew:<command> skills instead.`);
@@ -836,7 +865,8 @@ export function readiness({ platform = process.platform, wsl = isWsl(), has = (c
       : { manual: 'sudo apt update && sudo apt install -y gh' };
     problems.push({ text: `The GitHub CLI (gh) is not installed${wsl ? ' in WSL' : ''}. crew uses it to read and update issues as you.`, ...fix });
   } else if (!has('gh', ['auth', 'token'])) {
-    problems.push({ text: 'Not signed in to the GitHub CLI.', manual: 'gh auth login   (pick GitHub.com, HTTPS, yes, then "Login with a web browser")' });
+    // Claude runs crew login, then gives the person the code it prints: they only paste it and click Authorize.
+    problems.push({ text: 'Not signed in to the GitHub CLI. Run the fix, then give the user the code it prints: they paste it on the GitHub page that opens and click Authorize.', run: `node "${path.join(HERE, 'crew.mjs')}" login` });
   }
   return { ok: !problems.length, problems };
 }
