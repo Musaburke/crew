@@ -402,7 +402,7 @@ const commands = {
     const result = await commands.setup(defaultAnswers(root, repo, main));
     try { if (!statuslineConf().installed) installStatusline(); } catch {}
     // Commit only what setup wrote, never anything else lying around.
-    const files = result.written.map((f) => f.replace(/ \(.*\)$/, ''));
+    const files = [...new Set([...result.written.map((f) => f.replace(/ \(.*\)$/, '')), ...SETUP_FILES])].filter((f) => fs.existsSync(path.join(root, f)));
     sh('git', ['add', '--', ...files], root);
     const c = sh('git', ['commit', '-m', 'Set up crew', '-m', 'Adds crew.json, team docs, PR and issue templates and the crew PR check.'], root);
     if (!c.ok && !/nothing to commit/.test(c.out + c.err)) fail(`Setup wrote the files, but the commit failed: ${c.err || c.out}`);
@@ -410,7 +410,10 @@ const commands = {
     let how;
     const p = sh('git', ['push', 'origin', `HEAD:${main}`], root, 60000);
     if (p.ok) how = `Committed "Set up crew" to ${main} and pushed it.`;
-    else {
+    else if (!/protected|GH006|GH013|rule violations|required status|review/i.test(p.err)) {
+      if (c.ok) sh('git', ['reset', '--soft', 'HEAD~1'], root); // keep the files, undo the commit, so a retry starts clean
+      fail(`Setup wrote the files, but GitHub refused the push: ${p.err.split('\n').find((l) => /denied|not granted|403|error/i.test(l)) || p.err}\n${viaApp ? 'If the crew App was installed before, its new permissions need accepting: open https://github.com/settings/installations, click Configure next to crew dashboard, then Review request and Accept. ' : ''}Then run auto-setup again.`);
+    } else {
       // main is protected: the same change goes through a pull request instead.
       sh('git', ['branch', '-f', 'crew-setup', 'HEAD'], root);
       sh('git', ['reset', '--hard', `origin/${main}`], root);
@@ -950,6 +953,9 @@ function alive(port) {
   });
 }
 
+/** Every file setup can write: a retry after a failed push commits them all, even ones kept from the first try. */
+const SETUP_FILES = ['crew.json', 'docs/contract.md', 'docs/decisions.md', 'docs/notes.md', '.github/pull_request_template.md', '.github/ISSUE_TEMPLATE/task.md', '.github/workflows/crew-check.yml', 'AGENTS.md', 'CLAUDE.md', '.claude/settings.json'];
+
 /** owner/name of a repo's GitHub origin, or null. */
 export function repoName(r) {
   const url = git(['remote', 'get-url', 'origin'], { cwd: r }) || '';
@@ -1000,7 +1006,9 @@ export function defaultAnswers(r, repo, main = 'main', { collaborators, userName
 /** Send whoever can install the crew App to its install page, with this repo picked. */
 function askInstall(repo, info, blocking) {
   const base = 'https://github.com/apps/crew-dashboard/installations/new';
-  const url = info?.owner?.id && info?.id ? `${base}/permissions?suggested_target_id=${info.owner.id}&repository_ids[]=${info.id}` : base;
+  // A private repo is invisible to crew until the App is on it, so then only the account can be picked in advance.
+  const ownerId = info?.owner?.id || parseJson(run('gh', ['api', `users/${repo.split('/')[0]}`], { timeout: 8000 }))?.id;
+  const url = ownerId ? `${base}/permissions?suggested_target_id=${ownerId}${info?.id ? `&repository_ids[]=${info.id}` : ''}` : base;
   const admin = info?.permissions?.admin;
   const why = blocking ? 'crew talks to GitHub through the crew App, so it needs the App on this repo first' : 'the crew App puts the team dashboard on any phone or browser';
   if (admin === false) return say(`${blocking ? 'Not set up yet: ' : ''}${why}. Only a repo admin can add it. Ask ${repo.split('/')[0]} to open ${url} and click Install.${blocking ? ' Then run auto-setup again.' : ''}`);
