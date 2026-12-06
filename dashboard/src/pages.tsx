@@ -447,6 +447,33 @@ export function Mine(c: Ctx) {
 }
 
 // ---------------- Tasks ----------------
+/** The big card in the middle of the screen, the page behind blurred: for adding and changing things.
+ * Escape closes an open menu or calendar first, then the card. */
+function ModalCard({ id, title, onClose, onSubmit, children, actions }: { id: string; title: string; onClose: () => void; onSubmit: (e: FormEvent) => void; children: ReactNode; actions: ReactNode }) {
+  const ref = useModal<HTMLFormElement>(true);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.pop')) { e.stopPropagation(); onClose(); } };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return createPortal(
+    <>
+      <div className="modal-scrim blur" onClick={onClose} />
+      <form ref={ref} className="confirm task-card glass" role="dialog" aria-modal="true" aria-labelledby={id} onSubmit={onSubmit} noValidate>
+        <div className="task-card-head">
+          <h2 id={id}>{title}</h2>
+          <p><b className="req" aria-hidden="true">*</b> required</p>
+        </div>
+        {children}
+        <div className="form-actions">{actions}</div>
+      </form>
+    </>,
+    document.body,
+  );
+}
+const Req = () => <b className="req" aria-hidden="true">*</b>;
+const Opt = () => <em className="opt">optional</em>;
+
 /** Add a task: a big card in the middle, the page behind blurred. Required fields carry a *, the rest say optional. */
 function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
   const lead = c.actor.role === 'lead';
@@ -459,13 +486,6 @@ function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
   const [body, setBody] = useState('');
   const [checks, setChecks] = useState('');
   const [error, setError] = useState('');
-  const ref = useModal<HTMLFormElement>(true);
-  useEffect(() => {
-    // Escape closes an open menu or calendar first; only then the card.
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.pop')) { e.stopPropagation(); onDone(); } };
-    addEventListener('keydown', onKey);
-    return () => removeEventListener('keydown', onKey);
-  }, [onDone]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const helperList = who ? helpers.split(',').filter(Boolean).filter((h) => h !== who) : [];
@@ -476,16 +496,9 @@ function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
     else onDone();
   };
   const ph = phaseOf(c.data, phase);
-  const Req = () => <b className="req" aria-hidden="true">*</b>;
-  const Opt = () => <em className="opt">optional</em>;
-  return createPortal(
-    <>
-      <div className="modal-scrim blur" onClick={onDone} />
-      <form ref={ref} className="confirm task-card glass" role="dialog" aria-modal="true" aria-labelledby="new-title" onSubmit={submit} noValidate>
-        <div className="task-card-head">
-          <h2 id="new-title">New task</h2>
-          <p><b className="req" aria-hidden="true">*</b> required</p>
-        </div>
+  return (
+    <ModalCard id="new-title" title="New task" onClose={onDone} onSubmit={submit}
+      actions={<><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">Add task</button></>}>
         <label className="labelled"><span>Title <Req /> <small className="count" aria-live="polite">{title.length > TITLE_MAX - 30 ? `${title.length} / ${TITLE_MAX}` : ''}</small></span>
           <input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="What needs doing?" autoFocus required aria-required="true" aria-invalid={!!error && !title.trim()} /></label>
         <div className="task-card-row">
@@ -506,10 +519,7 @@ function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
         <label className="labelled"><span>Checklist <Opt /></span><textarea className="text-field" rows={3} value={checks} onChange={(e) => setChecks(e.target.value)} placeholder={'One step per line'} /></label>
         {!lead && <p className="panel-note">As a member you can own a task yourself or leave it free. A lead can give it to someone else.</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
-        <div className="form-actions"><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">Add task</button></div>
-      </form>
-    </>,
-    document.body,
+    </ModalCard>
   );
 }
 
@@ -747,9 +757,9 @@ function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => 
   const [due, setDueV] = useState<string | null>(phase?.due || null);
   const [goal, setGoal] = useState(phase?.goal || '');
   const [error, setError] = useState('');
-  const id = phase ? `edit-phase-${phase.number}` : 'new-phase-title';
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (!title.trim()) { setError('Give the phase a name.'); return; }
     if (!due) { setError('Pick a deadline.'); return; }
     const err = phase
       ? c.act({ name: 'editPhase', n: phase.number, title, due, goal }, undefined, { quiet: true })
@@ -758,20 +768,19 @@ function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => 
     else onDone();
   };
   return (
-    <form className={phase ? 'phase-edit' : 'panel new-task'} onSubmit={submit} aria-labelledby={id} noValidate>
-      {phase ? <h3 id={id} className="sr-only">Change {phase.title}</h3> : <PanelHead id={id} title="New phase" />}
-      <div className="new-grid">
-        <label className="labelled grow"><span>Name</span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="For example: First working version" autoFocus aria-invalid={!!error} /></label>
-        <div className="labelled"><span>Deadline</span><DatePicker label="Deadline" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v).replace('Due', 'Deadline') : 'Pick a date')} onChange={(v) => { setDueV(v); setError(''); }} /></div>
-        <label className="labelled grow"><span>Goal</span><input className="text-field" value={goal} onChange={(e) => setGoal(e.target.value)} maxLength={GOAL_MAX} placeholder="What is true when this phase is done?" /></label>
-      </div>
-      {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="form-actions">
-        <button className="btn small" type="submit">{phase ? 'Save' : 'Add phase'}</button>
+    <ModalCard id="phase-card-title" title={phase ? `Change “${phase.title}”` : 'New phase'} onClose={onDone} onSubmit={submit}
+      actions={<>
+        {phase && <button className="link-btn danger" type="button" onClick={() => { onDone(); c.act({ name: 'removePhase', n: phase.number }); }}>Remove phase</button>}
+        <span className="spacer" />
         <button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button>
-        {phase && <button className="link-btn danger" type="button" onClick={() => c.act({ name: 'removePhase', n: phase.number })}>Remove phase</button>}
-      </div>
-    </form>
+        <button className="btn small" type="submit">{phase ? 'Save' : 'Add phase'}</button>
+      </>}>
+      <label className="labelled"><span>Name <Req /></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="For example: First working version" autoFocus required aria-required="true" /></label>
+      <div className="labelled"><span>Deadline <Req /></span><DatePicker label="Deadline" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v).replace('Due', 'Deadline') : 'Pick a date')} onChange={(v) => { setDueV(v); setError(''); }} /></div>
+      <label className="labelled"><span>Goal <Opt /></span><textarea className="text-field" rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} maxLength={GOAL_MAX} placeholder="What is true when this phase is done?" /></label>
+      <p className="task-card-note">Phases run one after another. Each one starts when the one before it ends.</p>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </ModalCard>
   );
 }
 
@@ -888,7 +897,8 @@ export function Plan(c: Ctx) {
     return (
       <>
         <PageHead icon="plan" title="Plan" desc="Where the project is, what each phase needs, and the plan behind it." />
-        {adding ? <PhaseForm c={c} onDone={() => setAdding(false)} /> : <PlanStart c={c} onAdd={() => setAdding(true)} />}
+        <PlanStart c={c} onAdd={() => setAdding(true)} />
+        {adding && <PhaseForm c={c} onDone={() => setAdding(false)} />}
         {(c.data.planDoc || c.actor.role === 'lead') && <PlanDoc c={c} />}
       </>
     );
@@ -921,9 +931,10 @@ export function Plan(c: Ctx) {
                   <h2 id={`ph-${p.number}`}>{p.title}</h2>
                   <p><span className={`status ${STATUS_TONE[st]}`}>{st}</span> · {dueWord(p.due).replace('Due', 'Deadline')}</p>
                 </div>
-                {lead && editing !== p.number && <button type="button" className="link-btn phase-edit-btn" onClick={() => setEditing(p.number)} aria-label={`Change ${p.title}`}>Edit</button>}
+                {lead && <button type="button" className="link-btn phase-edit-btn" onClick={() => setEditing(p.number)} aria-label={`Change ${p.title}`}>Edit</button>}
               </div>
-              {editing === p.number ? <PhaseForm c={c} phase={p} onDone={() => setEditing(null)} /> : p.goal && <p className="phase-goal">{p.goal}</p>}
+              {editing === p.number && <PhaseForm c={c} phase={p} onDone={() => setEditing(null)} />}
+              {p.goal && <p className="phase-goal">{p.goal}</p>}
               <div className={`bar ${STATUS_TONE[st]}`} role="img" aria-label={`${done} of ${list.length} done`}><span style={{ width: `${(done / Math.max(1, list.length)) * 100}%` }} /></div>
               <p className="bar-words">{list.length ? `${done} of ${list.length} done` : 'No tasks in this phase yet.'}</p>
               <ul className="mini-cards">{list.map((t) => <li key={t.number}><MiniCard c={c} t={t} /></li>)}</ul>
