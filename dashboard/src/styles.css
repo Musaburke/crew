@@ -595,7 +595,7 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 
 /* Notes: tabs that say what they are */
 .section-title { margin: 28px 0 12px; font-size: 1.375rem; font-weight: 600; letter-spacing: -0.015em; }
-.note-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
+.note-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px; }
 .note-tabs a { min-width: 0; display: flex; align-items: flex-start; gap: 12px; padding: 16px; border-radius: 18px; background: var(--surface); color: inherit; text-decoration: none; transition: background-color 0.2s var(--ease), transform 0.2s var(--ease); }
 .note-tabs a:hover { background: #1a1a1d; }
 .note-tabs a:active { transform: scale(0.985); }
@@ -850,3 +850,55 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
   .note-tabs .note-tab-icon { display: none; }
   .note-tabs a:last-child:nth-child(odd) { grid-column: span 2; }
 }
+
+/* Threads: a card shows only its newest reply; the whole conversation opens in the thread panel. */
+.last-reply { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; width: 100%; margin-top: 14px; padding: 10px 12px; border: 0; border-radius: 14px; background: rgba(255, 255, 255, 0.045); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 0.2s var(--ease), transform 0.2s var(--ease); }
+.last-reply:hover { background: rgba(255, 255, 255, 0.08); }
+.last-reply:active { transform: scale(0.99); }
+.last-reply:focus-visible { outline: 2px solid var(--c); outline-offset: 2px; }
+.last-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c9cbd0; font-size: var(--step-small); }
+.last-words b { color: var(--ink); font-weight: 600; }
+.last-count { color: var(--muted); font-size: 0.8125rem; white-space: nowrap; }
+
+.thread-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.thread-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 14px; width: 100%; padding: 14px 18px; border: 0; border-radius: 16px; background: var(--surface); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 0.2s var(--ease), transform 0.2s var(--ease); }
+.thread-row:hover { background: color-mix(in oklab, var(--surface) 86%, #fff); }
+.thread-row:active { transform: scale(0.995); }
+.thread-row:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+.thread-row.waiting { background: color-mix(in oklab, var(--accent) 9%, var(--surface)); }
+.thread-faces { display: flex; }
+.thread-faces > * + * { margin-left: -8px; }
+.thread-faces .avatar { box-shadow: 0 0 0 2px var(--surface); }
+.thread-words { display: grid; gap: 3px; min-width: 0; }
+.thread-words b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-words span { color: var(--muted); font-size: var(--step-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-meta { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 0.8125rem; white-space: nowrap; }
+.thread-row.waiting .pill { background: color-mix(in oklab, var(--accent) 22%, transparent); color: var(--accent); }
+
+.thread-panel { position: fixed; z-index: 81; top: 16px; right: 16px; bottom: 16px; width: min(520px, calc(100vw - 32px)); display: flex; flex-direction: column; border-radius: 24px; background: rgba(20, 20, 24, 0.9); animation: thread-in 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes thread-in { from { opacity: 0; transform: translateX(24px); } }
+.thread-head { display: flex; align-items: flex-start; gap: 16px; padding: 22px 22px 14px; }
+.thread-head h2 { margin: 0; font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.thread-head p { margin: 4px 0 0; color: var(--muted); font-size: var(--step-small); }
+.thread-msgs { flex: 1; list-style: none; margin: 0; padding: 4px 22px 16px; overflow-y: auto; display: grid; align-content: start; gap: 18px; }
+.msg { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; }
+.msg-body { min-width: 0; padding: 10px 14px 12px; border-radius: 4px 16px 16px 16px; background: rgba(255, 255, 255, 0.05); }
+.msg.mine .msg-body { background: color-mix(in oklab, var(--main) 14%, rgba(255, 255, 255, 0.04)); }
+.msg.unread .msg-body { box-shadow: inset 3px 0 0 var(--accent); }
+.msg-who { display: block; margin-bottom: 4px; color: var(--muted); font-size: 0.8125rem; }
+.msg-who b { color: var(--ink); font-weight: 600; }
+.msg-body p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.msg-body p + p { margin-top: 6px; }
+.msg-title { font-weight: 600; }
+.msg-body .handoff-body { margin-top: 8px; }
+.msg-actions { display: flex; gap: 8px; margin-top: 8px; }
+.msg-actions .link-btn { margin-left: 0; padding: 4px 12px; font-size: 0.8125rem; }
+.thread-reply { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; padding: 14px 22px 22px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07); }
+.thread-reply .form-error { grid-column: 1 / -1; margin: 0; }
+.thread-closed { padding: 14px 22px 22px; margin: 0; }
+@media (max-width: 760px) {
+  .thread-panel { top: auto; left: 0; right: 0; bottom: 0; width: 100%; height: 92svh; border-radius: 24px 24px 0 0; animation: sheet-up 0.3s cubic-bezier(0.22, 1, 0.36, 1); }
+  .thread-reply { padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
+  .thread-meta > span:first-child { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .thread-panel { animation: none; } }

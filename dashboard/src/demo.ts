@@ -98,6 +98,9 @@ export const demoUpNext = [
 // Notes and handoffs live as GitHub comments with a hidden crew marker. "ago" is minutes before now.
 export const demoNotes: Note[] = [
   { id: 'n1', kind: 'note', who: 'jon', to: 'amira', about: '#14', title: 'Pull main before you touch the rows', text: 'I added stops: number to the Flight type in types.ts. Your results rows will need it.', ago: 38 },
+  { id: 'r1', kind: 'note', who: 'amira', to: 'jon', about: '#14', title: 'Pulled it. The rows build again, but where does stops come from when a flight is direct?', text: '', ago: 31, replyTo: 'n1' },
+  { id: 'r2', kind: 'note', who: 'jon', to: 'amira', about: '#14', title: 'It’s 0 for direct. I left a comment on the type so nobody guesses.', text: '', ago: 27, replyTo: 'n1', readBy: ['amira'] },
+  { id: 'r3', kind: 'note', who: 'amira', to: 'jon', about: '#14', title: 'Perfect, thanks. Showing “Direct” for 0 then.', text: '', ago: 25, replyTo: 'n1', readBy: ['jon'] },
   { id: 'h1', kind: 'handoff', who: 'jon', to: 'all', about: '#12', claude: true, title: 'Handoff · Flight price API', text: '', ago: 52, handoff: { done: 'Prices are cached for 10 minutes. Cache key includes the currency.', next: 'Retry once when the API returns 429, then show a friendly error.', watch: 'types.ts is shared with Amira. The test key runs out on 31 Dec.' } },
   { id: 'n2', kind: 'note', who: 'priya', to: 'all', title: 'Away until Monday', text: 'The airport picker is free to take if anyone wants it. My notes are on #9.', ago: 300 },
   { id: 'h2', kind: 'handoff', who: 'amira', to: 'all', about: '#14', claude: true, title: 'Handoff · Results page', text: '', ago: 960, handoff: { done: 'Rows show price, airline, stops and flight time.', next: 'Empty state when nothing matches, then sort by price.', watch: 'Waiting on Jon’s stops field before the row can show it.' } },
