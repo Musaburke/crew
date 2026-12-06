@@ -299,7 +299,7 @@ export function Overview(c: Ctx) {
         <PanelHead id="needs-title" title="Needs you" count={items.length} tone="accent" />
         {items.length ? (
           <ul className="needs-list">
-            {items.map((i) => <li key={i.key} className={i.tone}><i /><span>{i.text}</span><button type="button" className="link-btn" onClick={() => go(i.to)}>View</button></li>)}
+            {items.map((i) => <li key={i.key} className={`tone-${i.tone}`}><i /><span>{i.text}</span><button type="button" className="link-btn" onClick={() => go(i.to)}>View</button></li>)}
           </ul>
         ) : <p className="empty">Nothing is waiting on you.</p>}
       </section>
@@ -392,7 +392,8 @@ function useLayout() {
 function OverviewBlocks({ layout, blocks }: { layout: Layout; blocks: Record<Block, React.ReactNode> }) {
   const shown = layout.order.filter((b) => blocks[b] && (layout.editing || !layout.hidden.includes(b)));
   const one = (b: Block) => {
-    if (!layout.editing) return <div key={b} className="ov-block" style={{ viewTransitionName: `ov-${b}` } as React.CSSProperties}>{blocks[b]}</div>;
+    // Transition names only while customising: on the page at other times they clash with page-change animations.
+    if (!layout.editing) return <div key={b} className="ov-block">{blocks[b]}</div>;
     const i = shown.indexOf(b);
     const off = layout.hidden.includes(b);
     return (
