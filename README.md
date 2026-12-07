@@ -40,7 +40,7 @@ Then open a new chat. Claude asks **"Set up crew for this repo?"**. Say yes, and
 
 Say no and crew stays off in that repo and never asks again (it asks at most twice if you don't answer). crew never runs in a repo nobody said yes to. Change the team, leads or areas later by asking for "crew setup".
 
-Needs git. Node 20+ is downloaded into your own folder if it's missing (no password), and the GitHub CLI is optional: crew uses it when it's signed in, else its own sign-in. Works on macOS, Linux and Windows (WSL too).
+Needs git. Node 20+ is downloaded into your own folder if it's missing (no password), and the GitHub CLI is optional: crew uses it when it's signed in, else its own sign-in. Works on macOS, Linux and Windows. On Windows crew needs nothing beyond what Claude Code already uses (Git for Windows and its Git Bash): no WSL, no admin rights, and Node goes in your own folder if it's missing. `crew doctor` names any missing piece and the command that fixes it.
 
 ### Joining a team that already uses crew
 

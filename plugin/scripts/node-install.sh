@@ -23,7 +23,20 @@ echo "Downloading $file ..."
 curl -fsSL "$base/$file" -o "$tmp/$file"
 if command -v sha256sum >/dev/null 2>&1; then got="$(sha256sum "$tmp/$file" | cut -d' ' -f1)"; else got="$(shasum -a 256 "$tmp/$file" | cut -d' ' -f1)"; fi
 [ "$got" = "$sum" ] || { echo "crew: the download's checksum is wrong; not installing it." >&2; exit 1; }
-if [ "$ext" = zip ]; then (cd "$tmp" && tar -xf "$file"); else tar -xzf "$tmp/$file" -C "$tmp"; fi
+# Windows: Git Bash's own tar can't open a .zip, so try unzip, then Windows' built-in tar, then PowerShell.
+unzip_win() {
+  if command -v unzip >/dev/null 2>&1 && unzip -q "$1" -d "$2"; then return 0; fi
+  local wtar="${SYSTEMROOT:-/c/Windows}/System32/tar.exe"
+  if [ -x "$wtar" ] && (cd "$2" && "$wtar" -xf "$(basename "$1")"); then return 0; fi
+  if command -v powershell.exe >/dev/null 2>&1; then
+    local src dst
+    src="$(cygpath -w "$1" 2>/dev/null || echo "$1")"; dst="$(cygpath -w "$2" 2>/dev/null || echo "$2")"
+    powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath '$src' -DestinationPath '$dst' -Force" && return 0
+  fi
+  echo "crew: could not unpack $1 (no unzip, Windows tar or PowerShell). Install Node 20+ from https://nodejs.org instead." >&2
+  return 1
+}
+if [ "$ext" = zip ]; then unzip_win "$tmp/$file" "$tmp"; else tar -xzf "$tmp/$file" -C "$tmp"; fi
 rm -rf "$dir"; mkdir -p "$(dirname "$dir")"
 mv "$tmp/${file%.$ext}" "$dir"
 bin="$dir/bin"; [ "$os" = win ] && bin="$dir"
