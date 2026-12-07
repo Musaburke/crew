@@ -11,8 +11,15 @@ export type TaskState = 'todo' | 'doing' | 'paused' | 'review' | 'done';
 export interface HistoryItem { when: string; text: string; by?: string; to?: string }
 /** A request to take over someone's task. The task stays theirs until the person asked accepts. */
 export interface Offer { to: string; from: string; when: string }
+/** How much a task matters, highest first. No level is Normal. Kept on GitHub as a priority:<level> label. */
+export type Level = 'urgent' | 'high' | 'low';
+export const LEVELS: Level[] = ['urgent', 'high', 'low'];
+export const levelWord: Record<Level | 'normal', string> = { urgent: 'Urgent', high: 'High', normal: 'Normal', low: 'Low' };
+/** Highest first, for sorting: urgent 0, high 1, normal 2, low 3. */
+export const levelRank = (l: Level | null | undefined) => (l === 'urgent' ? 0 : l === 'high' ? 1 : l === 'low' ? 3 : 2);
 export interface Task {
   number: number; title: string; assignee: string | null; due: string | null; phase: number; area: string; state: TaskState;
+  level?: Level;
   createdBy?: string; body?: string; checklist?: { text: string; done: boolean }[]; history?: HistoryItem[]; branch?: string; pr?: number; offer?: Offer;
   /** GitHub's last-changed time for this issue: every write is checked against it, so nothing is overwritten silently. */
   updatedAt?: string;
@@ -42,7 +49,7 @@ export interface Note {
   likedBy?: string[];
 }
 export interface Ctx { today: string; team: Member[]; phases: Phase[]; now?: string; branches?: string[] }
-export type Action = 'assign' | 'take' | 'handoff' | 'setDue' | 'setPhase' | 'create' | 'editPlan' | 'postNote' | 'setState' | 'tick' | 'setHelpers' | 'editTask';
+export type Action = 'assign' | 'take' | 'handoff' | 'setDue' | 'setLevel' | 'setPhase' | 'create' | 'editPlan' | 'postNote' | 'setState' | 'tick' | 'setHelpers' | 'editTask';
 
 export type Change<T> =
   | { ok: true; value: T; activity: string; warning?: string; unchanged?: boolean }
@@ -107,6 +114,9 @@ export function can(actor: Actor, action: Action, task: Task | null, ctx: Ctx, t
     case 'setDue':
       if (runs) return yes;
       return { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change its date.` : 'Only a lead can set a date on a free task.' };
+    case 'setLevel':
+      if (runs) return yes;
+      return { ok: false, reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change how urgent it is.` : 'Only a lead can set how urgent a free task is.' };
     case 'setState':
     case 'tick':
       if (runs) return yes;
@@ -344,6 +354,19 @@ export function setDue(tasks: Task[], n: number, due: string | null, actor: Acto
   const activity = due ? `set #${n} due ${due}` : `cleared the date on #${n}`;
   const next = withHistory({ ...t, due }, ctx, activity, actor.login);
   return { ok: true, value: replace(tasks, next), activity, warning };
+}
+
+export function setLevel(tasks: Task[], n: number, level: Level | null, actor: Actor, ctx: Ctx): Change<Task[]> {
+  const t = find(tasks, n);
+  if (!t) return { ok: false, error: `There is no task #${n}.` };
+  if (level !== null && !LEVELS.includes(level)) return { ok: false, error: 'That isn’t a level.' };
+  const allowed = can(actor, 'setLevel', t, ctx);
+  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  if (level === (t.level ?? null)) return { ok: true, value: tasks, activity: '', unchanged: true };
+  const activity = `set #${n} to ${levelWord[level ?? 'normal'].toLowerCase()}`;
+  const { level: _old, ...rest } = t;
+  const next = withHistory(level ? { ...rest, level } : rest, ctx, activity, actor.login);
+  return { ok: true, value: replace(tasks, next), activity };
 }
 
 export function setPhase(tasks: Task[], n: number, phase: number, actor: Actor, ctx: Ctx): Change<Task[]> {

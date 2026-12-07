@@ -122,15 +122,15 @@ export const demoNotes: Note[] = [
 // ---- Tasks, phases, plan (sample data) ----
 export const DEMO_TODAY = '2026-12-05'; // fixed so due words stay the same in every screenshot
 export const demoTasks: Task[] = [
-  { number: 12, title: 'Flight price API', assignee: 'jon', helpers: ['amira'], due: '2026-12-06', phase: 1, area: 'search', state: 'doing' },
+  { number: 12, title: 'Flight price API', assignee: 'jon', helpers: ['amira'], due: '2026-12-06', phase: 1, area: 'search', state: 'doing', level: 'urgent' },
   { number: 14, title: 'Results page', assignee: 'amira', due: '2026-12-08', phase: 2, area: 'site', state: 'doing' },
   { number: 16, title: 'Currency switcher', assignee: 'jon', due: '2026-12-07', phase: 2, area: 'site', state: 'review' },
   { number: 9, title: 'Airport picker', assignee: 'priya', due: '2026-12-03', phase: 1, area: 'site', state: 'paused' },
   { number: 21, title: 'Deploy to Cloudflare', assignee: 'amira', due: '2026-12-19', phase: 3, area: 'site', state: 'todo' },
   { number: 22, title: 'Privacy page', assignee: 'priya', due: null, phase: 3, area: 'site', state: 'todo' },
-  { number: 19, title: 'Empty results message', assignee: null, due: '2026-12-10', phase: 2, area: 'site', state: 'todo' },
+  { number: 19, title: 'Empty results message', assignee: null, due: '2026-12-10', phase: 2, area: 'site', state: 'todo', level: 'high' },
   { number: 15, title: 'Price alerts by email', assignee: null, due: null, phase: 3, area: 'search', state: 'todo' },
-  { number: 20, title: 'Show baggage allowance', assignee: null, due: null, phase: 3, area: 'site', state: 'todo' },
+  { number: 20, title: 'Show baggage allowance', assignee: null, due: null, phase: 3, area: 'site', state: 'todo', level: 'low' },
   { number: 8, title: 'Project setup', assignee: 'amira', due: '2026-12-01', phase: 1, area: 'site', state: 'done' },
   { number: 10, title: 'Search form', assignee: 'jon', due: '2026-12-02', phase: 1, area: 'site', state: 'done' },
   { number: 13, title: 'Airport data', assignee: 'priya', due: '2026-12-02', phase: 1, area: 'search', state: 'done' },

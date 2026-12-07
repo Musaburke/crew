@@ -101,6 +101,9 @@ export function findClashes(people, cfg) {
   return out;
 }
 
+/** Most urgent first (the dashboard's level: a priority:<level> label); the same level keeps GitHub's order. */
+export const urgency = (i) => { const l = (i.labels || []).map((x) => x.name || x); return l.includes('priority:urgent') ? 0 : l.includes('priority:high') ? 1 : l.includes('priority:low') ? 3 : 2; };
+
 function gh(args, root, timeout = 12000) {
   return runAsync('gh', args, { cwd: root, timeout }).then(parseJson);
 }
@@ -142,7 +145,7 @@ export async function collect(root, { fetch = true } = {}) {
       .then((l) => l && l.filter((i) => i.assignees.length && (i.labels || []).some((x) => STATE_LABELS.includes(x.name)))),
     // Filtered here, not with --search: GitHub's search index lags by minutes. Only issues a teammate wrote:
     // on a public repo anyone can open one, and its title reaches every teammate's Claude.
-    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,labels,url,assignees,author'], root, 20000).then((l) => l && l.filter((i) => !i.assignees.length && isTeam(cfg, i.author?.login) && !i.labels.some((x) => ['blocked', 'doing', 'crew:board'].includes(x.name))).slice(0, 6)),
+    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,labels,url,assignees,author'], root, 20000).then((l) => l && l.filter((i) => !i.assignees.length && isTeam(cfg, i.author?.login) && !i.labels.some((x) => ['blocked', 'doing', 'crew:board'].includes(x.name))).sort((a, b) => urgency(a) - urgency(b)).slice(0, 6)),
     gh(['pr', 'list', '--state', 'merged', '--label', 'crew:unreviewed', '--limit', '10', '--json', 'number,title,author,url,mergedAt'], root),
     gh(['pr', 'list', '--state', 'merged', '--limit', '5', '--json', 'number,title,author,mergedAt,url'], root),
     readUnread(root, status.me, (l) => isTeam(cfg, l), runAsync),
@@ -263,7 +266,7 @@ export function render(s, { max = 9000 } = {}) {
   }
   if (s.upNext.length) {
     T.push('', '### Up next (nobody on these)');
-    for (const i of s.upNext.slice(0, 5)) T.push(`- #${i.number} ${t(i.title)}${i.labels.length ? ` [${i.labels.map((l) => clean(l, 30)).join(', ')}]` : ''}`);
+    for (const i of s.upNext.slice(0, 5)) T.push(`- #${i.number} ${t(i.title)}${i.labels.length ? ` [${i.labels.map((l) => clean(l.replace(/^priority:/, ''), 30)).join(', ')}]` : ''}`);
   }
   const head = L.join('\n');
   let body = T.join('\n');

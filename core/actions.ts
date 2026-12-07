@@ -1,12 +1,13 @@
 // Every change a person can make in the dashboard, by name. The page runs it on what it shows (instant answer,
 // confirm boxes); the server runs the same one again on fresh GitHub data before writing anything.
-import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
+import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setLevel, LEVELS, type Level, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
 
 export type ActionInput =
   | { name: 'assign'; n: number; to: string | null }
   | { name: 'respond'; n: number; accept: boolean; reason?: string }
   | { name: 'cancelOffer'; n: number }
   | { name: 'setDue'; n: number; due: string | null }
+  | { name: 'setLevel'; n: number; level: Level | null }
   | { name: 'setPhase'; n: number; phase: number }
   | { name: 'createTask'; title: string; assignee: string | null; due: string | null; phase: number; body?: string; checklist?: string[]; helpers?: string[] }
   | { name: 'postNote'; text: string; to: string; about?: string; replyTo?: string }
@@ -42,6 +43,7 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
     case 'respond': return onTasks(b, respondOffer(b.tasks, a.n, a.accept, actor, ctx, a.reason));
     case 'cancelOffer': return onTasks(b, cancelOffer(b.tasks, a.n, actor, ctx));
     case 'setDue': return onTasks(b, setDue(b.tasks, a.n, a.due, actor, ctx));
+    case 'setLevel': return onTasks(b, setLevel(b.tasks, a.n, a.level, actor, ctx));
     case 'setPhase': return onTasks(b, setPhase(b.tasks, a.n, a.phase, actor, ctx));
     case 'createTask': return onTasks(b, createTask(b.tasks, { title: a.title, assignee: a.assignee, due: a.due, phase: a.phase, body: a.body, checklist: a.checklist, helpers: a.helpers }, actor, ctx));
     case 'postNote': return onNotes(b, postNote(b.notes, { text: a.text, to: a.to, about: a.about, replyTo: a.replyTo }, actor, b.tasks, ctx));
@@ -97,6 +99,7 @@ export function parseAction(x: unknown): ActionInput | null {
     }
     case 'cancelOffer': return n !== null ? { name: 'cancelOffer', n } : null;
     case 'setDue': { const due = date(o.due); return n !== null && due !== undefined ? { name: 'setDue', n, due } : null; }
+    case 'setLevel': { const level = o.level === null ? null : LEVELS.includes(o.level as Level) ? (o.level as Level) : undefined; return n !== null && level !== undefined ? { name: 'setLevel', n, level } : null; }
     case 'setPhase': { const phase = num(o.phase); return n !== null && phase !== null ? { name: 'setPhase', n, phase } : null; }
     case 'createTask': {
       const title = str(o.title, 400), assignee = who(o.assignee), due = date(o.due), phase = num(o.phase);
@@ -170,6 +173,7 @@ export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: 
       if ((t.helpers || []).join() !== (now.helpers || []).join() || (t.equal || []).join() !== (now.equal || []).join()) return null;
       return t.offer || t.assignee === now.assignee ? null : { name: 'assign', n: a.n, to: t.assignee };
     case 'setDue': return t ? { name: 'setDue', n: a.n, due: t.due } : null;
+    case 'setLevel': return t ? { name: 'setLevel', n: a.n, level: t.level ?? null } : null;
     case 'setPhase': return t && t.phase ? { name: 'setPhase', n: a.n, phase: t.phase } : null;
     case 'setState': return t ? { name: 'setState', n: a.n, state: t.state } : null;
     case 'tick': return { name: 'tick', n: a.n, index: a.index, done: !a.done };

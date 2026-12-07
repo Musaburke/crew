@@ -2,7 +2,7 @@ import type React from 'react';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { andList, can, heirOf, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import { andList, can, heirOf, LEVELS, levelRank, levelWord, type Level, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
 import { type Activity, type Clash, type DonePR, type Note, type Person, type PR, type Task } from './demo';
 import { createPortal } from 'react-dom';
@@ -118,12 +118,20 @@ function OfferAsk({ t, c }: { t: Task; c: Ctx }) {
   );
 }
 
+const LEVEL_HINT: Record<Level | 'normal', string> = { urgent: 'Do this first', high: 'Soon', normal: 'Like most tasks', low: 'When there is time' };
+const levelOptions: Option<string>[] = [...LEVELS.slice(0, 2), 'normal', LEVELS[2]].map((l) => ({ value: l === 'normal' ? '' : l, label: levelWord[l as Level | 'normal'], hint: LEVEL_HINT[l as Level | 'normal'] }));
+/** A small tag beside a task's title for anything but Normal, so what matters most stands out everywhere. */
+export function LevelTag({ level }: { level?: Level }) {
+  return level ? <span className={`level-tag ${level}`}>{levelWord[level]}</span> : null;
+}
+
 export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
   if (t.state === 'done') return c.actor.role === 'lead' ? <div className="editors"><StatusField t={t} c={c} /></div> : <span className="due">Done</span>;
   const stateOk = can(c.actor, 'setState', t, c.lctx).ok;
   const assignOk = t.assignee === c.actor.login || c.actor.role === 'lead';
   const takeOk = t.assignee === null && can(c.actor, 'take', t, c.lctx).ok;
   const dueOk = can(c.actor, 'setDue', t, c.lctx).ok;
+  const levelOk = can(c.actor, 'setLevel', t, c.lctx).ok;
   const phaseOk = can(c.actor, 'setPhase', t, c.lctx).ok;
   const ph = phaseOf(c.data, t.phase);
   const owner = t.assignee === c.actor.login;
@@ -164,6 +172,10 @@ export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
           mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined}
           onChange={(v) => c.act({ name: 'setDue', n: t.number, due: v }, t.number)} />
       ) : <span className={`due-chip ${dueTone(t.due)}`}>{dueWord(t.due)}</span>}
+      {levelOk && (
+        <Select label={`How urgent #${t.number} is`} value={t.level || ''} options={levelOptions} className={`level-field ${t.level || 'normal'}`}
+          onChange={(v) => c.act({ name: 'setLevel', n: t.number, level: (v || null) as Level | null }, t.number)} />
+      )}
       {phaseOk && (
         <Select label={`Phase for #${t.number}`} value={t.phase} options={phaseOptions(c.data)} className="phase-field" placeholder="No phase"
           onChange={(v) => c.act({ name: 'setPhase', n: t.number, phase: v }, t.number)} />
@@ -214,6 +226,7 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
             <dt>Who</dt><dd>{withWords(t, c.data)}{t.offer ? ` · asked ${t.offer.to === ME ? 'you' : firstName(t.offer.to)} to take it` : ''}</dd>
             <dt>Status</dt><dd>{stateWords[t.state]}</dd>
             {t.declined && !t.offer && <><dt>Request</dt><dd>{t.declined.by === ME ? 'You' : firstName(t.declined.by)} said no to taking it{t.declined.reason ? `: ${t.declined.reason}` : ''}</dd></>}
+            <dt>Level</dt><dd>{levelWord[t.level || 'normal']}</dd>
             <dt>Due</dt><dd className={dueTone(t.due, t.state === 'done')}>{t.state === 'done' ? 'Done' : dueWord(t.due)}</dd>
             <dt>Phase</dt><dd>{ph ? `${ph.title} · ${dueWord(ph.due).replace('Due', 'deadline')}` : 'No phase (its milestone is gone)'}</dd>
             <dt>Area</dt><dd>{t.area}</dd>
@@ -345,7 +358,7 @@ function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c
           <svg className="task-chev" width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6 4.5 9" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
           {showWho && <Avatar login={t.assignee} main={c.main} size={28} />}
           <span className="row-main">
-            <b>#{t.number} {t.title}</b>
+            <b>#{t.number} {t.title}{!controls || !can(c.actor, 'setLevel', t, c.lctx).ok || t.state === 'done' ? <> <LevelTag level={t.level} /></> : null}</b>
             <span>
               {[
                 showWho ? withWords(t, c.data) : t.assignee && t.assignee !== ME && t.helpers?.includes(ME) ? `Helping ${firstName(t.assignee)}` : !!t.helpers?.length && `with ${andList(t.helpers.map((h) => (h === ME ? 'you' : firstName(h))))}`,
@@ -681,12 +694,14 @@ function useFilter() {
   return [f, set] as const;
 }
 
+/** Most urgent first; tasks at the same level keep their order. */
+const byLevel = (ts: Task[]) => [...ts].sort((a, b) => levelRank(a.level) - levelRank(b.level));
 /** Free tasks grouped by phase, in plan order, so what comes first is on top. Tasks whose phase is gone go last. */
 function freeByPhase(free: Task[], phases: Phase[]) {
   const ordered = planPhases(phases);
-  const groups = ordered.map((p) => ({ key: `p${p.number}`, title: p.title, due: p.due as string | null, tasks: free.filter((t) => t.phase === p.number) }));
+  const groups = ordered.map((p) => ({ key: `p${p.number}`, title: p.title, due: p.due as string | null, tasks: byLevel(free.filter((t) => t.phase === p.number)) }));
   const known = new Set(ordered.map((p) => p.number));
-  groups.push({ key: 'none', title: 'No phase', due: null, tasks: free.filter((t) => !known.has(t.phase)) });
+  groups.push({ key: 'none', title: 'No phase', due: null, tasks: byLevel(free.filter((t) => !known.has(t.phase))) });
   return groups.filter((g) => g.tasks.length);
 }
 
@@ -998,9 +1013,9 @@ function MiniCard({ c, t }: { c: Ctx; t: Task }) {
   // Leads drag open tasks between phases. The phase menu on each task does the same with a keyboard or on a phone.
   const drag = c.actor.role === 'lead' && t.state !== 'done';
   return (
-    <button type="button" draggable={drag || undefined} onDragStart={drag ? (e) => { e.dataTransfer.setData('text/x-crew-task', String(t.number)); e.dataTransfer.effectAllowed = 'move'; } : undefined} className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} onClick={() => c.openTask(t.number)} aria-label={`#${t.number} ${t.title}, ${t.assignee ? nameOf(t.assignee) : 'nobody yet'}, ${t.state === 'done' ? 'done' : dueWord(t.due)}. Open details.`}>
+    <button type="button" draggable={drag || undefined} onDragStart={drag ? (e) => { e.dataTransfer.setData('text/x-crew-task', String(t.number)); e.dataTransfer.effectAllowed = 'move'; } : undefined} className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} onClick={() => c.openTask(t.number)} aria-label={`#${t.number} ${t.title}, ${t.assignee ? nameOf(t.assignee) : 'nobody yet'}, ${t.state === 'done' ? 'done' : dueWord(t.due)}${t.level ? `, ${levelWord[t.level].toLowerCase()}` : ''}. Open details.`}>
       <span className="mini-state" aria-hidden="true">{stateIcon(t)}</span>
-      <span className="mini-words"><b>#{t.number} {t.title}</b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
+      <span className="mini-words"><b>#{t.number} {t.title} <LevelTag level={t.level} /></b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
     </button>
   );
 }

@@ -114,6 +114,18 @@ function github(token, repo, f = fetch, api = "https://api.github.com") {
 		}
 	};
 }
+// ../core/logic.ts
+var LEVELS = [
+	"urgent",
+	"high",
+	"low"
+];
+var levelWord = {
+	urgent: "Urgent",
+	high: "High",
+	normal: "Normal",
+	low: "Low"
+};
 var NOTE_MAX = 4e3;
 var STATES = [
 	"todo",
@@ -195,6 +207,12 @@ function can(actor, action, task, ctx, to) {
 			return {
 				ok: false,
 				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change its date.` : "Only a lead can set a date on a free task."
+			};
+		case "setLevel":
+			if (runs) return yes;
+			return {
+				ok: false,
+				reason: owner ? `This is ${ownerName}’s task. Only ${ownerName} or a lead can change how urgent it is.` : "Only a lead can set how urgent a free task is."
 			};
 		case "setState":
 		case "tick":
@@ -637,6 +655,38 @@ function setDue(tasks, n, due, actor, ctx) {
 		}, ctx, activity, actor.login)),
 		activity,
 		warning
+	};
+}
+function setLevel(tasks, n, level, actor, ctx) {
+	const t = find(tasks, n);
+	if (!t) return {
+		ok: false,
+		error: `There is no task #${n}.`
+	};
+	if (level !== null && !LEVELS.includes(level)) return {
+		ok: false,
+		error: "That isn’t a level."
+	};
+	const allowed = can(actor, "setLevel", t, ctx);
+	if (!allowed.ok) return {
+		ok: false,
+		error: allowed.reason
+	};
+	if (level === (t.level ?? null)) return {
+		ok: true,
+		value: tasks,
+		activity: "",
+		unchanged: true
+	};
+	const activity = `set #${n} to ${levelWord[level ?? "normal"].toLowerCase()}`;
+	const { level: _old, ...rest } = t;
+	return {
+		ok: true,
+		value: replace(tasks, withHistory(level ? {
+			...rest,
+			level
+		} : rest, ctx, activity, actor.login)),
+		activity
 	};
 }
 function setPhase(tasks, n, phase, actor, ctx) {
@@ -1696,6 +1746,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			ago: minutesAgo(h.when, now)
 		});
 		const area = labels.find((l) => l.startsWith("area:"))?.slice(5) || "";
+		const level = LEVELS.find((l) => labels.includes(`priority:${l}`));
 		tasks.push({
 			...whoIsOn(assignees, readWith(i.body)),
 			number: i.number,
@@ -1712,6 +1763,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			pr: pr?.number,
 			offer,
 			updatedAt: i.updatedAt,
+			...level ? { level } : {},
 			...declined ? { declined } : {},
 			...state === "done" && i.closedAt ? { closedAt: i.closedAt } : {}
 		});
@@ -1958,6 +2010,7 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 		case "respond": return onTasks(b, respondOffer(b.tasks, a.n, a.accept, actor, ctx, a.reason));
 		case "cancelOffer": return onTasks(b, cancelOffer(b.tasks, a.n, actor, ctx));
 		case "setDue": return onTasks(b, setDue(b.tasks, a.n, a.due, actor, ctx));
+		case "setLevel": return onTasks(b, setLevel(b.tasks, a.n, a.level, actor, ctx));
 		case "setPhase": return onTasks(b, setPhase(b.tasks, a.n, a.phase, actor, ctx));
 		case "createTask": return onTasks(b, createTask(b.tasks, {
 			title: a.title,
@@ -2098,6 +2151,14 @@ function parseAction(x) {
 				name: "setDue",
 				n,
 				due
+			} : null;
+		}
+		case "setLevel": {
+			const level = o.level === null ? null : LEVELS.includes(o.level) ? o.level : void 0;
+			return n !== null && level !== void 0 ? {
+				name: "setLevel",
+				n,
+				level
 			} : null;
 		}
 		case "setPhase": {
@@ -2272,6 +2333,11 @@ function reverseOf(a, before, after, madeId) {
 			name: "setDue",
 			n: a.n,
 			due: t.due
+		} : null;
+		case "setLevel": return t ? {
+			name: "setLevel",
+			n: a.n,
+			level: t.level ?? null
 		} : null;
 		case "setPhase": return t && t.phase ? {
 			name: "setPhase",
@@ -2762,6 +2828,10 @@ function issuePatch(before, after, issue) {
 		patch.labels = add ? [...keep, add] : keep;
 		if (after.state === "done") patch.state = "closed";
 		if (before.state === "done") patch.state = "open";
+	}
+	if ((after.level ?? null) !== (before.level ?? null)) {
+		const keep = (patch.labels || issue.labels).filter((l) => !l.startsWith("priority:"));
+		patch.labels = after.level ? [...keep, `priority:${after.level}`] : keep;
 	}
 	let body = issue.body;
 	if (after.due !== before.due) body = writeDue(body, after.due);

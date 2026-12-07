@@ -966,7 +966,7 @@ export function newer(a, b) {
 }
 
 function makeLabels(cfg) {
-  const labels = [['doing', '8fb8e8', 'Someone is working on this'], ['paused', 'a3a5ab', 'Work started, paused for now'], ['blocked', 'e8907a', 'Waiting on something else'], ['area:shared', 'e8b36a', 'Changes a shared file'], ['crew:unreviewed', 'e8b36a', 'Merged without review: needs a look'], ['crew:review', 'e8b36a', 'Waiting for review'], ['crew:board', '7fd3d6', 'The crew dashboard notes board: keep it open']];
+  const labels = [['doing', '8fb8e8', 'Someone is working on this'], ['paused', 'a3a5ab', 'Work started, paused for now'], ['blocked', 'e8907a', 'Waiting on something else'], ['area:shared', 'e8b36a', 'Changes a shared file'], ['crew:unreviewed', 'e8b36a', 'Merged without review: needs a look'], ['crew:review', 'e8b36a', 'Waiting for review'], ['crew:board', '7fd3d6', 'The crew dashboard notes board: keep it open'], ['priority:urgent', 'e8907a', 'Urgent: do this first'], ['priority:high', 'e8b36a', 'High priority'], ['priority:low', 'c9ccd1', 'Low priority: when there is time']];
   for (const name of Object.keys(cfg.areas || {})) labels.push([`area:${name}`, '9fd0b4', `Work in the ${name} area`]);
   const made = labels.filter(([n, c, d]) => sh('gh', ['label', 'create', n, '--color', c, '--description', d, '--force'], root).ok).length;
   return { made, total: labels.length };
