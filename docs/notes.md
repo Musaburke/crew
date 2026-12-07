@@ -2,6 +2,7 @@
 
 Things the rest of the team's Claudes should know: API quirks, rate limits, env vars, setup steps, odd bugs. Newest first, with the date.
 
+- **2026-12-07 · First-chat hello:** whether someone has had the hello in a repo is kept in `~/.claude/crew/once/hello-<repo hash>`, not in `.git/crew`, so a lost cache or another clone or worktree never repeats it. It is saved before any GitHub call. To see the hello again while testing, delete that file and `.git/crew/seen.json` (#48).
 - **2026-12-07 · Dashboard, new tasks:** a task made on the real dashboard has a negative stand-in number until GitHub answers the save. Then it takes the number GitHub gave it, from the save's answer (`number`). Show task numbers with `taskNo(t)`, which says "New" for these, and check `isNew(t)` before offering any change or `Start #N` command. Never guess the next number: issue numbers are shared with pull requests and with anyone else making one (#50).
 - **2026-12-07 · Hosted dashboard (Cloudflare Worker):** never share an unfinished promise or fetch between requests, and never start GitHub work after the response without `ctx.waitUntil`. Cloudflare cancels a request's I/O when that request ends, so whoever picks up the shared read gets a cancelled one ("Something went wrong reading GitHub"). `worker/src/cache.ts` keeps finished snapshots only.
 

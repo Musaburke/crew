@@ -525,6 +525,7 @@ export function App() {
           <a className="brand" href="#overview" aria-label="crew, overview"><Logo size={22} /></a>
           <span className="mobile-title">{TITLES[route.page]}</span>
           {!live && <span className="sample">sample data</span>}
+          {live && HOSTED && <a className="mobile-repo" href="/app?pick" aria-label={`${snap.repo.owner}/${snap.repo.name}: switch repo`}><span>{snap.repo.name}</span><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg></a>}
           <button className="swatch" aria-label="Choose your colours" aria-expanded={picker === 'top'} onClick={() => setPicker((v) => (v === 'top' ? null : 'top'))} />
           {picker === 'top' && <ColourPicker className="down" main={colours.main} accent={colours.accent} onPick={pickColours} onClose={() => setPicker(null)} />}
         </header>
@@ -550,6 +551,13 @@ export function App() {
         <>
           <div className="sheet-scrim" onClick={() => setMore(false)} />
           <div ref={moreRef} className="sheet glass" role="dialog" aria-modal="true" aria-label="More sections">
+            {live && HOSTED && (
+              <a className="repo-switch sheet-repo" href="/app?pick" aria-label={`${snap.repo.owner}/${snap.repo.name}: switch repo`}>
+                <span className="repo-owner">{snap.repo.owner} /</span>
+                <strong>{snap.repo.name}</strong>
+                <span className="repo-change">Switch</span>
+              </a>
+            )}
             <div role="list">{(['plan', 'members', 'notes', 'history', 'how'] as Page[]).map(navItem)}</div>
             <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}{live && <button type="button" className="tour-again" onClick={() => { setMore(false); setProfile(true); }}>Your profile</button>}</div>
           </div>

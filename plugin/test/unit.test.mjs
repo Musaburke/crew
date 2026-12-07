@@ -299,3 +299,42 @@ test('a lead alone on the team is never stuck waiting for a review', () => {
   assert.equal(reviewDeadlock(solo, 'Musaburke', null), null);
   assert.equal(ruleFrom(null, null), null);
 });
+
+test('hello: once per person per repo, ever, even if the cache is lost, another clone is used or the start fails part way', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const { hello } = await import('../scripts/session-start.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-hello-'));
+  const keep = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = process.env.USERPROFILE = path.join(tmp, 'home');
+  try {
+    const repo = (name, remote = 'git@github.com:acme/app.git') => {
+      const r = path.join(tmp, name);
+      fs.mkdirSync(r);
+      execFileSync('git', ['init', '-q'], { cwd: r });
+      execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: r });
+      return r;
+    };
+    const a = repo('a');
+    let opened = 0;
+    const open = async () => { opened++; };
+    assert.match(await hello(a, undefined, open), /First chat with crew/);
+    assert.equal(opened, 1);
+    // The start failed after that (nothing else saved), or the cache was wiped: still no second hello.
+    fs.rmSync(path.join(a, '.git', 'crew'), { recursive: true, force: true });
+    assert.equal(await hello(a, undefined, open), '');
+    // Another clone of the same repo on this computer: no hello.
+    assert.equal(await hello(repo('a-copy', 'https://github.com/acme/app'), undefined, open), '');
+    assert.equal(opened, 1, 'the dashboard opened by itself only once');
+    // Someone who used crew in a repo before this version (seen) never gets one; a new repo does.
+    assert.equal(await hello(repo('old', 'git@github.com:acme/old.git'), Date.now() - 86400000, open), '');
+    assert.match(await hello(repo('new', 'git@github.com:acme/new.git'), undefined, open), /First chat/);
+    // Two chats starting together: only one says hello.
+    const both = await Promise.all([hello(repo('r1', 'git@github.com:acme/race.git'), undefined, open), hello(repo('r2', 'git@github.com:acme/race.git'), undefined, open)]);
+    assert.equal(both.filter(Boolean).length, 1);
+  } finally {
+    for (const [k, v] of Object.entries(keep)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});

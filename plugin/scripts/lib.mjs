@@ -79,6 +79,20 @@ export function cacheDir(root) {
   return dir;
 }
 
+/** True only the first time this is asked for this repo on this computer, ever. Kept in the home folder, not the
+ * repo's .git (another worktree or a lost cache would forget it), and made with an atomic create, so two chats starting
+ * at once can't both get true. */
+export function onceEver(root, name) {
+  const remote = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '').toLowerCase();
+  const key = crypto.createHash('sha256').update(remote || fs.realpathSync.native(root)).digest('hex').slice(0, 16);
+  const dir = path.join(os.homedir(), '.claude', 'crew', 'once');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${name}-${key}`), new Date().toISOString(), { flag: 'wx' });
+    return true;
+  } catch { return false; }
+}
+
 export function readCache(root, name) {
   const dir = cacheDir(root);
   if (!dir) return null;
