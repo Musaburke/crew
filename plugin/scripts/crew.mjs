@@ -289,21 +289,31 @@ const commands = {
     if (checks === 'running') fail(`Checks are still running on PR #${pr.number}. Try again in a minute.`);
     const urgent = flag('urgent');
     const approval = approvalOf(pr);
-    if (approval !== 'APPROVED' && !urgent) fail(`PR #${pr.number} is not approved yet${approval === 'CHANGES_REQUESTED' ? ' (changes were requested)' : ''}. Wait for the review, or merge with --urgent if it truly cannot wait.`);
+    // On a team of one nobody else can approve (GitHub won't let you approve your own PR), so no review is waited on.
+    const solo = !otherReviewers(cfg, me).length;
+    if (approval !== 'APPROVED' && !urgent && !solo) fail(`PR #${pr.number} is not approved yet${approval === 'CHANGES_REQUESTED' ? ' (changes were requested)' : ''}. Wait for the review, or merge with --urgent if it truly cannot wait.`);
     if (pr.mergeable === 'CONFLICTING') fail(`PR #${pr.number} conflicts with ${cfg.mainBranch}. Catch up with it first (the finish skill does this), then merge.`);
     if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
-    if (urgent && approval !== 'APPROVED') {
+    const unreviewed = approval !== 'APPROVED' && !solo;
+    if (unreviewed) {
       sh('gh', ['label', 'create', 'crew:unreviewed', '--color', 'e8b36a', '--description', 'Merged without review: needs a look', '--force'], root);
       sh('gh', ['pr', 'edit', String(pr.number), '--add-label', 'crew:unreviewed'], root);
     }
-    const r = sh('gh', ['pr', 'merge', String(pr.number), '--squash', '--delete-branch'], root, 120000);
+    const mergeArgs = ['pr', 'merge', String(pr.number), '--squash', '--delete-branch'];
+    let r = sh('gh', mergeArgs, root, 120000);
+    // main's own rule wants an approval nobody can give: an admin may still merge past it, once checks pass.
+    if (!r.ok && approval !== 'APPROVED' && blockedByReview(r.err)) {
+      const admin = sh('gh', [...mergeArgs, '--admin'], root, 120000);
+      if (admin.ok) r = admin;
+      else if (solo) fail(`GitHub refused the merge: ${cfg.mainBranch} needs an approving review, and you are the only one on the team, so nobody can give it. Run crew doctor to see the fix (an admin can turn the review rule off, or let admins merge past it).`);
+    }
     if (!r.ok) fail(`Merge failed: ${r.err}`);
-    if (urgent && approval !== 'APPROVED') sh('gh', ['pr', 'comment', String(pr.number), '--body', 'Merged without review (urgent). Please review it after the fact; remove the crew:unreviewed label once done.'], root);
+    if (unreviewed) sh('gh', ['pr', 'comment', String(pr.number), '--body', 'Merged without review (urgent). Please review it after the fact; remove the crew:unreviewed label once done.'], root);
     const issue = issueOfPr(pr);
     if (issue) sh('gh', ['issue', 'edit', String(issue), '--remove-label', 'doing', '--remove-label', 'paused'], root);
     sh('git', ['switch', cfg.mainBranch], root);
     sh('git', ['pull', '--ff-only'], root);
-    say(`Merged PR #${pr.number} ${pr.title}${urgent && approval !== 'APPROVED' ? ' without review (flagged for everyone until reviewed)' : ''}. You are back on ${cfg.mainBranch}, up to date.`);
+    say(`Merged PR #${pr.number} ${pr.title}${unreviewed ? ' without review (flagged for everyone until reviewed)' : ''}. You are back on ${cfg.mainBranch}, up to date.`);
     await refresh(root, { fetch: false });
   },
 
@@ -536,6 +546,15 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
         const branch = git(['branch', '--show-current'], { cwd: root });
         ok(branch !== cfg.mainBranch || !git(['status', '--porcelain'], { cwd: root }), branch === cfg.mainBranch ? `On ${cfg.mainBranch}, clean` : `On ${branch}`, `You have changes on ${cfg.mainBranch}: move them to a branch (git switch -c <name>)`);
         ok(true, `Guard mode: ${guardMode(root)}`);
+        const repo = repoName(root);
+        if (repo && me) {
+          const rule = reviewRule(root, repo, cfg.mainBranch);
+          const stuck = reviewDeadlock(cfg, me, rule);
+          if (stuck && rule.classic > 0 && flag('fix-reviews')) {
+            const done = sh('gh', ['api', '-X', 'PATCH', `repos/${repo}/branches/${cfg.mainBranch}/protection/required_pull_request_reviews`, '-F', 'required_approving_review_count=0'], root);
+            ok(done.ok, done.ok ? `${cfg.mainBranch} no longer needs an approving review (it still needs a pull request and its checks)` : `Could not change the review rule: ${done.err.split('\n')[0]}`, `Only a repo admin can change it: GitHub, Settings, Branches, edit the ${cfg.mainBranch} rule, untick "Require approvals"`);
+          } else if (stuck) ok(false, stuck.text, stuck.fix);
+        }
       }
     }
     const sl = statuslineConf();
@@ -803,7 +822,7 @@ Commands:
   auto-setup        set crew up here with no questions (after the user said yes)
   decline           crew stays off in this repo for you, and stops asking
   gh <args>         a GitHub CLI command, through gh if signed in, else crew's sign-in
-  doctor            check your setup
+  doctor [--fix-reviews]  check your setup (--fix-reviews: drop main's approval rule on a team of one)
   statusline --install | --uninstall
 In Claude Code, use the /crew:<command> skills instead.`);
   },
@@ -894,6 +913,46 @@ export function isLead(r = root, { login = myLogin(r), permission } = {}) {
   const onMain = parseJson(git(['show', `origin/${main}:crew.json`], { cwd: r })) || parseJson(git(['show', `${main}:crew.json`], { cwd: r })) || {};
   return leadIn(onMain, login, permission ?? (() => run('gh', ['repo', 'view', '--json', 'viewerPermission', '-q', '.viewerPermission'], { cwd: r, timeout: 10000 })));
 }
+/** Everyone in crew.json "people" but me: the ones who could approve my pull requests. */
+export function otherReviewers(cfg, me) {
+  const mine = String(me || '').toLowerCase();
+  return (Array.isArray(cfg?.people) ? cfg.people : []).map((p) => String(p.github || '')).filter((g) => g && g.toLowerCase() !== mine);
+}
+
+/** Does a failed merge say GitHub wants an approving review first? */
+export function blockedByReview(err) {
+  return /review|approv|base branch policy|protected branch|GH006|GH013/i.test(String(err || ''));
+}
+
+/** How many approvals main needs, from its branch protection and its rulesets, and whether admins may merge past
+ * branch protection. Null when it cannot be read (no rule, or not allowed to see it). */
+export function reviewRule(r, repo, main) {
+  const enc = encodeURIComponent(main);
+  const prot = parseJson(run('gh', ['api', `repos/${repo}/branches/${enc}/protection`], { cwd: r, timeout: 10000 }));
+  const rules = parseJson(run('gh', ['api', `repos/${repo}/rules/branches/${enc}`], { cwd: r, timeout: 10000 }));
+  return ruleFrom(prot, rules);
+}
+export function ruleFrom(prot, rules) {
+  const classic = Number(prot?.required_pull_request_reviews?.required_approving_review_count || 0);
+  const ruleset = Math.max(0, ...(Array.isArray(rules) ? rules : []).filter((x) => x?.type === 'pull_request').map((x) => Number(x.parameters?.required_approving_review_count || 0)));
+  if (!prot && !Array.isArray(rules)) return null;
+  return { approvals: Math.max(classic, ruleset), classic, ruleset, adminsBypass: Boolean(prot) && !prot.enforce_admins?.enabled && !ruleset };
+}
+
+/** main wants an approval but nobody else in crew.json could give one: the lead's own PRs can never merge
+ * the normal way. Returns what to tell them, or null when all is well. */
+export function reviewDeadlock(cfg, me, rule) {
+  if (!rule || !(rule.approvals > 0) || otherReviewers(cfg, me).length) return null;
+  const n = rule.approvals === 1 ? 'an approving review' : `${rule.approvals} approving reviews`;
+  const text = `${cfg.mainBranch || 'main'} needs ${n}, but you are the only one on the team and GitHub won't let you approve your own pull request`;
+  const fix = rule.ruleset
+    ? `A repo admin can lower "Required approvals" to 0 in GitHub: Settings, Rules, Rulesets, the rule for ${cfg.mainBranch || 'main'}. Turn it back on when a teammate joins`
+    : rule.adminsBypass
+      ? `crew merge still works for a repo admin (it merges past the rule once checks pass). To drop the rule: crew doctor --fix-reviews. Turn it back on when a teammate joins`
+      : `Run crew doctor --fix-reviews (needs a repo admin): ${cfg.mainBranch || 'main'} keeps needing a pull request and passing checks, just no approval. Turn it back on when a teammate joins`;
+  return { text, fix };
+}
+
 /** The rule itself, for tests: crew.json (as on main) + the viewer's GitHub permission. */
 export function leadIn(cfg, login, permission) {
   const me = String(login).toLowerCase();
