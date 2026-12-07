@@ -160,7 +160,7 @@ export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
       )}
       {stateOk && <StatusField t={t} c={c} />}
       {dueOk ? (
-        <DatePicker label={`Due date for #${t.number}`} value={t.due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'Set date')}
+        <DatePicker label={`Due date for #${t.number}`} value={t.due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'No deadline')}
           mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined}
           onChange={(v) => c.act({ name: 'setDue', n: t.number, due: v }, t.number)} />
       ) : <span className={`due-chip ${dueTone(t.due)}`}>{dueWord(t.due)}</span>}
@@ -488,7 +488,7 @@ export function Mine(c: Ctx) {
     ['Overdue', mine.filter((t) => open(t) && t.due && daysUntil(t.due) < 0), 'late'],
     ['Due this week', mine.filter((t) => open(t) && t.due && daysUntil(t.due) >= 0 && daysUntil(t.due) <= 7), ''],
     ['Later', mine.filter((t) => open(t) && t.due && daysUntil(t.due) > 7), ''],
-    ['No date yet', mine.filter((t) => open(t) && !t.due), ''],
+    ['No deadline', mine.filter((t) => open(t) && !t.due), ''],
     ['Done', doneShown, ''],
   ];
   return (
@@ -622,7 +622,7 @@ export function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
           {hasPhases
             ? <div className="labelled"><span>Phase <Req /></span><Select label="Phase" value={phase} options={phaseOptions(c.data)} onChange={setPhaseV} /></div>
             : <div className="labelled"><span>Phase</span><p className="task-card-note">No phases yet. A lead adds them on the Plan page.</p></div>}
-          <div className="labelled"><span>Due date <Opt /></span><DatePicker label="Due date" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'No date')} onChange={setDueV} mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined} /></div>
+          <div className="labelled"><span>Due date <Opt /></span><DatePicker label="Due date" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'No deadline')} onChange={setDueV} mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined} /></div>
         </div>
         <div className="task-card-row">
           <div className="labelled"><span>Owner <Opt /></span><Select label="Owner" value={who} options={personOptions(c.data.team, true, c.main, lead ? undefined : [c.actor.login])} onChange={(v) => { setWho(v); if (!v) setHelpers(''); }} /></div>
@@ -679,6 +679,15 @@ function useFilter() {
     history.replaceState(history.state, '', `${location.pathname}${qs ? `?${qs}` : ''}${location.hash}`);
   };
   return [f, set] as const;
+}
+
+/** Free tasks grouped by phase, in plan order, so what comes first is on top. Tasks whose phase is gone go last. */
+function freeByPhase(free: Task[], phases: Phase[]) {
+  const ordered = planPhases(phases);
+  const groups = ordered.map((p) => ({ key: `p${p.number}`, title: p.title, due: p.due as string | null, tasks: free.filter((t) => t.phase === p.number) }));
+  const known = new Set(ordered.map((p) => p.number));
+  groups.push({ key: 'none', title: 'No phase', due: null, tasks: free.filter((t) => !known.has(t.phase)) });
+  return groups.filter((g) => g.tasks.length);
 }
 
 export function Tasks(c: Ctx) {
@@ -738,11 +747,14 @@ export function Tasks(c: Ctx) {
         <section className="panel" aria-labelledby="t-un">
           <PanelHead id="t-un" title="Free to pick up" count={free.length} />
           <p className="panel-note">{c.actor.role === 'lead' ? 'Give one to someone, or start it in Claude with the command.' : 'Take one here, or start it in Claude with the command.'}</p>
-          {free.length ? (
-            <ul className="rows tasks">
-              {free.map((t) => <TaskItem key={t.number} t={t} c={c} extra={<CopyCmd text={`Start #${t.number} with crew`} />} />)}
-            </ul>
-          ) : <p className="empty">{filtering ? 'No free task matches.' : 'Every task has someone.'}</p>}
+          {free.length ? freeByPhase(free, c.data.phases).map((g) => (
+            <div key={g.key} className="phase-group">
+              <h3>{g.title}{g.due && <span> · {daysUntil(g.due) < 0 ? 'deadline passed' : dueWord(g.due).replace('Due', 'deadline')}</span>}</h3>
+              <ul className="rows tasks">
+                {g.tasks.map((t) => <TaskItem key={t.number} t={t} c={c} extra={<CopyCmd text={`Start #${t.number} with crew`} />} />)}
+              </ul>
+            </div>
+          )) : <p className="empty">{filtering ? 'No free task matches.' : 'Every task has someone.'}</p>}
         </section>
       )}
       {tab === 'done' && (

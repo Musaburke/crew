@@ -148,3 +148,23 @@ test('status sees main changing my files and shared files, and unpushed commits'
   assert.deepEqual(s.sharedChanged.map((m) => m.file), ['types.ts']);
   assert.equal(s.unpushed.count, 1);
 });
+
+test('a git command in another repo is judged in that repo (cd X && git, git -C X)', () => {
+  const onMain = repo('session on main');
+  const onTask = repo('other on a task');
+  g(onTask, 'switch', '-qc', 'me/7-x');
+  // Session opened in a repo on main, committing in a repo on a task branch: allowed.
+  for (const c of [`cd "${onTask}" && git commit -am x`, `git -C "${onTask}" commit -am x`]) assert.equal(run(bash(onMain, c)), 'allow', c);
+  // The other way round: the repo the command really runs in is on main, so it is stopped.
+  for (const c of [`cd "${onMain}" && git commit -am x`, `git -C "${onMain}" commit -am x`]) assert.equal(run(bash(onTask, c)), 'deny', c);
+  // A cd it can't follow is judged in the session's repo (here on a task branch): the old answer.
+  assert.equal(run(bash(onTask, `cd "${onMain}"; cd - ; git commit -am x`)), 'allow');
+  // A harmless git command elsewhere never covers a commit or push here.
+  assert.equal(run(bash(onMain, `git -C "${onTask}" status && git commit -am x`)), 'deny');
+  const plain = repo('plain, no crew', null);
+  assert.equal(run(bash(onMain, `git -C "${plain}" log; git push --force origin main`)), 'deny');
+  // Writes in the session's repo are still caught when the command also cds away.
+  for (const c of ['echo x > a.txt; cd /tmp', `rm -rf site && cd "${plain}"`, 'cp a.txt b.txt; cd ~']) assert.equal(run(bash(onMain, c)), 'deny', c);
+  // Into a repo with no crew.json: crew leaves it alone.
+  assert.equal(run(bash(onMain, `cd "${plain}" && git commit -am x`)), 'allow');
+});
