@@ -245,3 +245,16 @@ test('team: collaborators with write access join crew.json people; removed ones 
   assert.equal(addCollaborators(cfg(), { logins: ['SayedM'], whole: false }).people.length, 3, 'a cut-off list removes nobody');
   for (const none of [null, { logins: null }, { logins: [] }]) assert.equal(addCollaborators(cfg(), none).people.length, 2);
 });
+
+test('guard: redirections are never read as files that rm, cp or mv change', async () => {
+  const { shellWrite } = await import('../scripts/guard.mjs');
+  const path = await import('node:path');
+  const root = path.resolve('/work/repo');
+  for (const c of ['rm -f /tmp/x 2>/dev/null', 'rm -rf /tmp/a 2>&1', 'cp /tmp/a /tmp/b >&2', 'mv /tmp/a /tmp/b 2> /dev/null', 'rm /tmp/x &>/dev/null', 'rm /tmp/x < /dev/null'])
+    assert.equal(shellWrite(c, root, root), null, c);
+  // Real writes in the repo are still caught: a file argument, or a redirect into the repo.
+  assert.equal(shellWrite('rm -f a.txt 2>/dev/null', root, root), 'a.txt');
+  assert.equal(shellWrite('rm -f /tmp/x 2>log.txt', root, root), 'log.txt');
+  assert.equal(shellWrite('cp /tmp/a b.txt > /dev/null', root, root), 'b.txt');
+  assert.equal(shellWrite('echo x > out.txt', root, root), 'out.txt');
+});
