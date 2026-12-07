@@ -753,6 +753,23 @@ test('a teammate on a repo without the crew App is told why and given the instal
   assert.match(admin, /click Install/);
 });
 
+test('snapshot: plain comments on a task\'s GitHub issue show in its Talk; crew markers and bots don\'t', () => {
+  const d = fixture();
+  const i3 = d.repository.issues.nodes.find((i) => i.number === 3);
+  i3.comments = { nodes: [
+    comment(30, 'ben', 'Rate limited: cache it for a day.'),
+    comment(31, 'dependabot[bot]', 'Bumped a package'),
+    comment(32, 'cy', '<!-- crew:offer to=@ben from=@cy -->\nCy asks Ben'),
+    comment(33, 'outsider', 'Same bug here'),
+    comment(34, 'ana', '   '),
+  ] };
+  const { snap } = buildSnapshot(d, repo, NOW);
+  const t3 = snap.tasks.find((t) => t.number === 3);
+  assert.deepEqual(t3.comments.map((c) => [c.id, c.who, c.text]), [[30, 'ben', 'Rate limited: cache it for a day.'], [33, 'outsider', 'Same bug here']]);
+  assert.equal(typeof t3.comments[0].ago, 'number');
+  assert.equal(snap.tasks.find((t) => t.number === 1).comments, undefined, 'no comments, no field');
+});
+
 test('Windows: Node comes from crew\'s own installer (no admin), and its zip unpacks without Git Bash\'s tar', async () => {
   const { nodeFix } = await import('../scripts/crew.mjs');
   const old = readiness({ platform: 'win32', has: () => true, signedIn: () => true });

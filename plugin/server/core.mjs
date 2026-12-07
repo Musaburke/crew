@@ -1697,9 +1697,20 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		}
 		let offer;
 		let declined;
+		const comments = [];
 		for (const c of i.comments?.nodes || []) {
 			const m = readMarker(c.body);
 			const author = canon(c.author?.login);
+			if (!m && c.author?.login && !/\[bot\]$/i.test(c.author.login) && typeof c.databaseId === "number") {
+				const text = stripMarkers(String(c.body || "")).trim().slice(0, 4e3);
+				if (text) comments.push({
+					id: c.databaseId,
+					who: author || c.author.login,
+					text,
+					ago: minutesAgo(c.createdAt, now)
+				});
+				continue;
+			}
 			if (!m || !isTeam(author)) continue;
 			if (m.kind === "offer" && lower(login(m.attrs.from)) === lower(author) && isTeam(login(m.attrs.to))) {
 				offer = {
@@ -1765,6 +1776,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			updatedAt: i.updatedAt,
 			...level ? { level } : {},
 			...declined ? { declined } : {},
+			...comments.length ? { comments: comments.slice(-20) } : {},
 			...state === "done" && i.closedAt ? { closedAt: i.closedAt } : {}
 		});
 	}
