@@ -1181,3 +1181,10 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 
 /* A way back to anything hidden (Get set up), in the shortcuts list and the profile. */
 .keys-hidden, .profile-hidden { margin: 12px 0 0; font-size: 0.875rem; color: var(--muted, inherit); }
+
+/* A checklist step's description: under its title, quieter. In the editor, its field sits on its own line under the step. */
+.checklist li:has(.check-note) { flex-wrap: wrap; }
+.checklist .check-note { flex-basis: 100%; margin: -4px 0 0 28px; color: var(--muted); font-size: 0.8125rem; white-space: pre-wrap; }
+.check-edit li { flex-wrap: wrap; }
+.check-edit .check-note-field, .check-edit .add-note { flex-basis: calc(100% - 28px); margin-left: 28px; }
+.check-edit .add-note { flex: none; text-align: left; font-size: 0.8125rem; }

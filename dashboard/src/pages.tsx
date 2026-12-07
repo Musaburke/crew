@@ -217,8 +217,9 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
               {list.map((i, idx) => tickOk ? (
                 <li key={idx} className={i.done ? 'done' : ''}>
                   <label className="tick"><input type="checkbox" checked={i.done} onChange={(e) => c.act({ name: 'tick', n: t.number, index: idx, done: e.target.checked }, t.number)} /><span className="box" aria-hidden="true"><Icon name="check" size={12} /></span>{i.text}</label>
+                  {i.note && <p className="check-note">{i.note}</p>}
                 </li>
-              ) : <li key={idx} className={i.done ? 'done' : ''}><span className="box" aria-hidden="true">{i.done && <Icon name="check" size={12} />}</span>{i.text}<span className="sr-only">{i.done ? ' (done)' : ' (not done)'}</span></li>)}
+              ) : <li key={idx} className={i.done ? 'done' : ''}><span className="box" aria-hidden="true">{i.done && <Icon name="check" size={12} />}</span>{i.text}<span className="sr-only">{i.done ? ' (done)' : ' (not done)'}</span>{i.note && <p className="check-note">{i.note}</p>}</li>)}
             </ul>
           </Block>
         )}
@@ -575,12 +576,12 @@ function EditTask({ c, t, onDone }: { c: Ctx; t: Task; onDone: () => void }) {
   const next = useRef(items.length);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const err = c.act({ name: 'editTask', n: t.number, title, body, checklist: items.filter((i) => i.text.trim()).map(({ text, done }) => ({ text, done })) }, t.number, { quiet: phase !== t.phase });
+    const err = c.act({ name: 'editTask', n: t.number, title, body, checklist: items.filter((i) => i.text.trim()).map(({ text, done, note }) => ({ text, done, ...(note?.trim() ? { note } : {}) })) }, t.number, { quiet: phase !== t.phase });
     if (err) { setError(err); return; }
     if (lead && phase !== t.phase) { const e2 = c.act({ name: 'setPhase', n: t.number, phase }, t.number); if (e2) { setError(e2); return; } }
     onDone();
   };
-  const set = (k: number, v: Partial<{ text: string; done: boolean }>) => setItems((l) => l.map((i) => (i.k === k ? { ...i, ...v } : i)));
+  const set = (k: number, v: Partial<{ text: string; done: boolean; note: string }>) => setItems((l) => l.map((i) => (i.k === k ? { ...i, ...v } : i)));
   return (
     <ModalCard id="edit-task-title" title={`Edit #${t.number}`} onClose={onDone} onSubmit={submit}
       actions={<><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">Save</button></>}>
@@ -595,6 +596,9 @@ function EditTask({ c, t, onDone }: { c: Ctx; t: Task; onDone: () => void }) {
               <input className="text-field" value={i.text} maxLength={200} onChange={(e) => set(i.k, { text: e.target.value })} aria-label={`Step ${idx + 1}`}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); const k = next.current++; setItems((l) => [...l.slice(0, idx + 1), { text: '', done: false, k }, ...l.slice(idx + 1)]); requestAnimationFrame(() => (document.querySelector<HTMLInputElement>(`.check-edit li:nth-child(${idx + 2}) .text-field`))?.focus()); } }} />
               <button type="button" className="icon-btn" aria-label={`Remove step ${idx + 1}`} onClick={() => setItems((l) => l.filter((x) => x.k !== i.k))}>×</button>
+              {i.note !== undefined
+                ? <input className="text-field check-note-field" value={i.note} maxLength={300} onChange={(e) => set(i.k, { note: e.target.value })} aria-label={`Description of step ${idx + 1}`} placeholder="A short description (optional)" autoFocus={!i.note} />
+                : <button type="button" className="link-btn add-note" onClick={() => set(i.k, { note: '' })}>+ Description</button>}
             </li>
           ))}
         </ul>

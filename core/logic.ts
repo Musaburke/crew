@@ -20,7 +20,7 @@ export const levelRank = (l: Level | null | undefined) => (l === 'urgent' ? 0 : 
 export interface Task {
   number: number; title: string; assignee: string | null; due: string | null; phase: number; area: string; state: TaskState;
   level?: Level;
-  createdBy?: string; body?: string; checklist?: { text: string; done: boolean }[]; history?: HistoryItem[]; branch?: string; pr?: number; offer?: Offer;
+  createdBy?: string; body?: string; checklist?: { text: string; done: boolean; note?: string }[]; history?: HistoryItem[]; branch?: string; pr?: number; offer?: Offer;
   /** GitHub's last-changed time for this issue: every write is checked against it, so nothing is overwritten silently. */
   updatedAt?: string;
   /** Others working on it with the owner (GitHub assignees after the first). */
@@ -180,7 +180,7 @@ function withoutHelper(t: Task, owner: string | null): Pick<Task, 'helpers' | 'e
 }
 
 /** Change a task's title, description and checklist (ticks kept as given). */
-export function editTask(tasks: Task[], n: number, input: { title: unknown; body: string; checklist: { text: string; done: boolean }[] }, actor: Actor, ctx: Ctx): Change<Task[]> {
+export function editTask(tasks: Task[], n: number, input: { title: unknown; body: string; checklist: { text: string; done: boolean; note?: string }[] }, actor: Actor, ctx: Ctx): Change<Task[]> {
   const t = find(tasks, n);
   if (!t) return { ok: false, error: `There is no task #${n}.` };
   const allowed = can(actor, 'editTask', t, ctx);
@@ -190,10 +190,11 @@ export function editTask(tasks: Task[], n: number, input: { title: unknown; body
   if (title.length > TITLE_MAX) return { ok: false, error: `Keep the title under ${TITLE_MAX} characters.` };
   const body = (input.body || '').replace(/\r\n?/g, '\n').trim();
   if (body.length > NOTE_MAX) return { ok: false, error: `Keep the description under ${NOTE_MAX} characters.` };
-  const checklist = input.checklist.map((i) => ({ text: cleanTitle(i.text), done: Boolean(i.done) })).filter((i) => i.text);
+  const checklist = input.checklist.map((i) => { const note = cleanTitle(i.note); return { text: cleanTitle(i.text), done: Boolean(i.done), ...(note ? { note } : {}) }; }).filter((i) => i.text);
   if (checklist.length > CHECK_MAX) return { ok: false, error: `Up to ${CHECK_MAX} checklist items.` };
   if (checklist.some((i) => i.text.length > CHECK_ITEM_MAX)) return { ok: false, error: `Keep each checklist item under ${CHECK_ITEM_MAX} characters.` };
-  const same = title === t.title && body === (t.body || '').trim() && JSON.stringify(checklist) === JSON.stringify((t.checklist || []).map((i) => ({ text: i.text, done: i.done })));
+  if (checklist.some((i) => (i.note || '').length > CHECK_NOTE_MAX)) return { ok: false, error: `Keep each step's description under ${CHECK_NOTE_MAX} characters.` };
+  const same = title === t.title && body === (t.body || '').trim() && JSON.stringify(checklist) === JSON.stringify((t.checklist || []).map((i) => ({ text: i.text, done: i.done, ...(i.note ? { note: i.note } : {}) })));
   if (same) return { ok: true, value: tasks, activity: '', unchanged: true };
   const activity = title !== t.title ? `renamed #${n} to ${title}` : `edited #${n}`;
   return { ok: true, value: replace(tasks, withHistory({ ...t, title, body, checklist }, ctx, activity, actor.login)), activity };
@@ -423,6 +424,7 @@ export const cleanTitle = (s: unknown) => (typeof s === 'string' ? s.replace(/[\
 
 export const CHECK_MAX = 30;
 export const CHECK_ITEM_MAX = 200;
+export const CHECK_NOTE_MAX = 300;
 export function createTask(tasks: Task[], input: { title: unknown; assignee: string | null; due: string | null; phase: number; area?: string; body?: string; checklist?: string[]; helpers?: string[] }, actor: Actor, ctx: Ctx): Change<Task[]> {
   const title = cleanTitle(input.title);
   if (!title) return { ok: false, error: 'Give the task a title.' };

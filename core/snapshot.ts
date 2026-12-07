@@ -2,7 +2,7 @@
 // GitHub is the only store: issues are tasks, milestones are phases, comments with crew markers are notes and
 // requests. Who did something is always the GitHub author, never what a marker claims.
 import { andList, voidOffers, LEVELS, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
-import { login as bare, readChecklist, readDue, readMarker, readWith, stripMarkers } from './markers';
+import { login as bare, readChecklist, readDue, readMarker, readWith, stripChecklist, stripMarkers } from './markers';
 import type { Activity, Checks, Clash, Detail, DonePR, Person, PR, Snapshot } from './types';
 import type { GitHub, Repo } from './gh';
 
@@ -256,7 +256,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     tasks.push({
       ...whoIsOn(assignees, readWith(i.body)),
       number: i.number, title: i.title, due: readDue(i.body), phase: i.milestone?.number ?? 0, area, state,
-      createdBy: canon(i.author?.login) || undefined, body: stripMarkers(i.body || '').replace(/^\s*[-*] \[( |x|X)\] .+$/gm, '').trim(),
+      createdBy: canon(i.author?.login) || undefined, body: stripChecklist(stripMarkers(i.body || '')).trim(),
       checklist: readChecklist(i.body), history, branch: pr?.headRefName, pr: pr?.number, offer, updatedAt: i.updatedAt,
       ...(level ? { level } : {}), ...(declined ? { declined } : {}), ...(state === 'done' && i.closedAt ? { closedAt: i.closedAt } : {}),
     });
