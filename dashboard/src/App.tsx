@@ -14,7 +14,7 @@ import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
-import { currentRepo, HOSTED, loadRepos, loadSnapshot, sendAction, subscribe, type Repos } from './api';
+import { boardChanged, currentRepo, HOSTED, loadRepos, loadSnapshot, sendAction, subscribe, type Repos } from './api';
 import { Avatar, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, setMe, smooth } from './shared';
 import { Profile } from './Profile';
 
@@ -270,12 +270,17 @@ export function App() {
       });
     }).catch((e: Error) => { say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(); });
   };
-  const refresh = useCallback(() => {
+  const refresh = useCallback((fresh = false) => {
     if (!live || saving.current) return;
-    loadSnapshot().then((s) => { if (!saving.current) applySnap(s); }).catch(() => { /* the next try will do; the page keeps what it has */ });
+    loadSnapshot(fresh).then((s) => { if (!saving.current) applySnap(s); }).catch(() => { /* the next try will do; the page keeps what it has */ });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live]);
-  useEffect(() => (live ? subscribe(refresh) : undefined), [live, refresh]);
+  // Every 15 s: the free "anything changed?" first, and the whole board only on a yes (fresh: skip the server's short cache).
+  const check = useCallback(() => {
+    if (!live || saving.current) return;
+    boardChanged().then((yes) => { if (yes) refresh(true); });
+  }, [live, refresh]);
+  useEffect(() => (live ? subscribe(check) : undefined), [live, check]);
 
   /** Every change from a page, by name: checked here at once, then saved to GitHub in the real dashboard. */
   const act = (a: ActionInput, n?: number, opts: ActOpts = {}): string | null => {

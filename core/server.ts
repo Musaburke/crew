@@ -1,5 +1,5 @@
 // What a host (the local server tonight, the hosted Worker later) calls. Hosts only add sign-in and transport.
-export { github, GitHubError, type GitHub, type Repo } from './gh';
+export { github, GitHubError, cleanTag, type GitHub, type Repo } from './gh';
 export { readSnapshot } from './snapshot';
 export { perform, postOnce, type Outcome, type CliNote } from './write';
 export { parseAction } from './actions';

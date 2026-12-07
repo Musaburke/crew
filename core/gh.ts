@@ -8,6 +8,8 @@ export interface Repo { owner: string; name: string }
 export interface GitHub {
   graphql<T = any>(query: string, variables?: Record<string, unknown>): Promise<T>;
   rest<T = any>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T>;
+  /** Has anything on the board changed since `etag`? Free when nothing has: see changed() below. */
+  changed?(etag: string | null): Promise<{ changed: boolean; etag: string | null }>;
 }
 
 const ROUTES: [string, RegExp][] = [
@@ -40,8 +42,12 @@ export const allowed = (method: string, path: string, body?: unknown) => ROUTES.
 /** GraphQL: reads, plus the one mutation that pins the crew board. */
 export const allowedQuery = (q: string) => /^\s*query\b/.test(q) || /^\s*mutation PinBoard\(\$id: ID!\) \{ pinIssue\(input: \{issueId: \$id\}\) \{ issue \{ number \} \} \}\s*$/.test(q);
 
+/** An ETag sent back by the page: only the shape GitHub gives, so nothing else reaches a request header. */
+export const cleanTag = (v: unknown): string | null => (typeof v === 'string' && /^(W\/)?"[\w-]{1,128}"$/.test(v) ? v : null);
+
 export class GitHubError extends Error {
-  constructor(message: string, readonly status = 0) { super(message); }
+  readonly status: number;
+  constructor(message: string, status = 0) { super(message); this.status = status; }
 }
 
 function friendly(status: number, text: string): string {
@@ -72,6 +78,18 @@ export function github(token: string, repo: Repo, f: typeof fetch = fetch, api =
     async rest(method, path, body) {
       if (!allowed(method, path, body)) throw new GitHubError('crew blocked a GitHub call it does not allow.');
       return call(method, `${api}/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/${path}`, body);
+    },
+    // The cheap "anything changed?" question. The most recently updated issue or PR: any new or edited issue, PR,
+    // comment (crew's notes included), label, assignee or push to a PR moves it. Asked with the last answer's ETag,
+    // GitHub replies 304 when nothing changed, and a 304 doesn't count against the rate limit.
+    async changed(etag) {
+      const url = `${api}/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/issues?state=all&sort=updated&direction=desc&per_page=1`;
+      let res: Response;
+      try { res = await f(url, { method: 'GET', headers: { ...headers, ...(etag ? { 'if-none-match': etag } : {}) } }); } catch { throw new GitHubError(friendly(0, '')); }
+      if (res.status === 304) return { changed: false, etag };
+      const text = await res.text().catch(() => '');
+      if (!res.ok) throw new GitHubError(friendly(res.status, text), res.status);
+      return { changed: true, etag: res.headers.get('etag') };
     },
   };
 }

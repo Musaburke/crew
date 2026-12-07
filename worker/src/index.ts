@@ -2,7 +2,7 @@
 // local server. Sign-in is the "crew dashboard" GitHub App acting as each person (user tokens), so people only ever
 // see repos they can already see on GitHub, and only where the App is installed.
 // Nothing is stored on the server: the tokens live in an encrypted, HttpOnly cookie in the person's own browser.
-import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt } from '../../core/server';
+import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt, cleanTag } from '../../core/server';
 import { seal, unseal, type Session } from './session';
 import { appJwt } from './jwt';
 
@@ -149,6 +149,8 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     // Every call runs as the person, with their own token: GitHub itself decides what they may see and change.
     const gh = github(token, repo, (u, i) => fetch(u, i));
     const key = `${await hash(token)}:${repo.owner}/${repo.name}`.toLowerCase();
+    // "Anything changed?": a 304 from GitHub when nothing has, which costs nothing. The page reads the whole board only on a yes.
+    if (url.pathname === '/api/changed' && req.method === 'GET') return json(await gh.changed!(cleanTag(url.searchParams.get('etag'))), 200, extra);
     if (url.pathname === '/api/snapshot' && req.method === 'GET') {
       const r = await cachedRead(key, gh, repo, url.searchParams.has('fresh'));
       return json(r.snap, 200, extra);
