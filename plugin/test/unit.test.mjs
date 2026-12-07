@@ -227,3 +227,11 @@ test('guard: quoted and nested git commands on main are still stopped', () => {
   for (const c of ["sh -c 'git add . && git commit'", 'bash -c "cd x && git push"', 'git -c user.name="A B" commit -m x', `git -C "a b" commit -m x`])
     assert.equal(decision(decide(bash(c), ctx({ branch: 'main' }))), 'deny', c);
 });
+
+test('guard: Windows paths keep their backslashes', async () => {
+  const { shellWords } = await import('../scripts/guard.mjs');
+  assert.deepEqual(shellWords('cd D:\\work\\b && git commit'), ['cd', 'D:\\work\\b', '&&', 'git', 'commit']);
+  assert.deepEqual(shellWords('cd "C:\\Users\\me\\a b"'), ['cd', 'C:\\Users\\me\\a b']);
+  assert.deepEqual(shellWords('cd a\\ b'), ['cd', 'a b']);
+  assert.deepEqual(shellWords('echo "say \\"hi\\""'), ['echo', 'say "hi"']);
+});

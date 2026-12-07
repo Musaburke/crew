@@ -82,12 +82,13 @@ export function shellWords(s) {
     const ch = s[i];
     if (q) {
       if (ch === q) q = null;
-      else if (ch === '\\' && q === '"' && i + 1 < s.length) w += s[++i];
+      else if (ch === '\\' && q === '"' && /["\\$`]/.test(s[i + 1] || '')) w += s[++i];
       else w += ch;
       continue;
     }
     if (ch === '"' || ch === "'") { q = ch; w = w ?? ''; continue; }
-    if (ch === '\\' && i + 1 < s.length) { w = (w ?? '') + s[++i]; continue; }
+    // A backslash escapes only a space, a quote or another backslash, so C:\Users\x stays a Windows path.
+    if (ch === '\\' && /[\s"'\\]/.test(s[i + 1] || '')) { w = (w ?? '') + s[++i]; continue; }
     if (/\s/.test(ch)) { if (w !== null) { out.push(w); w = null; } continue; }
     w = (w ?? '') + ch;
   }
