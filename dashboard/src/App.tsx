@@ -8,7 +8,7 @@ import { Members } from './Members';
 import { History, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
 import { Tour } from './Tour';
 import { How } from './How';
-import { Setup } from './Setup';
+import { Setup, setupHidden, showSetup } from './Setup';
 import { undoChange, voidOffers, type Change, type Ctx as LCtx, type Phase } from './logic';
 import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../../core/actions';
@@ -149,6 +149,7 @@ export function App() {
   const [picker, setPicker] = useState<'side' | 'top' | null>(null);
   const [more, setMore] = useState(false);
   const [keys, setKeys] = useState(false);
+  const [setupRev, setSetupRev] = useState(0);
   const [picked, setPicked] = useState(() => localStorage.getItem('crew:colours-picked') === '1');
   const [tour, setTour] = useState(() => {
     const forced = new URLSearchParams(location.search).has('tour');
@@ -441,9 +442,13 @@ export function App() {
       {counts[p] && counts[p]!.n > 0 && <span className={`pill${counts[p]!.tone ? ' ' + counts[p]!.tone : ''}`}>{counts[p]!.n}</span>}
     </a>
   );
+  const repoKey = `${snap.repo.owner}/${snap.repo.name}`;
+  const setupGone = setupHidden(repoKey);
+  const bringSetup = () => { showSetup(repoKey); setSetupRev((n) => n + 1); };
+  const hideSetup = () => { setSetupRev((n) => n + 1); say({ text: 'Get set up is hidden. Bring it back from your profile or the shortcuts list (press ?).', undo: bringSetup }); };
   const ctx: Ctx = {
     main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, act, live, compose, data: DATA,
-    setup: <Setup me={me} team={snap.team} phases={phases} planWritten={Boolean(planDoc?.trim())} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={picked || colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,
+    setup: <Setup key={setupRev} onHide={hideSetup} me={me} team={snap.team} phases={phases} planWritten={Boolean(planDoc?.trim())} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={picked || colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,
     opened, toggleOpen: (n) => setOpened((s) => {
       const next = new Set(s);
       if (next.has(n)) next.delete(n); else next.add(n);
@@ -578,7 +583,7 @@ export function App() {
         </>
       )}
 
-      {profile && <Profile me={me} colours={colours} onColours={pickColours} act={act} onClose={() => setProfile(false)} />}
+      {profile && <Profile me={me} colours={colours} onColours={pickColours} act={act} onClose={() => setProfile(false)} setupHidden={setupGone} showSetup={() => { bringSetup(); setProfile(false); go('overview'); }} />}
 
       {/* On the body, not in the page: a confirm can open over the thread panel, which also sits outside the page. */}
       {confirm && createPortal(
@@ -608,6 +613,7 @@ export function App() {
               <div><dt><kbd>Esc</kbd></dt><dd>Close what’s open</dd></div>
               <div><dt><kbd>?</kbd></dt><dd>Show or hide this list</dd></div>
             </dl>
+            {setupGone && <p className="keys-hidden">You hid Get set up. <button type="button" className="link-btn" onClick={() => { bringSetup(); setKeys(false); go('overview'); }}>Show it again</button></p>}
             <div className="form-actions"><button type="button" className="btn small" onClick={() => setKeys(false)} autoFocus>Done</button></div>
           </div>
         </>,
