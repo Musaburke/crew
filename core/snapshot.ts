@@ -231,9 +231,16 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     // Requests to take a task: an offer stands until the person asked answers, or the sender (or a lead) cancels.
     let offer: Offer | undefined;
     let declined: Task['declined'];
+    const comments: NonNullable<Task['comments']> = [];
     for (const c of i.comments?.nodes || []) {
       const m = readMarker(c.body);
       const author = canon(c.author?.login);
+      // A plain comment someone left on the issue on GitHub: it shows in the task's Talk. Bots and crew's own markers don't.
+      if (!m && c.author?.login && !/\[bot\]$/i.test(c.author.login) && typeof c.databaseId === 'number') {
+        const text = stripMarkers(String(c.body || '')).trim().slice(0, 4000);
+        if (text) comments.push({ id: c.databaseId, who: author || c.author.login, text, ago: minutesAgo(c.createdAt, now) });
+        continue;
+      }
       if (!m || !isTeam(author)) continue;
       if (m.kind === 'offer' && lower(bare(m.attrs.from)) === lower(author) && isTeam(bare(m.attrs.to))) {
         offer = { to: canon(bare(m.attrs.to))!, from: author!, when: String(c.createdAt).slice(0, 10) };
@@ -258,7 +265,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
       number: i.number, title: i.title, due: readDue(i.body), phase: i.milestone?.number ?? 0, area, state,
       createdBy: canon(i.author?.login) || undefined, body: stripChecklist(stripMarkers(i.body || '')).trim(),
       checklist: readChecklist(i.body), history, branch: pr?.headRefName, pr: pr?.number, offer, updatedAt: i.updatedAt,
-      ...(level ? { level } : {}), ...(declined ? { declined } : {}), ...(state === 'done' && i.closedAt ? { closedAt: i.closedAt } : {}),
+      ...(level ? { level } : {}), ...(declined ? { declined } : {}), ...(comments.length ? { comments: comments.slice(-20) } : {}), ...(state === 'done' && i.closedAt ? { closedAt: i.closedAt } : {}),
     });
   }
 

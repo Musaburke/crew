@@ -297,6 +297,13 @@ for (const w of [1440, 390, 700]) {
   await page.click('#task-12 .talk-box button');
   await page.waitForTimeout(200);
   check('talk: message shows in the task', ((await page.locator('#task-12 .talk li').last().textContent()) || '').includes('Can you check the cache?'));
+  await page.evaluate(() => { location.hash = 'tasks'; }); await page.waitForTimeout(300);
+  await page.locator('#task-9 .task-toggle').click();
+  await page.waitForTimeout(200);
+  const gh9 = page.locator('#task-9 .talk li', { hasText: 'cache it for a day' });
+  check('talk: a comment left on the GitHub issue shows in the task', (await gh9.count()) === 1);
+  check('talk: it links to the comment on GitHub', ((await gh9.locator('a.talk-gh').getAttribute('href')) || '').endsWith('/issues/9#issuecomment-9001'));
+  await page.evaluate(() => { location.hash = 'mine'; }); await page.waitForTimeout(300);
   await page.keyboard.press('Escape');
   check('helpers: Jon sees who helps on his task', ((await page.locator('#task-12 .row-main > span').textContent()) || '').startsWith('with Amira'));
   await page.evaluate(() => { location.hash = 'plan'; }); await page.waitForTimeout(300);

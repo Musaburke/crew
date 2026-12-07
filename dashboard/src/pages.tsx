@@ -263,7 +263,12 @@ function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
   const [error, setError] = useState('');
   const roots = about.filter((n) => n.kind !== 'handoff');
   const rootIds = new Set(roots.map((n) => n.id));
-  const msgs = [...roots, ...c.notes.filter((n) => n.replyTo && rootIds.has(n.replyTo) && !n.deleted)].sort((a, b) => b.ago - a.ago);
+  // crew notes about the task, plus plain comments left on its GitHub issue, in one list, oldest first.
+  type Msg = { key: string; who: string; ago: number; text: string; github?: boolean };
+  const msgs: Msg[] = [
+    ...[...roots, ...c.notes.filter((n) => n.replyTo && rootIds.has(n.replyTo) && !n.deleted)].map((n) => ({ key: `n${n.id}`, who: n.who, ago: n.ago, text: [n.title, n.text].filter(Boolean).join('\n') })),
+    ...(t.comments || []).map((g) => ({ key: `g${g.id}`, who: g.who, ago: g.ago, text: g.text, github: true })),
+  ].sort((a, b) => b.ago - a.ago);
   const handoff = about.filter((n) => n.kind === 'handoff').sort((a, b) => a.ago - b.ago)[0];
   const shown = all ? msgs : msgs.slice(-5);
   const root = [...roots].sort((a, b) => a.ago - b.ago)[0];
@@ -282,9 +287,9 @@ function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
       {shown.length ? (
         <ul className="talk">
           {shown.map((n) => (
-            <li key={n.id} className={n.who === ME ? 'mine' : ''} style={{ ['--c' as string]: colourOf(n.who, c.main) }}>
-              <span className="talk-who"><b>{n.who === ME ? 'You' : firstName(n.who)}</b> · {n.ago ? agoWord(n.ago) : 'just now'}</span>
-              <span className="talk-text">{[n.title, n.text].filter(Boolean).join('\n')}</span>
+            <li key={n.key} className={n.who === ME ? 'mine' : ''} style={{ ['--c' as string]: colourOf(n.who, c.main) }}>
+              <span className="talk-who"><b>{n.who === ME ? 'You' : firstName(n.who)}</b> · {n.ago ? agoWord(n.ago) : 'just now'}{n.github && <> · <a className="talk-gh" href={`${repoUrl()}/issues/${t.number}#issuecomment-${n.key.slice(1)}`} target="_blank" rel="noreferrer">on GitHub</a></>}</span>
+              <span className="talk-text">{n.text}</span>
             </li>
           ))}
         </ul>
@@ -299,7 +304,7 @@ function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
         </form>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}
-      <p className="talk-note">Also shows in Notes, so there’s one place to catch up.</p>
+      <p className="talk-note">Also shows in Notes, so there’s one place to catch up. Comments left on the GitHub issue show here too.</p>
     </Block>
   );
 }

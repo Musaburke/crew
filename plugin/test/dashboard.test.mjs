@@ -752,3 +752,45 @@ test('a teammate on a repo without the crew App is told why and given the instal
   assert.match(admin, /You're an admin/);
   assert.match(admin, /click Install/);
 });
+
+test('snapshot: plain comments on a task\'s GitHub issue show in its Talk; crew markers and bots don\'t', () => {
+  const d = fixture();
+  const i3 = d.repository.issues.nodes.find((i) => i.number === 3);
+  i3.comments = { nodes: [
+    comment(30, 'ben', 'Rate limited: cache it for a day.'),
+    comment(31, 'dependabot[bot]', 'Bumped a package'),
+    comment(32, 'cy', '<!-- crew:offer to=@ben from=@cy -->\nCy asks Ben'),
+    comment(33, 'outsider', 'Same bug here'),
+    comment(34, 'ana', '   '),
+  ] };
+  const { snap } = buildSnapshot(d, repo, NOW);
+  const t3 = snap.tasks.find((t) => t.number === 3);
+  assert.deepEqual(t3.comments.map((c) => [c.id, c.who, c.text]), [[30, 'ben', 'Rate limited: cache it for a day.'], [33, 'outsider', 'Same bug here']]);
+  assert.equal(typeof t3.comments[0].ago, 'number');
+  assert.equal(snap.tasks.find((t) => t.number === 1).comments, undefined, 'no comments, no field');
+});
+
+test('Windows: Node comes from crew\'s own installer (no admin), and its zip unpacks without Git Bash\'s tar', async () => {
+  const { nodeFix } = await import('../scripts/crew.mjs');
+  const old = readiness({ platform: 'win32', has: () => true, signedIn: () => true });
+  assert.ok(old.ok || old.problems.every((p) => p.run !== 'winget install -e --id OpenJS.NodeJS.LTS'), 'never a system-wide install that needs admin');
+  assert.match(nodeFix(), /^bash ".*\/node-install\.sh"$/);
+  assert.ok(!nodeFix().includes('\\'), 'forward slashes, so Git Bash reads the path');
+
+  // The unpack step, run with tar unable to open zips (as in Git Bash): it uses unzip, or else Windows' tar / PowerShell.
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const has = (c) => { try { execFileSync('sh', ['-c', `command -v ${c}`]); return true; } catch { return false; } };
+  if (process.platform === 'win32' || !has('zip') || !has('unzip')) return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-unzip-'));
+  fs.mkdirSync(path.join(tmp, 'node-v22-win-x64'));
+  fs.writeFileSync(path.join(tmp, 'node-v22-win-x64', 'node.exe'), 'x');
+  execFileSync('zip', ['-qr', 'node.zip', 'node-v22-win-x64'], { cwd: tmp });
+  fs.rmSync(path.join(tmp, 'node-v22-win-x64'), { recursive: true });
+  const script = fs.readFileSync(path.join(import.meta.dirname, '..', 'scripts', 'node-install.sh'), 'utf8');
+  const fn = /unzip_win\(\) \{[\s\S]*?\n\}/.exec(script)[0];
+  execFileSync('bash', ['-c', `tar() { return 1; }\n${fn}\nunzip_win "$1/node.zip" "$1"`, 'x', tmp]);
+  assert.ok(fs.existsSync(path.join(tmp, 'node-v22-win-x64', 'node.exe')));
+});

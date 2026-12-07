@@ -32,6 +32,8 @@ export interface Task {
   declined?: { by: string; from: string; reason: string; when: string };
   /** When it was closed (done), for folding old notes into it. */
   closedAt?: string;
+  /** Plain comments left on the GitHub issue (not crew's own notes), oldest first: shown in the task's Talk. ago in minutes. */
+  comments?: { id: number; who: string; text: string; ago: number }[];
 }
 export interface Phase { number: number; title: string; due: string; goal: string; start?: string }
 export interface Note {
