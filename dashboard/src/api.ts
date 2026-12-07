@@ -86,7 +86,7 @@ export async function boardChanged(): Promise<boolean> {
     return r.changed;
   } catch { return false; } // can't ask right now: the 5-minute read still comes
 }
-export type Saved = { ok: boolean; error?: string; activity?: string; warning?: string; snapshot?: Snapshot; updatedAt?: string; id?: string };
+export type Saved = { ok: boolean; error?: string; activity?: string; warning?: string; snapshot?: Snapshot; updatedAt?: string; id?: string; number?: number };
 export const sendAction = (action: ActionInput, confirmed: boolean, base?: string) =>
   call<Saved>('/api/action', { method: 'POST', body: JSON.stringify({ action, confirmed, base }) });
 

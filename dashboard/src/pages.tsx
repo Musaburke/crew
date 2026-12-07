@@ -10,7 +10,7 @@ import { PlanHistory } from './PlanHistory';
 import { Markdown } from './Markdown';
 import { useModal } from './useModal';
 import { store } from './store';
-import { agoWord, Avatar, checkWord, colourOf, daysUntil, dueTone, dueWord, firstName, ME, nameOf, notesForMe, PageHead, PanelHead, repoUrl, stateWords } from './shared';
+import { agoWord, Avatar, checkWord, isNew, taskNo, colourOf, daysUntil, dueTone, dueWord, firstName, ME, nameOf, notesForMe, PageHead, PanelHead, repoUrl, stateWords } from './shared';
 
 export type Go = (route: string, opts?: { replace?: boolean }) => void;
 /** The repo's data. Sample data in /demo; GitHub's in the real dashboard. Pages never read the demo file directly. */
@@ -126,6 +126,7 @@ export function LevelTag({ level }: { level?: Level }) {
 }
 
 export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
+  if (isNew(t)) return <span className="due">Saving to GitHub…</span>; // no changes until it has its real number
   if (t.state === 'done') return c.actor.role === 'lead' ? <div className="editors"><StatusField t={t} c={c} /></div> : <span className="due">Done</span>;
   const stateOk = can(c.actor, 'setState', t, c.lctx).ok;
   const assignOk = t.assignee === c.actor.login || c.actor.role === 'lead';
@@ -354,11 +355,11 @@ function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c
   return (
     <li className={`task${expanded ? ' open' : ''}${c.flash === t.number ? ' flash' : ''}`} id={`task-${t.number}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }}>
       <div className="task-line">
-        <button type="button" className="task-toggle" aria-expanded={expanded} onClick={setExpanded}>
+        <button type="button" className="task-toggle" aria-expanded={expanded} disabled={isNew(t)} onClick={setExpanded}>
           <svg className="task-chev" width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6 4.5 9" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
           {showWho && <Avatar login={t.assignee} main={c.main} size={28} />}
           <span className="row-main">
-            <b>#{t.number} {t.title}{!controls || !can(c.actor, 'setLevel', t, c.lctx).ok || t.state === 'done' ? <> <LevelTag level={t.level} /></> : null}</b>
+            <b>{taskNo(t)} {t.title}{!controls || !can(c.actor, 'setLevel', t, c.lctx).ok || t.state === 'done' ? <> <LevelTag level={t.level} /></> : null}</b>
             <span>
               {[
                 showWho ? withWords(t, c.data) : t.assignee && t.assignee !== ME && t.helpers?.includes(ME) ? `Helping ${firstName(t.assignee)}` : !!t.helpers?.length && `with ${andList(t.helpers.map((h) => (h === ME ? 'you' : firstName(h))))}`,
@@ -373,7 +374,7 @@ function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c
         {controls && <TaskControls t={t} c={c} />}
       </div>
       {extra}
-      {expanded && <TaskDetail t={t} c={c} />}
+      {expanded && !isNew(t) && <TaskDetail t={t} c={c} />}
     </li>
   );
 }
@@ -766,7 +767,7 @@ export function Tasks(c: Ctx) {
             <div key={g.key} className="phase-group">
               <h3>{g.title}{g.due && <span> · {daysUntil(g.due) < 0 ? 'deadline passed' : dueWord(g.due).replace('Due', 'deadline')}</span>}</h3>
               <ul className="rows tasks">
-                {g.tasks.map((t) => <TaskItem key={t.number} t={t} c={c} extra={<CopyCmd text={`Start #${t.number} with crew`} />} />)}
+                {g.tasks.map((t) => <TaskItem key={t.number} t={t} c={c} extra={isNew(t) ? undefined : <CopyCmd text={`Start #${t.number} with crew`} />} />)}
               </ul>
             </div>
           )) : <p className="empty">{filtering ? 'No free task matches.' : 'Every task has someone.'}</p>}
@@ -1011,11 +1012,11 @@ function PlanDoc({ c }: { c: Ctx }) {
 /** One task as a small card on the Plan page. */
 function MiniCard({ c, t }: { c: Ctx; t: Task }) {
   // Leads drag open tasks between phases. The phase menu on each task does the same with a keyboard or on a phone.
-  const drag = c.actor.role === 'lead' && t.state !== 'done';
+  const drag = c.actor.role === 'lead' && t.state !== 'done' && !isNew(t);
   return (
-    <button type="button" draggable={drag || undefined} onDragStart={drag ? (e) => { e.dataTransfer.setData('text/x-crew-task', String(t.number)); e.dataTransfer.effectAllowed = 'move'; } : undefined} className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} onClick={() => c.openTask(t.number)} aria-label={`#${t.number} ${t.title}, ${t.assignee ? nameOf(t.assignee) : 'nobody yet'}, ${t.state === 'done' ? 'done' : dueWord(t.due)}${t.level ? `, ${levelWord[t.level].toLowerCase()}` : ''}. Open details.`}>
+    <button type="button" draggable={drag || undefined} onDragStart={drag ? (e) => { e.dataTransfer.setData('text/x-crew-task', String(t.number)); e.dataTransfer.effectAllowed = 'move'; } : undefined} className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} disabled={isNew(t)} onClick={() => c.openTask(t.number)} aria-label={`${taskNo(t)} ${t.title}, ${t.assignee ? nameOf(t.assignee) : 'nobody yet'}, ${t.state === 'done' ? 'done' : dueWord(t.due)}${t.level ? `, ${levelWord[t.level].toLowerCase()}` : ''}. Open details.`}>
       <span className="mini-state" aria-hidden="true">{stateIcon(t)}</span>
-      <span className="mini-words"><b>#{t.number} {t.title} <LevelTag level={t.level} /></b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
+      <span className="mini-words"><b>{taskNo(t)} {t.title} <LevelTag level={t.level} /></b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
     </button>
   );
 }
