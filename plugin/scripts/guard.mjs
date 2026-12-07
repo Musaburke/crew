@@ -21,6 +21,7 @@ export function decide(input, ctx) {
     }
     // Look at each simple command on its own, so "git status && echo -f" never trips the force check.
     for (const part of cmd.split(/&&|\|\||;|\||\n/)) {
+      if (ctx.skip?.has(part)) continue; // a git command that runs in another repo: judged there
       // Quotes off, so sh -c 'git push origin main' reads as the push it is.
       const c = part.replace(/['"]/g, ' ').trim();
       if (!/\bgit\b/.test(c)) continue;
@@ -72,46 +73,37 @@ export function decide(input, ctx) {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Allow this edit? ${tip}` } };
 }
 
-/** The git subcommand in a simple command ("git -C x log --grep commit" gives "log"), or null. */
-/** The folder a shell command's git work really runs in: after any leading `cd X`, and `git -C X`. Claude often runs
- * `cd /other/repo && git commit` from a session opened in another repo, so the session's folder is the wrong one to
- * judge. A folder it can't work out ($VAR, cd -, ~user) falls back to the session's folder. */
-/** Words of one simple command, with quotes honoured: cd "/a b" is two words. */
-function shellWords(s) {
+/** Words of one simple command, split the way a shell does: quotes can sit inside a word (-c user.name="A B" is one
+ * word, cd "/a b" is two), and an unclosed quote runs to the end of the text. */
+export function shellWords(s) {
   const out = [];
-  for (const m of s.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3]);
+  let w = null, q = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (q) {
+      if (ch === q) q = null;
+      else if (ch === '\\' && q === '"' && i + 1 < s.length) w += s[++i];
+      else w += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { q = ch; w = w ?? ''; continue; }
+    if (ch === '\\' && i + 1 < s.length) { w = (w ?? '') + s[++i]; continue; }
+    if (/\s/.test(ch)) { if (w !== null) { out.push(w); w = null; } continue; }
+    w = (w ?? '') + ch;
+  }
+  if (w !== null) out.push(w);
   return out;
 }
 
-export function commandDir(cmd, cwd) {
-  let dir = cwd;
-  const known = (t) => t && !/[$`*?(){}]/.test(t) && !/^~[^/\\]/.test(t);
-  const at = (t) => path.resolve(dir, t.replace(/^~(?=[\\/]|$)/, os.homedir()));
-  for (const part of String(cmd).split(/&&|\|\||;|\n/)) {
-    const words = shellWords(part);
-    if ((words[0] === 'cd' || words[0] === 'pushd') && words.length <= 2) {
-      // A cd it can't follow (cd -, $VAR) goes back to the session's folder: the old, stricter answer.
-      dir = words.length === 1 ? os.homedir() : known(words[1]) && words[1] !== '-' ? at(words[1]) : cwd;
-      continue;
-    }
-    const g = words.findIndex((w) => w === 'git' || /[\\/]git(\.exe)?$/.test(w));
-    if (g < 0) continue;
-    for (let i = g + 1; i < words.length; i++) {
-      if (words[i] === '-C' && known(words[i + 1])) return at(words[i + 1]);
-      if (['-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'].includes(words[i])) { i++; continue; }
-      if (!words[i].startsWith('-')) break;
-    }
-    return dir;
-  }
-  return dir;
-}
+const isGit = (w) => w === 'git' || /[\\/]git(\.exe)?$/.test(w);
 
+/** The git subcommand in a simple command ("git -C x log --grep commit" gives "log"), or null. Shell words first
+ * (git -C "a b" commit), then the quote-stripped words, so a git command inside sh -c '...' still reads as itself. */
 export function gitSub(c) {
-  // Quotes honoured first (git -C "a b" commit), then the quote-stripped words (sh -c 'git push ...').
   return subOf(shellWords(c)) || subOf(c.replace(/['"]/g, ' ').trim().split(/\s+/));
 }
 function subOf(words) {
-  let i = words.findIndex((w) => w === 'git' || /[\\/]git(\.exe)?$/.test(w));
+  let i = words.findIndex(isGit);
   if (i < 0) return null;
   for (i++; i < words.length; i++) {
     const w = words[i];
@@ -120,6 +112,45 @@ function subOf(words) {
     return w;
   }
   return null;
+}
+
+/** Each simple command of a shell command, with the folder it runs in: after `cd X` or `pushd X`, and for git also
+ * `-C X`, `--work-tree X` or `--git-dir X/.git`. Anything it can't follow ($VAR, cd -, popd, cd -P x, ~user) puts it
+ * back in the session's folder, the old answer. Used only to judge each git command in the repo it runs in: claude
+ * often runs `cd /other/repo && git commit` from a session opened somewhere else. */
+export function commandParts(cmd, cwd) {
+  let dir = cwd;
+  const known = (t) => typeof t === 'string' && t !== '' && t !== '-' && !t.startsWith('-') && !/[$`*?(){}]/.test(t) && !/^~[^/\\]/.test(t);
+  const at = (base, t) => path.resolve(base, t.replace(/^~(?=[\\/]|$)/, os.homedir()));
+  const out = [];
+  for (const part of String(cmd).split(/&&|\|\||;|\||\n/)) {
+    const words = shellWords(part);
+    if (['cd', 'pushd', 'popd'].includes(words[0])) {
+      dir = words[0] !== 'popd' && words.length === 2 && known(words[1]) ? at(dir, words[1])
+        : words[0] === 'cd' && words.length === 1 ? os.homedir() : cwd;
+      out.push({ part, dir });
+      continue;
+    }
+    let here = dir;
+    const g = words.findIndex(isGit);
+    if (g >= 0) for (let i = g + 1; i < words.length; i++) {
+      const w = words[i];
+      const eq = w.startsWith('--') && w.includes('=');
+      const flag = eq ? w.slice(0, w.indexOf('=')) : w;
+      if (['-C', '--work-tree', '--git-dir'].includes(flag)) {
+        const val = eq ? w.slice(w.indexOf('=') + 1) : words[i + 1];
+        if (!known(val)) { here = cwd; break; }
+        here = at(here, val);
+        if (flag === '--git-dir' && path.basename(here) === '.git') here = path.dirname(here);
+        if (!eq) i++;
+        continue;
+      }
+      if (['-c', '--namespace', '--exec-path'].includes(w)) { i++; continue; }
+      if (!w.startsWith('-')) break;
+    }
+    out.push({ part, dir: here });
+  }
+  return out;
 }
 
 const WRITERS = /^(?:sudo\s+)?(rm|mv|cp|touch|truncate|tee|mkdir|rmdir|ln|install|patch)\b/;
@@ -167,23 +198,10 @@ function deny(reason) {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `crew: ${reason}` } };
 }
 
-async function main() {
-  let raw = '';
-  for await (const chunk of process.stdin) raw += chunk;
-  let input;
-  try { input = JSON.parse(raw); } catch { return; }
-  const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
-  // A shell command is judged in the repo it runs in (after cd / git -C), not the one the session was opened in.
-  if (input.tool_name === 'Bash') {
-    // A folder that isn't there (yet) is judged by the nearest one that is, so it never slips past as "no repo".
-    let dir = commandDir(input.tool_input?.command || '', start);
-    while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
-    input = { ...input, cwd: dir };
-  }
-  const root = repoRoot(input.cwd || start);
-  if (!root) return;
+/** Judge one tool call in one repo: its crew.json, branch and team. `skip`: git commands judged in another repo. */
+function judge(input, root, skip) {
   const cfg = loadConfig(root);
-  if (!cfg || cfg.error) return;
+  if (!cfg || cfg.error) return null;
   let branch = git(['branch', '--show-current'], { cwd: root }) || '';
   // A detached HEAD sitting on main's commit is main, as far as editing goes.
   const gitDir = git(['rev-parse', '--absolute-git-dir'], { cwd: root }) || '';
@@ -209,9 +227,41 @@ async function main() {
   // The branch you're on is shared work (a helper on the owner's branch), never a clash with yourself.
   for (const p of cache?.people || []) if (p.login !== cache.me && p.state !== 'paused' && p.pr && p.branch !== branch) for (const f of p.files || []) others.set(f, { name: p.name, pr: p.pr.number });
   const asked = new Set(readCache(root, 'overlap-asked.json')?.keys || []);
-  const out = decide(input, { branch, cfg, rel, root: fs.realpathSync.native(root), mode: guardMode(root), mine: [].concat(me?.area || []), others, asked, pushDest });
+  const out = decide(input, { branch, cfg, rel, root: fs.realpathSync.native(root), mode: guardMode(root), mine: [].concat(me?.area || []), others, asked, pushDest, skip });
+  if (out?.overlap) writeCache(root, 'overlap-asked.json', { keys: [...asked, `${branch}:${out.overlap}`].slice(-200) });
+  return out;
+}
+
+async function main() {
+  let raw = '';
+  for await (const chunk of process.stdin) raw += chunk;
+  let input;
+  try { input = JSON.parse(raw); } catch { return; }
+  const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const home = repoRoot(start);
+  let out = null;
+  const skip = new Set();
+  if (input.tool_name === 'Bash') {
+    // A git command that runs in another repo (cd /B && git commit, git -C /B push) is judged in that repo, with its
+    // own crew.json and branch. Everything else in the command is judged in the session's repo, exactly as before.
+    const away = new Map();
+    for (const p of commandParts(input.tool_input?.command || '', start)) {
+      if (!/\bgit\b/.test(p.part) || !gitSub(p.part)) continue;
+      let d = p.dir; // a folder that isn't there (yet) is judged by the nearest one that is
+      while (!fs.existsSync(d) && path.dirname(d) !== d) d = path.dirname(d);
+      const root = repoRoot(d);
+      if (!root || (home && fs.realpathSync.native(root) === fs.realpathSync.native(home))) continue;
+      if (!away.has(root)) away.set(root, []);
+      away.get(root).push(p.part);
+      skip.add(p.part);
+    }
+    for (const [root, parts] of away) {
+      out = judge({ ...input, cwd: root, tool_input: { ...input.tool_input, command: parts.join('\n') } }, root, null);
+      if (out?.hookSpecificOutput?.permissionDecision === 'deny') break;
+    }
+  }
+  if (!out?.hookSpecificOutput && home) out = judge(input, home, skip) || out;
   if (!out) return;
-  if (out.overlap) writeCache(root, 'overlap-asked.json', { keys: [...asked, `${branch}:${out.overlap}`].slice(-200) });
   if (out.warn) {
     process.stdout.write(JSON.stringify({ systemMessage: `crew: ${out.warn}`, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `crew: ${out.warn} Tell the user in one line.` } }));
     return;

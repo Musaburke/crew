@@ -196,20 +196,34 @@ test('PR owner: always the author; the branch prefix counts only in test mode', 
 });
 
 test('guard: a git command is judged in the repo it runs in (cd X && git, git -C X)', async () => {
-  const { commandDir } = await import('../scripts/guard.mjs');
+  const { commandParts, gitSub, shellWords } = await import('../scripts/guard.mjs');
   const os = await import('node:os');
   const path = await import('node:path');
-  // Paths as this computer writes them (D:\\work\\b on Windows).
+  // Paths as this computer writes them (D:\work\b on Windows).
   const A = path.resolve('/work/a'), B = path.resolve('/work/b');
-  assert.equal(commandDir('git commit -m x', A), A);
-  assert.equal(commandDir(`cd ${B} && git commit -m x`, A), B);
-  assert.equal(commandDir(`cd "${B}" && git add . && git commit -m x`, A), B);
-  assert.equal(commandDir(`git -C ${B} commit -m x`, A), B);
-  assert.equal(commandDir(`cd ${B} && git -C ../c commit -m x`, A), path.resolve('/work/c'));
-  assert.equal(commandDir('cd sub && git commit', A), path.join(A, 'sub'));
-  assert.equal(commandDir('cd ~/proj && git push', A), path.join(os.homedir(), 'proj'));
+  const gitDir = (cmd) => commandParts(cmd, A).filter((p) => gitSub(p.part)).map((p) => p.dir);
+  assert.deepEqual(gitDir('git commit -m x'), [A]);
+  assert.deepEqual(gitDir(`cd ${B} && git commit -m x`), [B]);
+  assert.deepEqual(gitDir(`cd "${B}" && git add . && git commit -m x`), [B, B]);
+  assert.deepEqual(gitDir(`git -C ${B} commit -m x`), [B]);
+  assert.deepEqual(gitDir(`git --work-tree=${B} commit`), [B]);
+  assert.deepEqual(gitDir(`git --git-dir ${path.join(B, '.git')} commit`), [B]);
+  assert.deepEqual(gitDir(`cd ${B} && git -C ../c commit -m x`), [path.resolve('/work/c')]);
+  assert.deepEqual(gitDir('cd sub && git commit'), [path.join(A, 'sub')]);
+  assert.deepEqual(gitDir('cd ~/proj && git push'), [path.join(os.homedir(), 'proj')]);
+  // Each git command gets its own folder: a harmless one elsewhere never covers a commit here.
+  assert.deepEqual(gitDir(`git -C ${B} status && git commit -am x`), [B, A]);
   // Folders it can't follow fall back to the session's own folder, never to "somewhere else".
-  assert.equal(commandDir(`cd ${B}; cd - ; git commit`, A), A);
-  assert.equal(commandDir('cd $REPO && git commit', A), A);
-  assert.equal(commandDir('echo hi', A), A);
+  for (const c of [`cd ${B}; cd - ; git commit`, 'cd $REPO && git commit', `pushd ${B} && popd && git commit`, `cd -P ${B} && git commit`, 'git -C $X commit']) assert.deepEqual(gitDir(c), [A], c);
+  // Shell words: quotes inside a word, unclosed quotes.
+  assert.deepEqual(shellWords('git -c user.name="A B" commit'), ['git', '-c', 'user.name=A B', 'commit']);
+  assert.equal(gitSub('git -c user.name="A B" commit -m x'), 'commit');
+  assert.equal(gitSub("git commit'"), 'commit');
+  assert.equal(gitSub(`git -C "${B}" commit`), 'commit');
+  assert.equal(gitSub("sh -c 'git add . "), 'add');
+});
+
+test('guard: quoted and nested git commands on main are still stopped', () => {
+  for (const c of ["sh -c 'git add . && git commit'", 'bash -c "cd x && git push"', 'git -c user.name="A B" commit -m x', `git -C "a b" commit -m x`])
+    assert.equal(decision(decide(bash(c), ctx({ branch: 'main' }))), 'deny', c);
 });
