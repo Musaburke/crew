@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, assign, can, cancelOffer, respondOffer, cleanTitle, createTask, historyText, isDate, phaseless, phaseStatus, planPhases, postNote, prGroup, setDue, setPhase, undoChange, voidOffers, type Ctx, type Note, type PrLite, type Task } from '../../core/logic.ts';
+import { addDays, assign, can, cancelOffer, respondOffer, cleanTitle, createTask, historyText, isDate, phaseless, phaseStatus, planPhases, postNote, prGroup, setDue, setLevel, levelRank, setPhase, undoChange, voidOffers, type Ctx, type Note, type PrLite, type Task } from '../../core/logic.ts';
 
 const ctx: Ctx = {
   today: '2026-12-05',
@@ -512,3 +512,27 @@ test('notes about a task done 7+ days ago fold into it', () => {
   assert.equal(isFolded(N('c', 'jon'), ts, ctx.today), false);
 });
 
+
+test('setLevel: the owner or a lead sets how urgent a task is; Normal clears it', () => {
+  const r = setLevel(base(), 1, 'urgent', amira, ctx);
+  assert.ok(ok<Task[]>(r));
+  assert.equal(r.value.find((t) => t.number === 1)!.level, 'urgent');
+  assert.equal(r.activity, 'set #1 to urgent');
+  const back = setLevel(r.value, 1, null, amira, ctx);
+  assert.ok(ok<Task[]>(back));
+  assert.equal('level' in back.value.find((t) => t.number === 1)!, false, 'Normal leaves no level behind');
+  assert.equal(back.activity, 'set #1 to normal');
+  assert.equal((setLevel(r.value, 1, 'urgent', amira, ctx) as { unchanged?: boolean }).unchanged, true);
+});
+
+test('setLevel: members can’t change someone else’s or a free task; leads can; done tasks are fixed', () => {
+  assert.match((setLevel(base(), 2, 'high', amira, ctx) as { error: string }).error, /Only .* or a lead can change how urgent/);
+  assert.match((setLevel(base(), 3, 'high', amira, ctx) as { error: string }).error, /Only a lead can set how urgent a free task is/);
+  assert.equal(setLevel(base(), 3, 'high', jon, ctx).ok, true);
+  assert.equal(setLevel(base(), 4, 'high', jon, ctx).ok, false);
+  assert.equal(setLevel(base(), 1, 'extreme' as never, amira, ctx).ok, false);
+});
+
+test('levelRank: urgent, high, normal, low', () => {
+  assert.deepEqual(['low', null, 'urgent', 'high'].sort((a, b) => levelRank(a as never) - levelRank(b as never)), ['urgent', 'high', null, 'low']);
+});

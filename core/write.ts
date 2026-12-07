@@ -247,6 +247,10 @@ export function issuePatch(before: Task, after: Task, issue: { body: string; lab
     if (after.state === 'done') patch.state = 'closed';
     if (before.state === 'done') patch.state = 'open';
   }
+  if ((after.level ?? null) !== (before.level ?? null)) {
+    const keep = ((patch.labels as string[] | undefined) || issue.labels).filter((l) => !l.startsWith('priority:'));
+    patch.labels = after.level ? [...keep, `priority:${after.level}`] : keep;
+  }
   let body = issue.body;
   if (after.due !== before.due) body = writeDue(body, after.due);
   if (peopleChanged) body = writeWith(body, after.assignee, after.helpers || [], after.equal || []);

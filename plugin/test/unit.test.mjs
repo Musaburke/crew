@@ -235,3 +235,10 @@ test('guard: Windows paths keep their backslashes', async () => {
   assert.deepEqual(shellWords('cd a\\ b'), ['cd', 'a b']);
   assert.deepEqual(shellWords('echo "say \\"hi\\""'), ['echo', 'say "hi"']);
 });
+
+test('status: Up next puts urgent tasks first, then high, normal and low, keeping GitHub order within a level', async () => {
+  const { urgency } = await import('../scripts/status.mjs');
+  const L = (n, ...names) => ({ number: n, labels: names.map((name) => ({ name })) });
+  const list = [L(1), L(2, 'priority:low'), L(3, 'bug', 'priority:urgent'), L(4), L(5, 'priority:high')];
+  assert.deepEqual(list.sort((a, b) => urgency(a) - urgency(b)).map((i) => i.number), [3, 5, 1, 4, 2]);
+});

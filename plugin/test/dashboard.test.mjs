@@ -105,6 +105,28 @@ test('issuePatch: only what changed, assignees as an exact list', () => {
   assert.deepEqual(issuePatch({ ...t, helpers: ['cy'] }, { ...t, helpers: ['cy'], due: '2026-12-01' }, issue), { body: '<!-- crew:due 2026-12-01 -->\nBody' }, 'a date change never touches helpers');
 });
 
+test('issuePatch: the level is one priority label, and a level and status change together keep both', () => {
+  const t = { number: 1, title: 'x', assignee: 'ben', due: null, phase: 0, area: '', state: 'doing' };
+  const issue = { body: 'Body', labels: ['doing', 'area:site', 'priority:low'] };
+  assert.deepEqual(issuePatch({ ...t, level: 'low' }, { ...t, level: 'urgent' }, issue), { labels: ['doing', 'area:site', 'priority:urgent'] });
+  assert.deepEqual(issuePatch({ ...t, level: 'low' }, t, issue), { labels: ['doing', 'area:site'] });
+  assert.deepEqual(issuePatch({ ...t, level: 'low' }, { ...t, level: 'high', state: 'paused' }, issue), { labels: ['area:site', 'paused', 'priority:high'] });
+  assert.deepEqual(issuePatch(t, { ...t, due: '2026-12-10' }, issue).labels, undefined, 'nothing else touches labels');
+});
+
+test('snapshot: a priority label is the task’s level; setLevel round-trips through parse and undo', () => {
+  const d = fixture();
+  d.repository.issues.nodes[0].labels.nodes.push({ name: 'priority:high' });
+  const { snap } = buildSnapshot(d, repo, NOW);
+  assert.equal(snap.tasks.find((t) => t.number === 1).level, 'high');
+  assert.equal(snap.tasks.find((t) => t.number === 2).level, undefined);
+  assert.deepEqual(parseAction({ name: 'setLevel', n: 1, level: 'urgent' }), { name: 'setLevel', n: 1, level: 'urgent' });
+  assert.deepEqual(parseAction({ name: 'setLevel', n: 1, level: null }), { name: 'setLevel', n: 1, level: null });
+  assert.equal(parseAction({ name: 'setLevel', n: 1, level: 'extreme' }), null);
+  const board = { tasks: snap.tasks, notes: [], phases: snap.phases };
+  assert.deepEqual(reverseOf({ name: 'setLevel', n: 1, level: null }, board, board), { name: 'setLevel', n: 1, level: 'high' });
+});
+
 test('issuePatch: helpers are assignees after the owner, and the owner line says who owns it', () => {
   const t = { number: 1, title: 'x', assignee: 'ben', due: null, phase: 0, area: '', state: 'todo' };
   const issue = { body: 'Body', labels: [] };

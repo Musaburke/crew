@@ -1,7 +1,7 @@
 // Reads one repo from GitHub in a single GraphQL call and turns it into what the dashboard shows.
 // GitHub is the only store: issues are tasks, milestones are phases, comments with crew markers are notes and
 // requests. Who did something is always the GitHub author, never what a marker claims.
-import { andList, voidOffers, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
+import { andList, voidOffers, LEVELS, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
 import { login as bare, readChecklist, readDue, readMarker, readWith, stripMarkers } from './markers';
 import type { Activity, Checks, Clash, Detail, DonePR, Person, PR, Snapshot } from './types';
 import type { GitHub, Repo } from './gh';
@@ -236,12 +236,13 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     for (const h of history.slice(1)) if (h.by) activity.push({ who: h.by, kind: 'task', text: h.text.replace('{to}', team.get(lower(h.to))?.name || h.to || ''), ago: minutesAgo(h.when, now) });
 
     const area = labels.find((l) => l.startsWith('area:'))?.slice(5) || '';
+    const level = LEVELS.find((l) => labels.includes(`priority:${l}`));
     tasks.push({
       ...whoIsOn(assignees, readWith(i.body)),
       number: i.number, title: i.title, due: readDue(i.body), phase: i.milestone?.number ?? 0, area, state,
       createdBy: canon(i.author?.login) || undefined, body: stripMarkers(i.body || '').replace(/^\s*[-*] \[( |x|X)\] .+$/gm, '').trim(),
       checklist: readChecklist(i.body), history, branch: pr?.headRefName, pr: pr?.number, offer, updatedAt: i.updatedAt,
-      ...(declined ? { declined } : {}), ...(state === 'done' && i.closedAt ? { closedAt: i.closedAt } : {}),
+      ...(level ? { level } : {}), ...(declined ? { declined } : {}), ...(state === 'done' && i.closedAt ? { closedAt: i.closedAt } : {}),
     });
   }
 

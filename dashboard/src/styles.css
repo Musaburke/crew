@@ -531,6 +531,14 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .locked-why { position: absolute; top: calc(100% + 6px); left: 0; z-index: 5; width: max-content; max-width: min(280px, 80vw); padding: 8px 12px; border-radius: 10px; background: #26272b; color: var(--ink); font-size: 0.8125rem; line-height: 1.4; }
 .due-chip { display: inline-flex; align-items: center; height: 36px; padding: 0 12px; border-radius: 11px; background: rgba(255, 255, 255, 0.03); color: var(--muted); font-size: 0.875rem; white-space: nowrap; }
 .due-chip.soon { color: var(--main); } .due-chip.late { color: var(--bad); }
+/* How urgent a task is: a quiet tag beside the title, and the level menu tinted to match. Normal shows nothing. */
+.level-tag { display: inline-block; vertical-align: 0.1em; margin-left: 4px; padding: 1px 7px; border-radius: 999px; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.01em; line-height: 1.5; white-space: nowrap; }
+.level-tag.urgent { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
+.level-tag.high { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+.level-tag.low { background: rgba(255, 255, 255, 0.06); color: var(--muted); }
+.level-field.urgent .field-btn { color: var(--bad); }
+.level-field.high .field-btn { color: var(--accent); }
+.level-field.normal .field-btn, .level-field.low .field-btn { color: var(--muted); }
 .btn.small.take { height: 36px; }
 .role-tag { padding: 3px 10px; border-radius: 999px; background: color-mix(in oklab, var(--main) 16%, transparent); color: var(--main); font-size: 0.8125rem; font-weight: 500; }
 .task .cmd-chip { margin: -4px 0 10px 46px; }
