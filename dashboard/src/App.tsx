@@ -219,13 +219,15 @@ export function App() {
       const r = op(before, confirmed);
       if (!r.ok) { if (r.error && !opts.quiet) say({ text: r.error, tone: 'error' }); return r.error || null; }
       if (r.unchanged) return null;
-      const after = r.value;
+      // A new task on GitHub gets its number from GitHub's answer; until then it has a stand-in and shows as "New".
+      const pending = live && wire?.name === 'createTask' ? -Date.now() : undefined;
+      const after = pending ? r.value.map((t, i) => (i === r.value.length - 1 ? { ...t, number: pending } : t)) : r.value;
       setTasks(after);
       log('task', r.activity);
       flashTask(n ?? after[after.length - 1]?.number ?? null);
       if (live && wire) {
         const board = (ts: Task[]): Board => ({ tasks: ts, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current });
-        save(wire, confirmed || Boolean(opts.confirmed), opts.base ?? (n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined), r, opts.undo ? undefined : { before: board(before), after: board(after) });
+        save(wire, confirmed || Boolean(opts.confirmed), opts.base ?? (n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined), r, opts.undo ? undefined : { before: board(before), after: board(after) }, false, pending);
         return null;
       }
       // The sample team offers Undo only where the real dashboard can (reverseOf), so both behave the same.
@@ -259,12 +261,18 @@ export function App() {
   };
   // Undo here is the opposite change, sent through the same rules on GitHub's current copy (reverseOf), so it is
   // refused with a reason if the task moved on. Changes with no safe opposite simply don't offer Undo.
-  const save = (a: ActionInput, confirmed: boolean, base: string | undefined, r: { activity: string; warning?: string }, sides?: { before: Board; after: Board }, quiet = false) => {
+  const save = (a: ActionInput, confirmed: boolean, base: string | undefined, r: { activity: string; warning?: string }, sides?: { before: Board; after: Board }, quiet = false, pending?: number) => {
     saving.current++;
-    if (!quiet) say({ text: `Saving: you ${r.activity}…` });
+    if (!quiet) say({ text: pending ? 'Saving: adding the task on GitHub…' : `Saving: you ${r.activity}…` });
+    // A new task that GitHub didn't make leaves the screen; one it made takes GitHub's number straight away.
+    const unmade = () => { if (pending) setTasks(tasksRef.current.filter((t) => t.number !== pending)); };
     sendAction(a, confirmed, base).then((out) => {
       if (out.snapshot) applySnap(out.snapshot);
-      if (!out.ok) { say({ text: out.error || 'GitHub didn’t take that change.', tone: 'error' }); return; }
+      if (!out.ok) { unmade(); say({ text: out.error || 'GitHub didn’t take that change.', tone: 'error' }); return; }
+      if (pending) {
+        const real = out.number;
+        if (real) { setTasks(tasksRef.current.map((t) => (t.number === pending ? { ...t, number: real } : t))); flashTask(real); } else unmade();
+      }
       if (quiet) return;
       // A plan change that went to a pull request (main is locked) has nothing on main to undo yet.
       const back = sides && !out.activity?.startsWith('proposed') ? reverseOf(a, sides.before, sides.after, out.id) : null;
@@ -272,7 +280,7 @@ export function App() {
         text: `Saved: you ${out.activity || r.activity}.${out.warning ? ' ' + out.warning : ''}`, tone: out.warning ? 'warn' : undefined,
         ...(back ? { undo: () => { act(back, taskOf(back) ?? undefined, { confirmed: true, base: out.updatedAt, undo: true }); } } : {}),
       });
-    }).catch((e: Error) => { say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(true); }); // fresh: GitHub's copy after the save, never a kept read from before it
+    }).catch((e: Error) => { unmade(); say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(true); }); // fresh: GitHub's copy after the save, never a kept read from before it
   };
   const refresh = useCallback((fresh = false) => {
     if (!live || saving.current) return;

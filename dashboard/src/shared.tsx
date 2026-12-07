@@ -51,6 +51,11 @@ export function Avatar({ login, main, size = 30 }: { login: string | null; main:
 // ---- Time words ----
 const DAY = 86400000;
 export const daysUntil = (iso: string) => Math.round((Date.parse(iso) - Date.parse(store.snap.today)) / DAY);
+/** A task's number as people see it. A task still being made on GitHub has no number yet (a negative stand-in):
+ * GitHub hands out numbers, shared with pull requests, so a guess would often be wrong. */
+export const isNew = (t: { number: number }) => t.number < 0;
+export const taskNo = (t: { number: number }) => (isNew(t) ? 'New' : `#${t.number}`);
+
 export function dueWord(iso: string | null) {
   if (!iso) return 'No deadline';
   const d = daysUntil(iso);
@@ -244,7 +249,7 @@ export function Card({ p, main, open, onOpen, onClose, lit, onLight, index, task
             ))}
             <h3>Assigned tasks</h3>
             <ul className="mini-tasks">
-              {myTasks.map((t) => <li key={t.number}><span>#{t.number} {t.title}</span><span className={`due ${dueTone(t.due)}`}>{dueWord(t.due)}</span></li>)}
+              {myTasks.map((t) => <li key={t.number}><span>{taskNo(t)} {t.title}</span><span className={`due ${dueTone(t.due)}`}>{dueWord(t.due)}</span></li>)}
             </ul>
           </section>
           <section>
