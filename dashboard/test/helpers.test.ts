@@ -196,3 +196,30 @@ test('taking a helper off asks first, naming them; adding never asks', () => {
   assert.match(ask.confirm, /Priya stops helping/);
   assert.ok(setHelpers([task()], 5, { helpers: ['priya'], equal: [] }, amira, ctx).ok, 'adding needs no confirm');
 });
+
+test('checklist steps can carry a description on the indented line under them', async () => {
+  const { readChecklist, writeTick, stripChecklist } = await import('../../core/markers.ts');
+  const { editTask } = await import('../../core/logic.ts');
+  const body = 'Search\n\n- [ ] form\n  Two fields: from and to\n- [x] results\n- [ ] paging\n    with a\n    second line\n\nNotes after';
+  assert.deepEqual(readChecklist(body), [{ text: 'form', done: false, note: 'Two fields: from and to' }, { text: 'results', done: true }, { text: 'paging', done: false, note: 'with a second line' }]);
+  assert.equal(stripChecklist(body).replace(/\n+/g, '\n').trim(), 'Search\nNotes after', 'descriptions stay out of "What it is"');
+  // Ticking changes only the tick: the description stays.
+  assert.equal(writeTick(body, 0, true), body.replace('- [ ] form', '- [x] form'));
+  // Same words, steps changed: add, change and remove descriptions where they are.
+  const steps = [{ text: 'form', done: false }, { text: 'results', done: true, note: 'Ten per page' }, { text: 'paging', done: false, note: 'Next and back' }, { text: 'sort', done: false, note: 'By price' }];
+  assert.equal(writeContent(body, 'Search', 'Search', steps), 'Search\n\n- [ ] form\n- [x] results\n  Ten per page\n- [ ] paging\n  Next and back\n- [ ] sort\n  By price\n\nNotes after');
+  // Words changed: steps written fresh, with their descriptions.
+  assert.equal(writeContent('Old', 'Old', 'New', [{ text: 'a', done: false, note: 'why\nit matters' }]), 'New\n\n- [ ] a\n  why it matters');
+  // Read back what was written.
+  assert.deepEqual(readChecklist(writeContent(body, 'Search', 'Search', steps)), steps);
+
+  // Editing a task keeps a description, cleaned; too long is refused.
+  const ctx = { config: { people: [{ login: 'amira', name: 'Amira' }], leads: ['amira'] } } as any;
+  const actor = { login: 'amira', role: 'lead' } as const;
+  const tasks = [{ number: 1, title: 'Search', assignee: 'amira', due: null, phase: 0, area: '', state: 'todo', body: 'Search', checklist: [{ text: 'form', done: false }] }] as any;
+  const r = editTask(tasks, 1, { title: 'Search', body: 'Search', checklist: [{ text: 'form', done: false, note: '  Two\tfields ' }] }, actor as any, ctx);
+  assert.ok(r.ok && !r.unchanged);
+  assert.deepEqual((r as any).value[0].checklist, [{ text: 'form', done: false, note: 'Two fields' }]);
+  const long = editTask(tasks, 1, { title: 'Search', body: 'Search', checklist: [{ text: 'form', done: false, note: 'x'.repeat(301) }] }, actor as any, ctx);
+  assert.ok(!long.ok);
+});

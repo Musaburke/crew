@@ -161,7 +161,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       }
       if (a.name === 'editTask') {
         if (after.title !== before.title) patch.title = after.title;
-        patch.body = writeContent(issue.body, before.body || '', noMarkers(after.body || ''), (after.checklist || []).map((i) => ({ text: noMarkers(i.text), done: i.done })));
+        patch.body = writeContent(issue.body, before.body || '', noMarkers(after.body || ''), (after.checklist || []).map((i) => ({ text: noMarkers(i.text), done: i.done, ...(i.note ? { note: noMarkers(i.note) } : {}) })));
       }
       if (!Object.keys(patch).length) return done;
       const saved = await gh.rest('PATCH', `issues/${n}`, patch);

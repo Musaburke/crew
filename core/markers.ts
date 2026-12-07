@@ -71,27 +71,38 @@ export function writeWith(body: string | null | undefined, owner: string | null,
 
 // ---- a task's words: its description and checklist, with crew's marker lines kept ----
 const CHECK_LINE = /^(\s*[-*] \[)( |x|X)(\] )(.+)$/;
+/** A step's description: an indented, non-empty line right under it (2+ spaces or a tab). */
+const NOTE_LINE = /^(?: {2,}|\t)\s*\S/;
+const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 const isMarkerLine = (l: string) => /^[ \t]*<!--\s*crew:[a-z][a-z-]*(?:\s[^>]*)?-->[ \t]*$/.test(l);
 /** A body with a new description and checklist, changing as little as it can. crew's marker lines (due date, owner)
  * stay at the top. Only the checklist changed: its lines change where they are. The description changed: the steps
  * go back under a "Done when" line if there is one, else at the end. */
-export function writeContent(body: string | null | undefined, oldText: string, text: string, checklist: { text: string; done: boolean }[]): string {
+export function writeContent(body: string | null | undefined, oldText: string, text: string, checklist: CheckItem[]): string {
   const lines = (body || '').split(/\r?\n/);
-  const item = (i: { text: string; done: boolean }) => `- [${i.done ? 'x' : ' '}] ${i.text}`;
+  const noteLine = (i: CheckItem, indent = '  ') => (i.note?.trim() ? [`${indent}${oneLine(i.note)}`] : []);
+  const item = (i: CheckItem) => [`- [${i.done ? 'x' : ' '}] ${i.text}`, ...noteLine(i)];
   if (text.trim() === oldText.trim()) {
     const at = lines.map((l, k) => (CHECK_LINE.test(l) ? k : -1)).filter((k) => k >= 0);
-    const out = [...lines];
-    at.forEach((k, idx) => { if (idx < checklist.length) { const m = CHECK_LINE.exec(lines[k])!; out[k] = `${m[1]}${checklist[idx].done ? 'x' : ' '}${m[3]}${checklist[idx].text}`; } });
-    const extra = checklist.slice(at.length).map(item);
-    const drop = new Set(at.slice(checklist.length));
+    const notesOf = (k: number) => { const n: number[] = []; for (let j = k + 1; j < lines.length && NOTE_LINE.test(lines[j]) && !CHECK_LINE.test(lines[j]); j++) n.push(j); return n; };
+    const replaced = new Map<number, string[]>();
+    const drop = new Set<number>();
+    at.forEach((k, idx) => {
+      for (const j of notesOf(k)) drop.add(j);
+      if (idx >= checklist.length) { drop.add(k); return; }
+      const m = CHECK_LINE.exec(lines[k])!;
+      replaced.set(k, [`${m[1]}${checklist[idx].done ? 'x' : ' '}${m[3]}${checklist[idx].text}`, ...noteLine(checklist[idx], `${m[1].match(/^\s*/)![0]}  `)]);
+    });
+    const extra = checklist.slice(at.length).flatMap(item);
+    const last = at.length ? Math.max(at.at(-1)!, ...notesOf(at.at(-1)!)) : -1;
     const kept: string[] = [];
-    out.forEach((l, k) => { if (!drop.has(k)) kept.push(l); if (extra.length && k === at.at(-1)) kept.push(...extra); });
+    lines.forEach((l, k) => { if (replaced.has(k)) kept.push(...replaced.get(k)!); else if (!drop.has(k)) kept.push(l); if (extra.length && k === last) kept.push(...extra); });
     if (extra.length && !at.length) { while (kept.length && !kept.at(-1)!.trim()) kept.pop(); if (kept.length) kept.push(''); kept.push(...extra); }
     return kept.join('\n');
   }
   const keep = lines.filter(isMarkerLine);
   const words = text.trim().split('\n');
-  const list = checklist.map(item);
+  const list = checklist.flatMap(item);
   if (list.length) {
     const done = words.findIndex((l) => /^\W*done when\b/i.test(l));
     if (done >= 0) words.splice(done + 1, 0, ...list);
@@ -101,8 +112,33 @@ export function writeContent(body: string | null | undefined, oldText: string, t
 }
 
 // ---- checklists: GitHub task-list lines ----
-export function readChecklist(body: string | null | undefined): { text: string; done: boolean }[] {
-  return [...(body || '').matchAll(/^\s*[-*] \[( |x|X)\] (.+)$/gm)].map((m) => ({ text: m[2].trim(), done: m[1] !== ' ' }));
+/** A checklist step: its title, whether it's ticked, and an optional one-line description, kept on the indented
+ * line(s) under it, the way GitHub shows more text inside a list item. */
+export type CheckItem = { text: string; done: boolean; note?: string };
+export function readChecklist(body: string | null | undefined): CheckItem[] {
+  const lines = (body || '').split(/\r?\n/);
+  const out: CheckItem[] = [];
+  lines.forEach((l, k) => {
+    const m = /^\s*[-*] \[( |x|X)\] (.+)$/.exec(l);
+    if (!m) return;
+    const notes: string[] = [];
+    for (let j = k + 1; j < lines.length && NOTE_LINE.test(lines[j]) && !CHECK_LINE.test(lines[j]); j++) notes.push(lines[j].trim());
+    out.push({ text: m[2].trim(), done: m[1] !== ' ', ...(notes.length ? { note: notes.join(' ') } : {}) });
+  });
+  return out;
+}
+/** The body without its checklist (step lines and their descriptions): what the task's "What it is" shows. */
+export function stripChecklist(body: string): string {
+  const lines = body.split(/\r?\n/);
+  const out: string[] = [];
+  let inStep = false;
+  for (const l of lines) {
+    if (CHECK_LINE.test(l)) { inStep = true; continue; }
+    if (inStep && NOTE_LINE.test(l)) continue;
+    inStep = false;
+    out.push(l);
+  }
+  return out.join('\n');
 }
 /** The body with only one checklist line ticked or unticked (counted the way readChecklist counts). Null if that
  * line isn't there. Everything else stays byte for byte. */

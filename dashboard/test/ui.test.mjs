@@ -286,7 +286,10 @@ for (const w of [1440, 390, 700]) {
   await page.locator('form.task-card input').first().fill('Flight price API v2');
   await page.click('form.task-card button:has-text("+ Add a step")');
   await page.locator('.check-edit li:last-child .text-field').fill('Log slow calls');
+  await page.click('.check-edit li:last-child .add-note');
+  await page.locator('.check-edit li:last-child .check-note-field').fill('Anything over 2 seconds');
   await page.click('form.task-card button:has-text("Save")');
+  check('edit: a step\'s description shows under it', ((await page.locator('#task-12 .checklist .check-note').last().textContent()) || '') === 'Anything over 2 seconds');
   check('edit: renamed', ((await page.locator('#task-12 .row-main b').textContent()) || '').includes('v2'));
   check('edit: new step in the checklist', (await page.locator('#task-12 ul.checklist:not(.people-list) li').count()) === 5);
   // Talk inside the task: lands in the task and counts as a note.

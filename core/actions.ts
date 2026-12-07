@@ -17,7 +17,7 @@ export type ActionInput =
   | { name: 'removePhase'; n: number }
   | { name: 'setState'; n: number; state: TaskState }
   | { name: 'tick'; n: number; index: number; done: boolean }
-  | { name: 'editTask'; n: number; title: string; body: string; checklist: { text: string; done: boolean }[] }
+  | { name: 'editTask'; n: number; title: string; body: string; checklist: { text: string; done: boolean; note?: string }[] }
   /** Everyone working on the task besides its owner, and which of them are equal to the owner. */
   | { name: 'setHelpers'; n: number; helpers: string[]; equal: string[] }
   | { name: 'deleteNote'; id: string }
@@ -138,8 +138,8 @@ export function parseAction(x: unknown): ActionInput | null {
     case 'markRead': { const i = id(o.id); return i && typeof o.read === 'boolean' ? { name: 'markRead', id: i, read: o.read } : null; }
     case 'editTask': {
       const title = str(o.title, 400), body = str(o.body, 4000);
-      const ok = Array.isArray(o.checklist) && o.checklist.length <= 30 && o.checklist.every((i: any) => i && typeof i.text === 'string' && i.text.length <= 200 && typeof i.done === 'boolean');
-      return n !== null && title !== null && body !== null && ok ? { name: 'editTask', n, title, body, checklist: (o.checklist as any[]).map((i) => ({ text: i.text, done: i.done })) } : null;
+      const ok = Array.isArray(o.checklist) && o.checklist.length <= 30 && o.checklist.every((i: any) => i && typeof i.text === 'string' && i.text.length <= 200 && typeof i.done === 'boolean' && (i.note === undefined || (typeof i.note === 'string' && i.note.length <= 300)));
+      return n !== null && title !== null && body !== null && ok ? { name: 'editTask', n, title, body, checklist: (o.checklist as any[]).map((i) => ({ text: i.text, done: i.done, ...(i.note ? { note: i.note } : {}) })) } : null;
     }
     case 'setHelpers': {
       const list = (v: unknown) => (Array.isArray(v) && v.length <= 8 && v.every((x) => typeof x === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(x)) ? (v as string[]) : null);
@@ -177,7 +177,7 @@ export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: 
     case 'setPhase': return t && t.phase ? { name: 'setPhase', n: a.n, phase: t.phase } : null;
     case 'setState': return t ? { name: 'setState', n: a.n, state: t.state } : null;
     case 'tick': return { name: 'tick', n: a.n, index: a.index, done: !a.done };
-    case 'editTask': return t ? { name: 'editTask', n: a.n, title: t.title, body: t.body || '', checklist: (t.checklist || []).map((i) => ({ text: i.text, done: i.done })) } : null;
+    case 'editTask': return t ? { name: 'editTask', n: a.n, title: t.title, body: t.body || '', checklist: (t.checklist || []).map((i) => ({ text: i.text, done: i.done, ...(i.note ? { note: i.note } : {}) })) } : null;
     case 'setHelpers': return t ? { name: 'setHelpers', n: a.n, helpers: t.helpers || [], equal: t.equal || [] } : null;
     case 'markRead': return { name: 'markRead', id: a.id, read: !a.read };
     case 'react': return { name: 'react', id: a.id, on: !a.on };
