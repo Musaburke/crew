@@ -523,10 +523,11 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const L = [];
     const ok = (good, text, fix) => L.push(`${good ? 'ok  ' : 'FIX '} ${text}${good || !fix ? '' : `\n     -> ${fix}`}`);
     const nodeMajor = Number(process.versions.node.split('.')[0]);
-    ok(nodeMajor >= 20, `Node ${process.versions.node}`, 'Install Node 20 or newer: https://nodejs.org');
+    ok(nodeMajor >= 20, `Node ${process.versions.node}${nodeMajor >= 20 ? '' : ' is too old: crew needs 20 or newer'}`, `Run: ${nodeFix()} (puts Node 22 in your own folder, no password or admin), then restart Claude Code`);
     const latest = latestVersion();
     if (latest) ok(newer(latest, VERSION) === false, newer(latest, VERSION) ? `crew ${latest} is out (you have ${VERSION})` : 'crew is up to date', 'Update: claude plugin marketplace update crew && claude plugin update crew@crew, then run crew pin to move the PR check to the new version');
-    ok(Boolean(run('git', ['--version'])), 'git installed', 'Install git: https://git-scm.com');
+    ok(Boolean(run('git', ['--version'])), 'git installed', process.platform === 'win32' ? 'Install Git for Windows (Claude Code needs its Git Bash too): winget install -e --id Git.Git, or download it from https://git-scm.com/download/win, then restart Claude Code' : 'Install git: https://git-scm.com');
+    if (process.platform === 'win32') ok(Boolean(run('bash', ['--version'])), 'Git Bash found (crew\'s hooks run in it)', 'Install Git for Windows (it brings Git Bash): winget install -e --id Git.Git, then restart Claude Code. No WSL needed');
     const me = run('gh', ['api', 'user', '-q', '.login'], { timeout: 8000 });
     ok(Boolean(me), `Signed in to GitHub${me ? ` as ${me} (${ghBin().cmd === 'gh' ? 'through gh' : "crew's own sign-in"})` : ''}`, 'Run: crew login (prints a code to paste in the browser)');
     ok(Boolean(root), 'Inside a git repo', 'cd into your project folder');
@@ -1244,10 +1245,14 @@ export function pushReady(r = root) {
 
 /** What this computer still needs for crew, with the exact fix for its system. Claude runs "run"; "manual"
  * needs the person (a password or a browser sign-in). */
+/** The command that installs Node for crew, on any system (on Windows it runs in Git Bash, which Claude Code uses). */
+export function nodeFix() { return `bash "${path.join(HERE, 'node-install.sh').replace(/\\/g, '/')}"`; }
+
 export function readiness({ platform = process.platform, has = (c, a = ['--version']) => Boolean(run(c, a, { timeout: 8000 })), signedIn = () => has('gh', ['auth', 'token']) } = {}) {
   const problems = [];
   const major = Number(process.versions.node.split('.')[0]);
-  if (major < 20) problems.push({ text: `Node ${process.versions.node} is too old: crew needs Node 20 or newer.`, ...(platform === 'darwin' ? { run: 'brew install node' } : platform === 'win32' ? { run: 'winget install -e --id OpenJS.NodeJS.LTS' } : { manual: 'sudo apt update && sudo apt install -y nodejs' }) });
+  // crew's own installer on every system: no password, no admin prompt, nothing outside the user's folder (Git Bash on Windows).
+  if (major < 20) problems.push({ text: `Node ${process.versions.node} is too old: crew needs Node 20 or newer. The fix puts Node 22 in the user's own folder (no password or admin needed); restart Claude Code after.`, run: nodeFix() });
   if (!has('git')) problems.push({ text: 'Git is not installed.', ...(platform === 'darwin' ? { run: 'xcode-select --install' } : platform === 'win32' ? { run: 'winget install -e --id Git.Git' } : { manual: 'sudo apt update && sudo apt install -y git' }) });
   // GitHub sign-in: gh if it is signed in, else crew's own (no gh needed). One code pasted in the browser.
   if (!signedIn()) problems.push({ text: 'Not signed in to GitHub. Run the fix, then give the user the code it prints: they paste it on the GitHub page that opens and click Authorize.', run: `node "${path.join(HERE, 'crew.mjs')}" login` });
