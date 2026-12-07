@@ -200,7 +200,7 @@ export function DatePicker({ value, onChange, today, label, display, mark }: {
 
   return (
     <span className="field">
-      <button ref={btn} type="button" className={`field-btn date${value ? '' : ' empty'}`} aria-haspopup="dialog" aria-expanded={open} aria-label={`${label}: ${value ? longDate(value) : 'no date'}`}
+      <button ref={btn} type="button" className={`field-btn date${value ? '' : ' empty'}`} aria-haspopup="dialog" aria-expanded={open} aria-label={`${label}: ${value ? longDate(value) : 'no deadline'}`}
         onClick={() => (open ? setOpen(false) : show())} onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); show(); } }}>
         <svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12v11H4zM4 9h12M8 3v4M12 3v4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
         <span className="field-value">{display(value)}</span>
@@ -227,7 +227,7 @@ export function DatePicker({ value, onChange, today, label, display, mark }: {
           {mark && <p className="cal-key"><i />{mark.label}</p>}
           <div className="cal-quick">
             {quick.map(([l, v]) => <button key={l} type="button" onClick={() => choose(v)}>{l}</button>)}
-            {value && <button type="button" className="clear" onClick={() => choose(null)}>Clear date</button>}
+            <button type="button" className="clear" aria-pressed={!value} onClick={() => choose(null)}>No deadline</button>
           </div>
         </div>,
         document.body,
