@@ -52,7 +52,7 @@ export function Avatar({ login, main, size = 30 }: { login: string | null; main:
 const DAY = 86400000;
 export const daysUntil = (iso: string) => Math.round((Date.parse(iso) - Date.parse(store.snap.today)) / DAY);
 export function dueWord(iso: string | null) {
-  if (!iso) return 'No date';
+  if (!iso) return 'No deadline';
   const d = daysUntil(iso);
   if (d < 0) return `Overdue ${-d} day${d === -1 ? '' : 's'}`;
   if (d === 0) return 'Due today';
