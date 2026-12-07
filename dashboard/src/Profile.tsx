@@ -6,9 +6,9 @@ import type { ActionInput } from '../../core/actions';
 import { HOSTED, signOut } from './api';
 
 /** Your name and colour, as the team sees them. The photo is always your GitHub one; your login always shows. */
-export function Profile({ me, colours, onColours, act, onClose }: {
+export function Profile({ me, colours, onColours, act, onClose, setupHidden, showSetup }: {
   me: { login: string; name: string }; colours: { main: string; accent: string }; onColours: (m: string, a: string) => void;
-  act: (a: ActionInput) => string | null; onClose: () => void;
+  act: (a: ActionInput) => string | null; onClose: () => void; setupHidden: boolean; showSetup: () => void;
 }) {
   const [name, setName] = useState(me.name);
   const [error, setError] = useState('');
@@ -41,6 +41,7 @@ export function Profile({ me, colours, onColours, act, onClose }: {
           <small>Teammates see your cards in your main colour.</small>
           {picking && <ColourPicker className="down" main={colours.main} accent={colours.accent} onPick={onColours} onClose={() => setPicking(false)} />}
         </div>
+        {setupHidden && <p className="profile-hidden">You hid Get set up. <button type="button" className="link-btn" onClick={showSetup}>Show it again</button></p>}
         {error && <p className="form-error" id="profile-err" role="alert">{error}</p>}
         <div className="form-actions">
           {HOSTED && <button type="button" className="btn-quiet small profile-out" onClick={() => { void signOut(); }}>Sign out</button>}
