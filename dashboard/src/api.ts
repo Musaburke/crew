@@ -45,7 +45,29 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
-export const loadSnapshot = () => call<Snapshot>('/api/snapshot');
+// Staying up to date cheaply. Reading the whole board is one big GitHub request; asking "anything changed?" with the
+// last answer's ETag is free when nothing has. So the page asks often and reads the board only on a yes, plus a full
+// read every few minutes for what the question can't see (test results, phases, branches).
+let tag: string | null = null;
+let readAt = 0;
+const FULL_EVERY = 5 * 60 * 1000;
+type Changed = { changed: boolean; etag: string | null };
+const askChanged = (etag: string | null) => call<Changed>(`/api/changed${etag ? `?etag=${encodeURIComponent(etag)}` : ''}`);
+
+/** The whole board. The ETag is taken just before the read, so a change during the read still shows up next time. */
+export async function loadSnapshot(fresh = false): Promise<Snapshot> {
+  const t = askChanged(null).then((r) => r.etag).catch(() => null);
+  const snap = await call<Snapshot>(`/api/snapshot${fresh ? '?fresh=1' : ''}`);
+  tag = await t;
+  readAt = Date.now();
+  return snap;
+}
+
+/** Should the page read the whole board again? Something changed on GitHub, or the last full read is a few minutes old. */
+export async function boardChanged(): Promise<boolean> {
+  if (!tag || Date.now() - readAt > FULL_EVERY) return true;
+  try { const r = await askChanged(tag); if (r.etag) tag = r.etag; return r.changed; } catch { return false; }
+}
 export type Saved = { ok: boolean; error?: string; activity?: string; warning?: string; snapshot?: Snapshot; updatedAt?: string; id?: string };
 export const sendAction = (action: ActionInput, confirmed: boolean, base?: string) =>
   call<Saved>('/api/action', { method: 'POST', body: JSON.stringify({ action, confirmed, base }) });
@@ -65,9 +87,10 @@ export async function signOut() {
   location.href = '/';
 }
 
-/** Calls `tick` every 30 s while the page is in view, and when it comes back into view. Returns a stop function.
- * The one place the page asks for new data, so a push from GitHub can replace polling without touching the screens. */
-export function subscribe(tick: () => void, every = 30000): () => void {
+/** Calls `tick` every 15 s while the page is in view, and when it comes back into view. Returns a stop function.
+ * The one place the page asks for new data, so a push from GitHub can replace polling without touching the screens.
+ * Each tick is the free "anything changed?" question (boardChanged), so asking often costs nothing. */
+export function subscribe(tick: () => void, every = 15000): () => void {
   const t = setInterval(() => { if (!document.hidden) tick(); }, every);
   const onShow = () => { if (!document.hidden) tick(); };
   document.addEventListener('visibilitychange', onShow);

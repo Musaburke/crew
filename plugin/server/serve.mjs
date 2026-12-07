@@ -5,14 +5,14 @@
 // - every API call must carry this run's secret key, from a page on this exact address (no other site or
 //   DNS-rebinding page can use it)
 // - the GitHub token stays in this process and is never sent to the page
-// - stops by itself 30 minutes after the last request (an open tab asks every 30 seconds)
+// - stops by itself 30 minutes after the last request (an open tab asks every 15 seconds)
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt } from './core.mjs';
+import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt, cleanTag } from './core.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -39,7 +39,7 @@ export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toSt
       return pick(inner)(...a);
     }
   };
-  const gh = { graphql: retry((g) => g.graphql), rest: retry((g) => g.rest) };
+  const gh = { graphql: retry((g) => g.graphql), rest: retry((g) => g.rest), changed: retry((g) => g.changed) };
   let last = Date.now();
   let cache = null; // { at, promise }: several tabs asking at once share one GitHub call
   const read = (fresh = false) => {
@@ -67,6 +67,8 @@ export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toSt
       const given = String(req.headers['x-crew-key'] || '');
       if (given.length !== key.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(key))) return send(401, { error: 'This dashboard link has expired. Ask Claude to open the dashboard again.' });
       try {
+        // "Anything changed?": free from GitHub when nothing has. The page reads the whole board only on a yes.
+        if (req.method === 'GET' && url.pathname === '/api/changed') return send(200, await gh.changed(cleanTag(url.searchParams.get('etag'))));
         if (req.method === 'GET' && url.pathname === '/api/snapshot') return send(200, await snapshot(url.searchParams.has('fresh')));
         if (req.method === 'GET' && url.pathname === '/api/plan/history') return send(200, { versions: await planHistory(gh) });
         if (req.method === 'GET' && url.pathname === '/api/plan/version') return send(200, { text: await planAt(gh, url.searchParams.get('sha') || '') });
