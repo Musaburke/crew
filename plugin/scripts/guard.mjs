@@ -170,7 +170,15 @@ export function shellWrite(cmd, root, cwd) {
     .replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""');
   for (const m of bare.matchAll(/(?:^|[^0-9&>=<-])\d?>>?\|?\s*([^\s;&|<>()]+)/g)) if (inRepo(m[1])) return m[1];
   for (const part of bare.split(/&&|\|\||;|\||\n/)) {
-    const words = part.trim().split(/\s+/).filter(Boolean);
+    // Redirections (2>/dev/null, 2>&1, > file) are never a file argument of rm/cp/mv: the redirect check above
+    // already judged where they write.
+    const words = [];
+    const all = part.trim().split(/\s+/).filter(Boolean);
+    for (let i = 0; i < all.length; i++) {
+      const r = /^(?:\d*|&)(?:>>?|<|>&|<&|>\|)(.*)$/.exec(all[i]);
+      if (!r) words.push(all[i]);
+      else if (!r[1]) i++; // "> file": the target is the next word
+    }
     if (!words.length) continue;
     const c = words.join(' ');
     const args = words.slice(1).filter((w) => !w.startsWith('-') && w !== '""');
