@@ -3,12 +3,17 @@ on:
   pull_request:
   push:
     branches: [main]
+# A newer push to a PR cancels that PR's older runs, so nothing piles up. Runs on main always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   plugin:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Free Mac machines can queue for an hour, so pull requests test on Linux and Windows and main adds Mac.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest","windows-latest"]') || fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') }}
         node: [20, 22]
     runs-on: ${{ matrix.os }}
     steps:
