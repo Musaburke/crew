@@ -64,9 +64,11 @@ export function github(token: string, repo: Repo, f: typeof fetch = fetch, api =
   const call = async (method: string, url: string, body: unknown) => {
     let res: Response;
     try { res = await f(url, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); } catch { throw new GitHubError(friendly(0, '')); }
-    const text = await res.text();
+    // The answer can still drop half way (a cancelled request, a dropped connection): that is "try again", not a crash.
+    let text: string;
+    try { text = await res.text(); } catch { throw new GitHubError(friendly(0, '')); }
     if (!res.ok) throw new GitHubError(friendly(res.status, text), res.status);
-    return text ? JSON.parse(text) : null;
+    try { return text ? JSON.parse(text) : null; } catch { throw new GitHubError(`GitHub sent an answer crew couldn’t read (${res.status}). Try again in a moment.`, res.status); }
   };
   return {
     async graphql(query, variables = {}) {

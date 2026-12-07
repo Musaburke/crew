@@ -5,6 +5,7 @@
 import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt, cleanTag } from '../../core/server';
 import { seal, unseal, type Session } from './session';
 import { appJwt } from './jwt';
+import { snapCache } from './cache';
 import { Live } from './live';
 import { signed, repoOf } from './webhook';
 
@@ -96,19 +97,10 @@ async function session(req: Request, env: Env): Promise<{ s: Session; set?: stri
   return { s: next, set: cookie(COOKIE, await seal(env.SESSION_KEY, next), MAX_SESSION) };
 }
 
-// A few seconds of snapshot per person and repo, so several tabs and a save straight after a read share one GitHub
-// read. Per isolate and best effort: correctness never depends on it (perform re-reads the task before writing).
-const snaps = new Map<string, { at: number; p: Promise<any> }>();
-async function cachedRead(key: string, gh: ReturnType<typeof github>, repo: { owner: string; name: string }, fresh = false) {
-  const hit = snaps.get(key);
-  if (!fresh && hit && Date.now() - hit.at < 10000) return hit.p;
-  const at = Date.now();
-  const p = readSnapshot(gh, repo).then((r: any) => ({ ...r, at }));
-  snaps.set(key, { at, p });
-  p.catch(() => snaps.delete(key));
-  if (snaps.size > 500) for (const k of [...snaps.keys()].slice(0, 100)) snaps.delete(k);
-  return p;
-}
+// Finished snapshots only: see cache.ts for why an unfinished read is never shared between requests.
+const snaps = snapCache<any>();
+const cachedRead = (key: string, gh: ReturnType<typeof github>, repo: { owner: string; name: string }, fresh = false) =>
+  snaps.get(key, () => { const at = Date.now(); return readSnapshot(gh, repo).then((r: any) => ({ ...r, at })); }, fresh);
 const installs = new Map<string, { at: number; v: boolean }>();
 
 async function api(req: Request, env: Env, url: URL): Promise<Response> {
@@ -172,11 +164,11 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
       const body: any = await req.json().catch(() => null);
       const action = parseAction(body?.action);
       if (!action) return json({ ok: false, error: 'That change wasn’t understood.' }, 400, extra);
-      const hit = snaps.get(key);
-      const cached = hit && Date.now() - hit.at < 10000 ? await hit.p.catch(() => null) : null;
+      const cached = snaps.peek(key);
       const out = await perform(gh, repo, action, { base: typeof body.base === 'string' ? body.base : undefined, confirmed: body.confirmed === true, cached });
-      snaps.delete(key);
-      if (out.ok) { cachedRead(key, gh, repo, true).catch(() => {}); return json(out, 200, extra); }
+      snaps.drop(key);
+      // No read after the response: Cloudflare would cancel it. The page asks for a fresh snapshot itself (refresh(true)).
+      if (out.ok) return json(out, 200, extra);
       const r = await cachedRead(key, gh, repo, true);
       return json({ ...out, snapshot: r.snap }, 200, extra);
     }
@@ -257,8 +249,14 @@ async function live(req: Request, env: Env, url: URL, origin: string | null): Pr
   if (!got) return json({ error: 'Sign in with GitHub to see your team.' }, 401);
   // Can this person see the repo? One small REST call, as them.
   try { await github(got.s.a, repo, (u, i) => fetch(u, i)).changed!(null); } catch { return json({ error: 'You can’t see that repo, or crew isn’t installed on it.' }, 403); }
-  return env.LIVE.get(env.LIVE.idFromName(`${repo.owner}/${repo.name}`.toLowerCase())).fetch(req);
+  const res = await env.LIVE.get(env.LIVE.idFromName(`${repo.owner}/${repo.name}`.toLowerCase())).fetch(req);
+  // A sign-in refreshed just now must reach the browser: GitHub's refresh token is single use.
+  if (!got.set || res.status !== 101) return res;
+  return new Response(null, { status: 101, webSocket: res.webSocket, headers: { 'set-cookie': got.set } });
 }
+
+/** The events that change what the board shows. Anything else (and GitHub's ping) wakes nothing. */
+const BOARD_EVENTS = new Set(['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'push', 'milestone', 'label', 'check_run', 'check_suite', 'create', 'delete', 'member']);
 
 /** GitHub telling crew something changed in a repo the App is on. Signed with WEBHOOK_SECRET; carries nothing onward
  * but "changed" to that repo's open dashboards. */
@@ -270,7 +268,7 @@ async function webhook(req: Request, env: Env): Promise<Response> {
   let payload: unknown = null;
   try { payload = JSON.parse(new TextDecoder().decode(body)); } catch { return new Response('Not JSON.', { status: 400, headers: SECURITY }); }
   const repo = repoOf(payload);
-  if (!repo || req.headers.get('x-github-event') === 'ping') return new Response(null, { status: 204, headers: SECURITY });
+  if (!repo || !BOARD_EVENTS.has(req.headers.get('x-github-event') || '')) return new Response(null, { status: 204, headers: SECURITY });
   await env.LIVE.get(env.LIVE.idFromName(repo)).changed();
   return new Response(null, { status: 204, headers: SECURITY });
 }
