@@ -57,7 +57,9 @@ export function Live() {
   const [error, setError] = useState('');
   useEffect(() => {
     if (picking) return;
-    loadSnapshot().then((s) => { setSnapshot(s); store.live = true; setSnap(s); }).catch((e: Error) => setError(e.message));
+    // One quiet retry first: a blip on the way to GitHub shouldn't land anyone on the error page.
+    const retry = () => new Promise<void>((r) => setTimeout(r, 1200)).then(loadSnapshot);
+    loadSnapshot().catch(retry).then((s) => { setSnapshot(s); store.live = true; setSnap(s); }).catch((e: Error) => setError(e.message));
   }, [picking]);
   if (picking) return <RepoPicker />;
   if (snap) return <App />;

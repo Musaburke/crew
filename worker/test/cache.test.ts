@@ -1,0 +1,36 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { snapCache } from '../src/cache.ts';
+
+test('cache: an unfinished read is never handed to another request', async () => {
+  const c = snapCache<string>();
+  let release!: (v: string) => void;
+  let reads = 0;
+  const first = c.get('k', () => { reads++; return new Promise<string>((r) => { release = r; }); });
+  // A second request while the first is still reading does its own read instead of waiting on the first one's.
+  const second = c.get('k', async () => { reads++; return 'own'; });
+  assert.equal(await second, 'own');
+  release('first');
+  assert.equal(await first, 'first');
+  assert.equal(reads, 2);
+});
+
+test('cache: a cancelled read fails only its own request, and the next one reads afresh', async () => {
+  const c = snapCache<string>();
+  await assert.rejects(c.get('k', async () => { throw new Error('The operation was aborted'); }));
+  assert.equal(c.peek('k'), null);
+  assert.equal(await c.get('k', async () => 'ok'), 'ok');
+});
+
+test('cache: a finished read is shared for a few seconds, then read again; fresh and drop skip it', async () => {
+  let t = 0;
+  const c = snapCache<number>(10000, 500, () => t);
+  let n = 0;
+  const read = async () => ++n;
+  assert.equal(await c.get('k', read), 1);
+  t = 5000; assert.equal(await c.get('k', read), 1);
+  assert.equal(await c.get('k', read, true), 2);
+  c.drop('k'); assert.equal(c.peek('k'), null);
+  t = 20000; assert.equal(await c.get('k', read), 3);
+  t = 31000; assert.equal(c.peek('k'), null);
+});

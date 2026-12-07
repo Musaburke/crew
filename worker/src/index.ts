@@ -5,6 +5,7 @@
 import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt } from '../../core/server';
 import { seal, unseal, type Session } from './session';
 import { appJwt } from './jwt';
+import { snapCache } from './cache';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -89,19 +90,10 @@ async function session(req: Request, env: Env): Promise<{ s: Session; set?: stri
   return { s: next, set: cookie(COOKIE, await seal(env.SESSION_KEY, next), MAX_SESSION) };
 }
 
-// A few seconds of snapshot per person and repo, so several tabs and a save straight after a read share one GitHub
-// read. Per isolate and best effort: correctness never depends on it (perform re-reads the task before writing).
-const snaps = new Map<string, { at: number; p: Promise<any> }>();
-async function cachedRead(key: string, gh: ReturnType<typeof github>, repo: { owner: string; name: string }, fresh = false) {
-  const hit = snaps.get(key);
-  if (!fresh && hit && Date.now() - hit.at < 10000) return hit.p;
-  const at = Date.now();
-  const p = readSnapshot(gh, repo).then((r: any) => ({ ...r, at }));
-  snaps.set(key, { at, p });
-  p.catch(() => snaps.delete(key));
-  if (snaps.size > 500) for (const k of [...snaps.keys()].slice(0, 100)) snaps.delete(k);
-  return p;
-}
+// Finished snapshots only: see cache.ts for why an unfinished read is never shared between requests.
+const snaps = snapCache<any>();
+const cachedRead = (key: string, gh: ReturnType<typeof github>, repo: { owner: string; name: string }, fresh = false) =>
+  snaps.get(key, () => { const at = Date.now(); return readSnapshot(gh, repo).then((r: any) => ({ ...r, at })); }, fresh);
 const installs = new Map<string, { at: number; v: boolean }>();
 
 async function api(req: Request, env: Env, url: URL): Promise<Response> {
@@ -162,11 +154,11 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
       const body: any = await req.json().catch(() => null);
       const action = parseAction(body?.action);
       if (!action) return json({ ok: false, error: 'That change wasn’t understood.' }, 400, extra);
-      const hit = snaps.get(key);
-      const cached = hit && Date.now() - hit.at < 10000 ? await hit.p.catch(() => null) : null;
+      const cached = snaps.peek(key);
       const out = await perform(gh, repo, action, { base: typeof body.base === 'string' ? body.base : undefined, confirmed: body.confirmed === true, cached });
-      snaps.delete(key);
-      if (out.ok) { cachedRead(key, gh, repo, true).catch(() => {}); return json(out, 200, extra); }
+      snaps.drop(key);
+      // No read after the response: Cloudflare would cancel it. The page asks for a fresh snapshot itself.
+      if (out.ok) return json(out, 200, extra);
       const r = await cachedRead(key, gh, repo, true);
       return json({ ...out, snapshot: r.snap }, 200, extra);
     }
