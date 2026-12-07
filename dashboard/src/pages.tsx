@@ -160,7 +160,7 @@ export function TaskControls({ t, c }: { t: Task; c: Ctx }) {
       )}
       {stateOk && <StatusField t={t} c={c} />}
       {dueOk ? (
-        <DatePicker label={`Due date for #${t.number}`} value={t.due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'Set date')}
+        <DatePicker label={`Due date for #${t.number}`} value={t.due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'No deadline')}
           mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined}
           onChange={(v) => c.act({ name: 'setDue', n: t.number, due: v }, t.number)} />
       ) : <span className={`due-chip ${dueTone(t.due)}`}>{dueWord(t.due)}</span>}
@@ -488,7 +488,7 @@ export function Mine(c: Ctx) {
     ['Overdue', mine.filter((t) => open(t) && t.due && daysUntil(t.due) < 0), 'late'],
     ['Due this week', mine.filter((t) => open(t) && t.due && daysUntil(t.due) >= 0 && daysUntil(t.due) <= 7), ''],
     ['Later', mine.filter((t) => open(t) && t.due && daysUntil(t.due) > 7), ''],
-    ['No date yet', mine.filter((t) => open(t) && !t.due), ''],
+    ['No deadline', mine.filter((t) => open(t) && !t.due), ''],
     ['Done', doneShown, ''],
   ];
   return (
@@ -622,7 +622,7 @@ export function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
           {hasPhases
             ? <div className="labelled"><span>Phase <Req /></span><Select label="Phase" value={phase} options={phaseOptions(c.data)} onChange={setPhaseV} /></div>
             : <div className="labelled"><span>Phase</span><p className="task-card-note">No phases yet. A lead adds them on the Plan page.</p></div>}
-          <div className="labelled"><span>Due date <Opt /></span><DatePicker label="Due date" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'No date')} onChange={setDueV} mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined} /></div>
+          <div className="labelled"><span>Due date <Opt /></span><DatePicker label="Due date" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v) : 'No deadline')} onChange={setDueV} mark={ph ? { date: ph.due, label: `${ph.title} deadline` } : undefined} /></div>
         </div>
         <div className="task-card-row">
           <div className="labelled"><span>Owner <Opt /></span><Select label="Owner" value={who} options={personOptions(c.data.team, true, c.main, lead ? undefined : [c.actor.login])} onChange={(v) => { setWho(v); if (!v) setHelpers(''); }} /></div>
