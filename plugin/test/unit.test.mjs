@@ -358,3 +358,35 @@ test('issues and PRs are named with their title, not the number alone', async ()
   assert.match(nextStep({ ...s, people: [] }), /free to pick up: #7 Login page\./);
   assert.match(line({ ...s, people: [s.people[0]] }), /you #36 New collaborators join…/);
 });
+
+test('hello: without the crew App the dashboard waits, says why, and opens by itself once the App is on', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const { hello } = await import('../scripts/session-start.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-hello-app-'));
+  const keep = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = process.env.USERPROFILE = path.join(tmp, 'home');
+  try {
+    const r = path.join(tmp, 'repo');
+    fs.mkdirSync(r);
+    execFileSync('git', ['init', '-q'], { cwd: r });
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/noapp.git'], { cwd: r });
+    let installed = false, opened = 0;
+    const open = async () => { if (!installed) { const e = new Error('Install it at https://github.com/apps/crew-dashboard/installations/new'); e.appMissing = true; throw e; } opened++; };
+    const first = await hello(r, undefined, open);
+    assert.match(first, /First chat with crew/);
+    assert.match(first, /can't open yet/);
+    assert.match(first, /installations\/new/);
+    assert.equal(opened, 0);
+    assert.equal(await hello(r, Date.now(), open), '', 'still no App: nothing more to say');
+    installed = true;
+    assert.match(await hello(r, Date.now(), open), /just opened .* for the first time/);
+    assert.equal(opened, 1);
+    assert.equal(await hello(r, Date.now(), open), '', 'and only once');
+    assert.equal(opened, 1);
+  } finally {
+    for (const [k, v] of Object.entries(keep)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});

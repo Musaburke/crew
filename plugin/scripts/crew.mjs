@@ -1109,7 +1109,8 @@ export function isWsl() {
 /** How to open a link on this computer, as [command, args]. */
 export function opener(url, { platform = process.platform, wsl = isWsl(), has = (c) => Boolean(run(c, ['--version'])) } = {}) {
   if (platform === 'darwin') return ['open', [url]];
-  if (platform === 'win32') return ['cmd', ['/c', 'start', '""', url]];
+  // Not cmd /c start: Node quotes its "" title on Windows, and cmd reads & in a URL as a second command.
+  if (platform === 'win32') return ['rundll32', ['url.dll,FileProtocolHandler', url]];
   if (wsl) return has('wslview') ? ['wslview', [url]] : ['cmd.exe', ['/c', 'start', '""', url.replace(/&/g, '^&')]];
   return ['xdg-open', [url]];
 }
@@ -1137,6 +1138,17 @@ export function pinTo(text, version) {
 const SETUP_FILES = ['crew.json', 'docs/contract.md', 'docs/decisions.md', 'docs/notes.md', '.github/pull_request_template.md', '.github/ISSUE_TEMPLATE/task.md', '.github/workflows/crew-check.yml', 'AGENTS.md', 'CLAUDE.md', '.claude/settings.json'];
 
 /** Open the team dashboard in the background (hosted if the App is on the repo, else local), never waiting on it. */
+/** The first chat opens the dashboard by itself. On crew's own sign-in it can only load where the crew App is on
+ * the repo, so then it isn't opened (and the first chat isn't marked as done): the hello says why instead. */
+export async function openDashboardFirst(r = root) {
+  const repo = repoName(r);
+  if (repo && ghBin().cmd !== 'gh' && (await appOn(repo)) === false) {
+    const err = new Error(appMissing(repo, parseJson(run('gh', ['api', `repos/${repo}`], { cwd: r, timeout: 10000 }))));
+    err.appMissing = true;
+    throw err;
+  }
+  openDashboardLater(r);
+}
 export function openDashboardLater(r = root) {
   spawn(process.execPath, [path.join(HERE, 'crew.mjs'), 'dashboard'], { cwd: r, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, CLAUDE_PROJECT_DIR: r } }).unref();
 }

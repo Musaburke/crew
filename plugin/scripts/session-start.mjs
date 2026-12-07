@@ -31,17 +31,23 @@ export function fitDigest(text, room) {
 /** The hello on a person's first chat in a repo, and the dashboard opening by itself, once ever. Decided and saved
  * before any GitHub call, so a session start that fails part way (offline, rate limited) never makes the next chat
  * look like the first. Someone who used crew here before (seen, or an older hello) never gets it. */
-export async function hello(root, seen, open = async () => (await import('./crew.mjs')).openDashboardLater(root)) {
+export async function hello(root, seen, open = async () => (await import('./crew.mjs')).openDashboardFirst(root)) {
   const first = onceEver(root, 'hello');
   const done = readCache(root, 'firsts.json') || {};
   if (!first || done.hello || seen) {
     if (!done.hello) { done.hello = Date.now(); writeCache(root, 'firsts.json', done); }
+    // The dashboard (and its How crew works page and tour) couldn't open on the first chat because the crew App
+    // wasn't on the repo: it opens by itself on the first chat after someone installs it.
+    if (done.dashboardWaits && !done.dashboard) {
+      try { await open(); done.dashboard = Date.now(); delete done.dashboardWaits; writeCache(root, 'firsts.json', done); return '\nThe crew App is on this repo now, so the team dashboard just opened in the user\'s browser for the first time (it starts on How crew works, with a tour). Mention it in one line.'; } catch {}
+    }
     return '';
   }
   done.hello = Date.now();
-  if (!done.dashboard) try { await open(); done.dashboard = Date.now(); } catch {}
+  let why = '';
+  if (!done.dashboard) try { await open(); done.dashboard = Date.now(); } catch (e) { if (e?.appMissing) { done.dashboardWaits = Date.now(); why = String(e.message); } }
   writeCache(root, 'firsts.json', done);
-  return `\nFirst chat with crew in this repo for this person. In your first reply, say hello in 3 short, friendly lines: crew keeps the team's Claudes in sync; they can just talk to you normally, no commands to learn; the team dashboard ${done.dashboard ? 'just opened in their browser' : 'opens if they say "open the dashboard"'}.`;
+  return `\nFirst chat with crew in this repo for this person. In your first reply, say hello in 3 short, friendly lines: crew keeps the team's Claudes in sync; they can just talk to you normally, no commands to learn; ${done.dashboard ? 'the team dashboard just opened in their browser, on How crew works (its button starts a one-minute tour)' : why ? `the team dashboard can't open yet. Pass this on in one line, with the link:\n${why}` : 'the team dashboard opens if they say "open the dashboard"'}.`;
 }
 
 /** One offer to fill an empty board or pick a task, once per person per repo, after the first chat. */
