@@ -15,3 +15,5 @@ allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs":*)
    - Exit 6, crew.json's commands are new or changed on this computer: show the user the exact commands it printed and ask if they look right (a teammate could have changed them). Only on their yes, run finish again with `--trust-commands`.
    - Exit 8, a possible secret or env file in the branch: show the user, help take it out of the branch, and tell them to rotate a real key. Never bypass it.
 5. **Tell the user:** the PR link, who it waits on, and offer to pick up the next task.
+
+Whenever you name an issue or pull request to the user, give its number and title ("#36 New collaborators join the team"), never the number alone.

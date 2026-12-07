@@ -12,3 +12,5 @@ allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs":*)
 3. Check: it does what the issue asks; shared files and the contract change only with the area:shared label; no secrets or debug leftovers; nothing obviously broken in the other areas it touches.
 4. Give the user a short verdict first (approve / request changes) with at most 5 points, each with file and line. Ask before posting.
 5. Post what the user agrees: `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" gh pr review <N> --approve --body "<short>"`, or `--request-changes --body-file <file>`. Never approve your own PR.
+
+Whenever you name an issue or pull request to the user, give its number and title ("#36 New collaborators join the team"), never the number alone.

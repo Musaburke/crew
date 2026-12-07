@@ -47,7 +47,7 @@ export function needsYou(tasks: Task[], notes: Note[], d: Data) {
   for (const t of tasks.filter((t) => t.offer?.to === ME)) items.push({ key: `a${t.number}`, text: `${firstName(t.offer!.from)} asked you to take #${t.number} ${t.title}.`, tone: 'main', to: 'mine' });
   // A no to your request stays here for 3 days, with their reason.
   for (const t of tasks.filter((t) => t.declined?.from === ME && !t.offer && daysBetween(t.declined.when.slice(0, 10), store.snap.today) <= 3)) {
-    items.push({ key: `d${t.number}`, text: `${firstName(t.declined!.by)} said no to taking #${t.number}${t.declined!.reason ? `: ${t.declined!.reason}` : '.'}`, tone: 'accent', to: 'mine' });
+    items.push({ key: `d${t.number}`, text: `${firstName(t.declined!.by)} said no to taking #${t.number} ${t.title}${t.declined!.reason ? `: ${t.declined!.reason}` : '.'}`, tone: 'accent', to: 'mine' });
   }
   for (const pr of d.prs) if (pr.reviewer === ME) items.push({ key: `r${pr.number}`, text: `${firstName(pr.by)} asked you to review PR #${pr.number}, ${pr.title}.`, tone: 'main', to: 'prs' });
   for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, text: `${firstName(n.who)} ${n.kind === 'decision' ? 'wrote down a decision' : n.to === 'all' ? 'left the team a note' : 'left you a note'}: ${n.title}${/[.?!…]$/.test(n.title) ? '' : '.'}`, tone: 'main', to: 'notes' });

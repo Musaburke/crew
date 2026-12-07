@@ -15,3 +15,5 @@ allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs":*)
 3. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" pause --note-file <that file>`.
    - Exit 8: crew found a possible secret in the commits or the note, and pushed nothing. Show the user what it found and help remove it; never work around the check.
 4. Tell the user it is paused and that they can just ask to carry on with #N any time. Never put file contents, diffs or keys in the note: on a public repo it is public.
+
+Whenever you name an issue or pull request to the user, give its number and title ("#36 New collaborators join the team"), never the number alone.

@@ -55,7 +55,7 @@ export function decide(input, ctx) {
   // A teammate's open PR changes this file too: ask once per file on this branch, before the clash grows.
   const other = ctx.others?.get(rel);
   if (other && !ctx.asked?.has(`${branch}:${rel}`)) {
-    const why = `${other.name} is also changing ${rel} in their open PR #${other.pr}. Editing it too means a merge conflict later; it may be worth a quick word with them first.`;
+    const why = `${other.name} is also changing ${rel} in their open PR #${other.pr}${other.title ? ` ${other.title}` : ''}. Editing it too means a merge conflict later; it may be worth a quick word with them first.`;
     if (mode === 'warn') return { warn: why, overlap: rel };
     return { overlap: rel, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Edit anyway? (crew asks once per file.)` } };
   }
@@ -234,7 +234,7 @@ function judge(input, root, skip) {
   const cache = rel ? readCache(root, 'status.json') : null;
   const others = new Map();
   // The branch you're on is shared work (a helper on the owner's branch), never a clash with yourself.
-  for (const p of cache?.people || []) if (p.login !== cache.me && p.state !== 'paused' && p.pr && p.branch !== branch) for (const f of p.files || []) others.set(f, { name: p.name, pr: p.pr.number });
+  for (const p of cache?.people || []) if (p.login !== cache.me && p.state !== 'paused' && p.pr && p.branch !== branch) for (const f of p.files || []) others.set(f, { name: p.name, pr: p.pr.number, title: p.pr.title || p.issue?.title || '' });
   const asked = new Set(readCache(root, 'overlap-asked.json')?.keys || []);
   const out = decide(input, { branch, cfg, rel, root: fs.realpathSync.native(root), mode: guardMode(root), mine: [].concat(me?.area || []), others, asked, pushDest, skip });
   if (out?.overlap) writeCache(root, 'overlap-asked.json', { keys: [...asked, `${branch}:${out.overlap}`].slice(-200) });
