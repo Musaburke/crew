@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { buildSnapshot, withCollaborators, parseConfig, issuePatch, savePlan, GitHubError, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff } from '../server/core.mjs';
 import { buildHandoff, readScratch, unreadFrom, flush, queue, readOutbox } from '../scripts/notes.mjs';
 import { start } from '../server/serve.mjs';
-import { opener, readiness, hostedFor } from '../scripts/crew.mjs';
+import { opener, readiness, hostedFor, appOn, appMissing } from '../scripts/crew.mjs';
 
 const repo = { owner: 'team', name: 'app' };
 const NOW = Date.parse('2026-12-06T12:00:00Z');
@@ -734,4 +734,21 @@ test('savePlan opens a PR from a crew-plan branch when main is protected', async
 test('savePlan passes on errors that are not about protection', async () => {
   const gh = { async graphql() {}, async rest(m) { if (m === 'PUT') throw new GitHubError('down', 500); return { sha: 'x' }; } };
   await assert.rejects(savePlan(gh, 'main', 'x', 'jon'), /down/);
+});
+
+test('a teammate on a repo without the crew App is told why and given the install link', async () => {
+  const fake = (body, ok = true) => async () => ({ ok, json: async () => body });
+  assert.equal(await appOn('team/app', fake({ installed: true })), true);
+  assert.equal(await appOn('team/app', fake({ installed: false })), false);
+  assert.equal(await appOn('team/app', fake({}, false)), null, 'a server error is not "not installed"');
+  assert.equal(await appOn('team/app', async () => { throw new Error('offline'); }), null);
+
+  const info = { id: 42, owner: { id: 7 }, permissions: { admin: false } };
+  const member = appMissing('team/app', info);
+  assert.match(member, /crew App isn't installed/);
+  assert.match(member, /installations\/new\/permissions\?suggested_target_id=7&repository_ids\[\]=42/);
+  assert.match(member, /Ask team \(a repo admin\)/);
+  const admin = appMissing('team/app', { ...info, permissions: { admin: true } });
+  assert.match(admin, /You're an admin/);
+  assert.match(admin, /click Install/);
 });

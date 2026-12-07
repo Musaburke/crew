@@ -432,8 +432,13 @@ const commands = {
     const r = readiness();
     if (!r.ok) fail(`First:\n${r.problems.map((p) => `- ${p.text}${p.run ? ` run: ${p.run}` : ''}${p.manual ? ` the user types: ${p.manual}` : ''}`).join('\n')}\nThen run auto-setup again.`, 2);
     undecline(repo);
-    if (fs.existsSync(path.join(root, 'crew.json'))) return say(`crew is on in ${repo} (the team already set it up). To change the team, areas or commands, ask for crew setup.`);
     const info = parseJson(run('gh', ['api', `repos/${repo}`], { cwd: root, timeout: 15000 }));
+    if (fs.existsSync(path.join(root, 'crew.json'))) {
+      say(`crew is on in ${repo} (the team already set it up). To change the team, areas or commands, ask for crew setup.`);
+      // Set up before the App was offered, or nobody clicked Install: offer it now, as setup would have.
+      if ((await appOn(repo)) === false) askInstall(repo, info, false);
+      return;
+    }
     // Without gh, crew talks to GitHub through the crew App, so the App has to be on the repo before anything else.
     const viaApp = ghBin().cmd !== 'gh';
     const installed = Boolean(await hostedFor(repo));
@@ -547,6 +552,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
         ok(branch !== cfg.mainBranch || !git(['status', '--porcelain'], { cwd: root }), branch === cfg.mainBranch ? `On ${cfg.mainBranch}, clean` : `On ${branch}`, `You have changes on ${cfg.mainBranch}: move them to a branch (git switch -c <name>)`);
         ok(true, `Guard mode: ${guardMode(root)}`);
         const repo = repoName(root);
+        if (repo) { const on = await appOn(repo); if (on !== null) ok(on, on ? 'crew App installed (dashboard on any phone or browser)' : `crew App not installed on ${repo}`, `A repo admin installs it: ${installUrl(repo, null)} (pick only this repo)`); }
         if (repo && me) {
           const rule = reviewRule(root, repo, cfg.mainBranch);
           const stuck = reviewDeadlock(cfg, me, rule);
@@ -571,12 +577,16 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) fail('This repo has no GitHub remote, so there is nothing to show yet.');
     void cfg;
     // The hosted page when the crew App is installed on this repo (works on a phone too); else the local one.
-    if (!flag('local')) {
-      const hosted = await hostedFor(repo);
-      if (hosted) {
-        const opened = flag('no-open') ? false : openBrowser(hosted);
-        return say(opened ? `Dashboard open in the browser (${repo}, hosted: sign in with GitHub the first time). It updates every 30 seconds.` : `Dashboard: ${hosted}\nOpen that link in a browser.`);
-      }
+    const on = await appOn(repo);
+    if (!flag('local') && on) {
+      const hosted = `${HOSTED_URL}/app?repo=${encodeURIComponent(repo)}`;
+      const opened = flag('no-open') ? false : openBrowser(hosted);
+      return say(opened ? `Dashboard open in the browser (${repo}, hosted: sign in with GitHub the first time). It updates every 30 seconds.` : `Dashboard: ${hosted}\nOpen that link in a browser.`);
+    }
+    // crew's own sign-in only reaches repos the crew App is on, so without it the local dashboard can't read anything either.
+    if (ghBin().cmd !== 'gh') {
+      if (on === false) return fail(appMissing(repo, parseJson(run('gh', ['api', `repos/${repo}`], { cwd: root, timeout: 10000 }))));
+      if (on === null) fail(`The dashboard needs crew's server, and it didn't answer. Check your connection and try again in a minute.`);
     }
     const stateFile = path.join(cacheDir(root), 'dashboard.json');
     let st = parseJson(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : 'null');
@@ -1077,15 +1087,19 @@ export function syncBin() {
 export const HOSTED_URL = process.env.CREW_DASHBOARD_URL || 'https://crew-dashboard.muburke07.workers.dev';
 /** The hosted dashboard's link for a repo when the crew App is installed on it, else null (offline counts as no).
  * Sends only the repo's name; never a token. */
-export async function hostedFor(repo, f = fetch) {
+/** Is the crew App on this repo? true, false, or null when crew's server didn't answer. */
+export async function appOn(repo, f = fetch) {
   try {
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), 3000);
     const res = await f(`${HOSTED_URL}/api/installed?repo=${encodeURIComponent(repo)}`, { signal: ctl.signal, headers: { 'user-agent': `crew/${VERSION}` } });
     clearTimeout(t);
     const body = res.ok ? await res.json() : null;
-    return body?.installed === true ? `${HOSTED_URL}/app?repo=${encodeURIComponent(repo)}` : null;
+    return typeof body?.installed === 'boolean' ? body.installed : null;
   } catch { return null; }
+}
+export async function hostedFor(repo, f = fetch) {
+  return (await appOn(repo, f)) === true ? `${HOSTED_URL}/app?repo=${encodeURIComponent(repo)}` : null;
 }
 /** Windows Subsystem for Linux: the browser lives on the Windows side. */
 export function isWsl() {
@@ -1175,11 +1189,20 @@ export function defaultAnswers(r, repo, main = 'main', { collaborators, userName
 }
 
 /** Send whoever can install the crew App to its install page, with this repo picked. */
-function askInstall(repo, info, blocking) {
+/** What a teammate sees when the crew App isn't on the repo, with the link that fixes it. */
+export function appMissing(repo, info) {
+  const url = installUrl(repo, info);
+  const admin = info?.permissions?.admin;
+  return `The dashboard can't load ${repo} yet: the crew App isn't installed on it, so crew can't read the repo's issues and pull requests.\n${admin ? `You're an admin: open ${url} , check ${repo} is selected, click Install, then open the dashboard again.` : `Ask ${repo.split('/')[0]} (a repo admin) to open ${url} and click Install. The dashboard works for everyone once it's on.`}`;
+}
+function installUrl(repo, info) {
   const base = 'https://github.com/apps/crew-dashboard/installations/new';
   // A private repo is invisible to crew until the App is on it, so then only the account can be picked in advance.
   const ownerId = info?.owner?.id || parseJson(run('gh', ['api', `users/${repo.split('/')[0]}`], { timeout: 8000 }))?.id;
-  const url = ownerId ? `${base}/permissions?suggested_target_id=${ownerId}${info?.id ? `&repository_ids[]=${info.id}` : ''}` : base;
+  return ownerId ? `${base}/permissions?suggested_target_id=${ownerId}${info?.id ? `&repository_ids[]=${info.id}` : ''}` : base;
+}
+function askInstall(repo, info, blocking) {
+  const url = installUrl(repo, info);
   const admin = info?.permissions?.admin;
   const why = blocking ? 'crew talks to GitHub through the crew App, so it needs the App on this repo first' : 'the crew App puts the team dashboard on any phone or browser';
   if (admin === false) return say(`${blocking ? 'Not set up yet: ' : ''}${why}. Only a repo admin can add it. Ask ${repo.split('/')[0]} to open ${url} and click Install.${blocking ? ' Then run auto-setup again.' : ''}`);
