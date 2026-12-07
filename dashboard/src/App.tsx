@@ -14,7 +14,7 @@ import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
-import { boardChanged, currentRepo, HOSTED, loadRepos, loadSnapshot, sendAction, subscribe, type Repos } from './api';
+import { boardChanged, currentRepo, goLive, HOSTED, loadRepos, loadSnapshot, readRecently, sendAction, subscribe, type Repos } from './api';
 import { Avatar, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, setMe, smooth } from './shared';
 import { Profile } from './Profile';
 
@@ -281,6 +281,13 @@ export function App() {
     boardChanged().then((yes) => { if (yes) refresh(true); });
   }, [live, refresh]);
   useEffect(() => (live ? subscribe(check) : undefined), [live, check]);
+  // Live (hosted): GitHub says something changed. A burst of changes becomes one read, and the "changed" that our
+  // own save caused is skipped, because the save already re-read the board.
+  const liveTimer = useRef(0);
+  useEffect(() => (live ? goLive({
+    changed: () => { clearTimeout(liveTimer.current); liveTimer.current = window.setTimeout(() => { if (!readRecently(3000)) refresh(true); }, 800); },
+    opened: check,
+  }) : undefined), [live, refresh, check]);
 
   /** Every change from a page, by name: checked here at once, then saved to GitHub in the real dashboard. */
   const act = (a: ActionInput, n?: number, opts: ActOpts = {}): string | null => {

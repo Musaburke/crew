@@ -5,6 +5,10 @@
 import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt, cleanTag } from '../../core/server';
 import { seal, unseal, type Session } from './session';
 import { appJwt } from './jwt';
+import { Live } from './live';
+import { signed, repoOf } from './webhook';
+
+export { Live };
 
 export interface Env {
   ASSETS: Fetcher;
@@ -16,6 +20,9 @@ export interface Env {
   GITHUB_APP_SLUG: string;
   GITHUB_APP_KEY: string;
   SESSION_KEY: string;
+  /** Live updates (live.ts): one room per repo, and the secret GitHub signs its webhooks with. */
+  LIVE?: DurableObjectNamespace<Live>;
+  WEBHOOK_SECRET?: string;
 }
 
 const CSP = "default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -109,6 +116,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   // says where the call comes from, it must be here.
   const origin = req.headers.get('origin');
   const site = req.headers.get('sec-fetch-site');
+  if (url.pathname === '/api/live') return live(req, env, url, origin);
   if (url.pathname !== '/api/installed') {
     if (req.headers.get('x-crew') !== '1' || (origin && origin !== url.origin) || (site && site !== 'same-origin')) return json({ error: 'Not from the dashboard.' }, 403);
   }
@@ -236,10 +244,42 @@ async function auth(req: Request, env: Env, url: URL): Promise<Response> {
   return new Response('Not found', { status: 404, headers: SECURITY });
 }
 
+/** A dashboard opening its live connection. Only from this page (the Origin must be here: a WebSocket can't carry the
+ * x-crew header), only signed in, and only for a repo the person can see on GitHub. */
+async function live(req: Request, env: Env, url: URL, origin: string | null): Promise<Response> {
+  if (!env.LIVE) return json({ error: 'Live updates are off.' }, 404);
+  if (req.method !== 'GET' || req.headers.get('upgrade') !== 'websocket') return json({ error: 'Expected a WebSocket.' }, 426);
+  if (origin !== url.origin) return json({ error: 'Not from the dashboard.' }, 403);
+  if (await limited(env.API_LIMIT, ip(req))) return json({ error: 'Too many requests. Wait a minute and try again.' }, 429);
+  const repo = parseRepo(url.searchParams.get('repo'));
+  if (!repo) return json({ error: 'Pick a repo first.' }, 400);
+  const got = await session(req, env);
+  if (!got) return json({ error: 'Sign in with GitHub to see your team.' }, 401);
+  // Can this person see the repo? One small REST call, as them.
+  try { await github(got.s.a, repo, (u, i) => fetch(u, i)).changed!(null); } catch { return json({ error: 'You can’t see that repo, or crew isn’t installed on it.' }, 403); }
+  return env.LIVE.get(env.LIVE.idFromName(`${repo.owner}/${repo.name}`.toLowerCase())).fetch(req);
+}
+
+/** GitHub telling crew something changed in a repo the App is on. Signed with WEBHOOK_SECRET; carries nothing onward
+ * but "changed" to that repo's open dashboards. */
+async function webhook(req: Request, env: Env): Promise<Response> {
+  if (!env.LIVE || !env.WEBHOOK_SECRET) return new Response('Live updates are off.', { status: 503, headers: SECURITY });
+  if (Number(req.headers.get('content-length') || 0) > 25 * 1024 * 1024) return new Response('Too big.', { status: 413, headers: SECURITY });
+  const body = await req.arrayBuffer();
+  if (!(await signed(env.WEBHOOK_SECRET, body, req.headers.get('x-hub-signature-256')))) return new Response('Bad signature.', { status: 401, headers: SECURITY });
+  let payload: unknown = null;
+  try { payload = JSON.parse(new TextDecoder().decode(body)); } catch { return new Response('Not JSON.', { status: 400, headers: SECURITY }); }
+  const repo = repoOf(payload);
+  if (!repo || req.headers.get('x-github-event') === 'ping') return new Response(null, { status: 204, headers: SECURITY });
+  await env.LIVE.get(env.LIVE.idFromName(repo)).changed();
+  return new Response(null, { status: 204, headers: SECURITY });
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return Response.redirect(`https://${url.host}${url.pathname}${url.search}`, 301);
+    if (url.pathname === '/webhook' && req.method === 'POST') return webhook(req, env);
     if (url.pathname.startsWith('/api/')) return api(req, env, url);
     if (url.pathname.startsWith('/auth/')) return auth(req, env, url);
     if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Read only.', { status: 405, headers: SECURITY });
@@ -248,6 +288,8 @@ export default {
     const res = await env.ASSETS.fetch(req);
     const out = new Response(res.body, res);
     for (const [k, v] of Object.entries(SECURITY)) out.headers.set(k, v);
+    // The live connection (wss://this host): spelled out, since older Safari doesn't count wss under 'self'.
+    out.headers.set('content-security-policy', CSP.replace("connect-src 'self'", `connect-src 'self' wss://${url.host}`));
     if (!url.pathname.startsWith('/assets/')) out.headers.set('cache-control', url.pathname.startsWith('/icons/') || url.pathname === '/og.jpg' ? 'public, max-age=86400' : 'no-store');
     return out;
   },

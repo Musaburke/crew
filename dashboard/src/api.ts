@@ -49,6 +49,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
 // last answer's ETag is free when nothing has. So the page asks often and reads the board only on a yes, plus a full
 // read every few minutes for what the question can't see (test results, phases, branches).
 let tag: string | null = null;
+let liveUp = false;
 let readAt = 0;
 const FULL_EVERY = 5 * 60 * 1000;
 type Changed = { changed: boolean; etag: string | null };
@@ -66,6 +67,7 @@ export async function loadSnapshot(fresh = false): Promise<Snapshot> {
 /** Should the page read the whole board again? Something changed on GitHub, or the last full read is a few minutes old. */
 export async function boardChanged(): Promise<boolean> {
   if (!tag || Date.now() - readAt > FULL_EVERY) return true;
+  if (liveUp) return false; // the live connection says when something changes: no need to ask
   try { const r = await askChanged(tag); if (r.etag) tag = r.etag; return r.changed; } catch { return false; }
 }
 export type Saved = { ok: boolean; error?: string; activity?: string; warning?: string; snapshot?: Snapshot; updatedAt?: string; id?: string };
@@ -96,4 +98,34 @@ export function subscribe(tick: () => void, every = 15000): () => void {
   document.addEventListener('visibilitychange', onShow);
   addEventListener('focus', onShow);
   return () => { clearInterval(t); document.removeEventListener('visibilitychange', onShow); removeEventListener('focus', onShow); };
+}
+
+/** Read the board less than `ms` ago? (A save already re-read it, so the live "changed" it caused can be skipped.) */
+export const readRecently = (ms: number) => Date.now() - readAt < ms;
+
+/** Hosted only: the live connection. GitHub tells crew when anything in the repo changes and crew passes on a bare
+ * "changed" (never any data), so teammates' changes show in a second or two with no polling. Reconnects by itself;
+ * while it is down, the 15 s "anything changed?" check carries on as before. Returns a stop function. */
+export function goLive(on: { changed: () => void; opened: () => void }): () => void {
+  if (!HOSTED || typeof WebSocket === 'undefined') return () => {};
+  let ws: WebSocket | null = null;
+  let stop = false, wait = 1000, timer = 0, pinger = 0;
+  const open = () => {
+    const repo = currentRepo();
+    if (stop || !repo) return;
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live?repo=${encodeURIComponent(repo)}`);
+    ws.onopen = () => {
+      liveUp = true; wait = 1000;
+      // Keep-alive: answered by the server without waking anything, so it costs nothing.
+      pinger = window.setInterval(() => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000);
+      on.opened(); // catch up on anything missed while the connection was down
+    };
+    ws.onmessage = (e) => { if (e.data === 'changed') on.changed(); };
+    ws.onclose = () => {
+      liveUp = false; clearInterval(pinger);
+      if (!stop) { timer = window.setTimeout(open, wait); wait = Math.min(wait * 2, 60000); }
+    };
+  };
+  open();
+  return () => { stop = true; liveUp = false; clearTimeout(timer); clearInterval(pinger); ws?.close(); };
 }
