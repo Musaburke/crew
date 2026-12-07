@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { globToRegex, matchesAny, areaOf, issueFromBranch, branchFor, addCollaborators, isTeam } from '../scripts/lib.mjs';
 import { decide } from '../scripts/guard.mjs';
 import { checkState, issueOfPr, plannedFiles, findClashes, line } from '../scripts/status.mjs';
-import { findSecrets } from '../scripts/crew.mjs';
+import { findSecrets, otherReviewers, blockedByReview, ruleFrom, reviewDeadlock } from '../scripts/crew.mjs';
 
 const cfg = {
   mainBranch: 'main',
@@ -264,6 +264,40 @@ test('guard: redirections are never read as files that rm, cp or mv change', asy
   assert.equal(shellWrite('rm -f /tmp/x 2>log.txt', root, root), 'log.txt');
   assert.equal(shellWrite('cp /tmp/a b.txt > /dev/null', root, root), 'b.txt');
   assert.equal(shellWrite('echo x > out.txt', root, root), 'out.txt');
+});
+
+test('a lead alone on the team is never stuck waiting for a review', () => {
+  const solo = { mainBranch: 'main', people: [{ name: 'Musa', github: 'Musaburke' }] };
+  const two = { mainBranch: 'main', people: [{ name: 'Musa', github: 'Musaburke' }, { name: 'Sami', github: 'sami' }] };
+  assert.deepEqual(otherReviewers(solo, 'musaburke'), []);
+  assert.deepEqual(otherReviewers(two, 'Musaburke'), ['sami']);
+  assert.deepEqual(otherReviewers({}, 'x'), []);
+
+  assert.ok(blockedByReview('GraphQL: At least 1 approving review is required by reviewers with write access. (mergePullRequest)'));
+  assert.ok(blockedByReview('Pull request is not mergeable: the base branch policy prohibits the merge.'));
+  assert.ok(!blockedByReview('Pull request is not mergeable: merge conflict'));
+
+  // classic branch protection, admins may bypass (this repo on 2026-12-07)
+  const classic = ruleFrom({ required_pull_request_reviews: { required_approving_review_count: 1 }, enforce_admins: { enabled: false } }, []);
+  assert.deepEqual(classic, { approvals: 1, classic: 1, ruleset: 0, adminsBypass: true });
+  const stuck = reviewDeadlock(solo, 'Musaburke', classic);
+  assert.match(stuck.text, /only one on the team/);
+  assert.match(stuck.fix, /crew merge still works/);
+  assert.match(stuck.fix, /--fix-reviews/);
+  // "Do not allow bypassing"
+  const strict = ruleFrom({ required_pull_request_reviews: { required_approving_review_count: 1 }, enforce_admins: { enabled: true } }, []);
+  assert.equal(strict.adminsBypass, false);
+  assert.match(reviewDeadlock(solo, 'Musaburke', strict).fix, /^Run crew doctor --fix-reviews/);
+  // a ruleset: the fix is in GitHub's settings
+  const rs = ruleFrom(null, [{ type: 'pull_request', parameters: { required_approving_review_count: 2 } }]);
+  assert.equal(rs.approvals, 2);
+  assert.match(reviewDeadlock(solo, 'Musaburke', rs).text, /2 approving reviews/);
+  assert.match(reviewDeadlock(solo, 'Musaburke', rs).fix, /Rulesets/);
+  // all is well
+  assert.equal(reviewDeadlock(two, 'Musaburke', classic), null);
+  assert.equal(reviewDeadlock(solo, 'Musaburke', ruleFrom({ required_status_checks: {} }, [])), null);
+  assert.equal(reviewDeadlock(solo, 'Musaburke', null), null);
+  assert.equal(ruleFrom(null, null), null);
 });
 
 test('hello: once per person per repo, ever, even if the cache is lost, another clone is used or the start fails part way', async () => {

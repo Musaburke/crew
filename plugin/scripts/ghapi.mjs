@@ -14,7 +14,7 @@ class Fail extends Error {}
 /** Split gh-style args into positionals and options. Repeated options collect into arrays. */
 export function parseArgs(args) {
   const pos = [], opts = {};
-  const bool = new Set(['--draft', '--squash', '--rebase', '--merge', '--delete-branch', '--force', '--paginate', '--version', '--approve', '--request-changes', '--comment-only', '--fill']);
+  const bool = new Set(['--draft', '--squash', '--rebase', '--merge', '--delete-branch', '--admin', '--force', '--paginate', '--version', '--approve', '--request-changes', '--comment-only', '--fill']);
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a.startsWith('-') && a.length > 1) {
