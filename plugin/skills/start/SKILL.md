@@ -28,3 +28,5 @@ The clash check is the point. Never skip it.
    - Exit 3 after the PR opened means a teammate started the same issue a moment earlier, and crew undid this claim. Say who has it and offer another issue.
 7. **Tell the user** in one line: you set it up as a task (issue and draft PR link), plus anything from the notes that matters here. Then do the work. Changes they had already made on the main branch come along to the task branch.
 8. **While working:** commit and push after each working step (`git push`), so the team sees progress. Stay inside the user's area; the guard asks before edits elsewhere.
+
+Whenever you name an issue or pull request to the user, give its number and title ("#36 New collaborators join the team"), never the number alone.

@@ -338,3 +338,23 @@ test('hello: once per person per repo, ever, even if the cache is lost, another 
     for (const [k, v] of Object.entries(keep)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
 });
+
+test('issues and PRs are named with their title, not the number alone', async () => {
+  const { urgentItems, nextStep, line } = await import('../scripts/status.mjs');
+  const old = new Date(Date.now() - 2 * 86400000).toISOString();
+  const s = {
+    me: 'musa', main: 'main', branch: 'main',
+    people: [
+      { login: 'musa', name: 'Musa', state: 'working', lastPush: old, issue: { number: 36, title: 'New collaborators join the crew team automatically' }, pr: { number: 40, title: 'Collaborators join', draft: true } },
+      { login: 'musa', name: 'Musa', state: 'paused', issue: { number: 12, title: 'Search results page' } },
+    ],
+    ready: [{ number: 41, title: 'Dark mode', url: 'u' }],
+    upNext: [{ number: 7, title: 'Login page', labels: [] }],
+  };
+  const texts = urgentItems(s).map((x) => x.text).join('\n');
+  assert.match(texts, /your PR #41 Dark mode is approved/);
+  assert.match(texts, /#36 New collaborators join the crew team automatically looks finished\?/);
+  assert.match(nextStep(s), /#12 Search results page is paused/);
+  assert.match(nextStep({ ...s, people: [] }), /free to pick up: #7 Login page\./);
+  assert.match(line({ ...s, people: [s.people[0]] }), /you #36 New collaborators join…/);
+});

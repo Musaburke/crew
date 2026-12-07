@@ -17,3 +17,5 @@ Keep it to one short exchange: the plan in, one list back, created on OK.
    If `docs/plan.md` is empty or missing, also write the plan behind it as short Markdown (`# <project>`, `## Goal`, `## In scope`, `## Not now`, from what the user said only) to a second temp file and add `--doc <that file>`. It is the "Project plan" on the dashboard. If docs/plan.md already has content, leave it unless the user asked to rewrite it.
    Not a lead: the command refuses. Tell the user a lead adds the plan, and offer to leave the lead a note with their ideas.
 5. Say the one line it prints, and that the plan is in the dashboard's Plan page ("open the dashboard" opens it).
+
+Whenever you name an issue or pull request to the user, give its number and title ("#36 New collaborators join the team"), never the number alone.

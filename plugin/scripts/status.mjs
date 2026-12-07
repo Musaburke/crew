@@ -292,8 +292,8 @@ export function urgentItems(s) {
   if (s.mainChanged?.length) out.push({ key: `main:${s.mainChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**${main} changed files you are editing:** ${changed(s.mainChanged)}. Merge origin/${main} into your branch now, before building on the old version.` });
   if (s.sharedChanged?.length) out.push({ key: `shared:${s.sharedChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**Shared file changed on ${main}:** ${changed(s.sharedChanged)}. Read the change before building against it, and merge origin/${main} to get it.` });
   for (const r of s.reviewsForMe || []) out.push({ key: `review:${r.number}`, text: `**Review for you:** PR #${r.number} ${t(r.title)}, by ${clean(r.by, 40)}. Tell the user in one line and offer to review it (the crew review skill).` });
-  for (const r of s.ready || []) out.push({ key: `ready:${r.number}`, text: `**Ready to merge:** your PR #${r.number} is approved and its checks pass. Ask the user once: "Merge it now?" On yes, use the crew merge skill.` });
-  for (const f of looksFinished(s)) out.push({ key: `finished:${f.pr}`, text: `**#${f.issue} looks finished?** Your draft PR #${f.pr} has had no new commits for a day. Ask the user once whether to send it for review (crew finish). If not yet, leave it.` });
+  for (const r of s.ready || []) out.push({ key: `ready:${r.number}`, text: `**Ready to merge:** your PR #${r.number}${r.title ? ` ${t(r.title)}` : ''} is approved and its checks pass. Ask the user once: "Merge it now?" On yes, use the crew merge skill.` });
+  for (const f of looksFinished(s)) out.push({ key: `finished:${f.pr}`, text: `**#${f.issue}${f.title ? ` ${t(f.title)}` : ''} looks finished?** Your draft PR #${f.pr} has had no new commits for a day. Ask the user once whether to send it for review (crew finish). If not yet, leave it.` });
   for (const u of s.unreviewed || []) out.push({ key: `unreviewed:${u.number}`, text: `**Merged without review:** PR #${u.number} ${t(u.title)}, by ${clean(u.by, 40)}. Someone should review it.` });
   for (const n of (s.unread || []).slice(0, 3)) out.push({ key: `note:${n.id}`, text: `**Note from ${clean(n.from, 40)}**${n.to === 'all' ? ' to everyone' : ''}: "${clean(n.title, 90)}". Say "open the dashboard" to read or reply.` });
   if ((s.unread || []).length > 3) out.push({ key: `notes:${s.unread.map((n) => n.id).join(',')}`, text: `${s.unread.length - 3} more unread notes in the dashboard.` });
@@ -306,7 +306,7 @@ export function urgentItems(s) {
 /** My draft PRs with commits but no push for a day: probably done, never sent for review. */
 export function looksFinished(s, now = Date.now()) {
   return (s.people || []).filter((p) => p.login === s.me && p.pr?.draft && p.state !== 'paused' && p.lastPush && now - new Date(p.lastPush).getTime() > 86400000)
-    .map((p) => ({ pr: p.pr.number, issue: p.issue?.number || p.pr.number }));
+    .map((p) => ({ pr: p.pr.number, issue: p.issue?.number || p.pr.number, title: p.issue?.title || p.pr.title || '' }));
 }
 
 /** One suggestion for what to do next, for Claude to offer the user. */
@@ -316,13 +316,16 @@ export function nextStep(s) {
   const here = mine.find((p) => p.branch === s.branch);
   if (s.branch === main) {
     const paused = mine.find((p) => p.state === 'paused' && p.issue);
-    if (paused) return `your #${paused.issue.number} is paused: offer to carry on with it.`;
-    if (s.upNext?.length) return `free to pick up: ${s.upNext.slice(0, 3).map((i) => `#${i.number}`).join(', ')}.`;
+    if (paused) return `your #${paused.issue.number}${paused.issue.title ? ` ${clean(paused.issue.title, 80)}` : ''} is paused: offer to carry on with it.`;
+    if (s.upNext?.length) return `free to pick up: ${s.upNext.slice(0, 3).map((i) => `#${i.number}${i.title ? ` ${clean(i.title, 60)}` : ''}`).join(', ')}.`;
     return 'nothing free: when the user asks for new work, write an issue for it and start it.';
   }
   if (here?.state === 'stale') return `this work has gone stale: offer to send it for review, or to pause it with a note so the team knows.`;
   return null;
 }
+
+/** A title cut to fit the status line. */
+const short = (x, n = 24) => { const c = clean(x, 200); return c.length > n ? `${c.slice(0, n - 1).trimEnd()}…` : c; };
 
 /** One line for the status line, from the cache. */
 export function line(s) {
@@ -330,7 +333,7 @@ export function line(s) {
   if (s.problems?.length && !s.me) return `crew · ${s.problems[0]}`;
   const bits = [];
   const mine = s.people?.find((p) => p.login === s.me);
-  bits.push(mine?.issue ? `you #${mine.issue.number}` : s.branch === (s.main || 'main') ? `you: on ${s.main || 'main'}` : `you ${s.branch || '?'}`);
+  bits.push(mine?.issue ? `you #${mine.issue.number}${mine.issue.title ? ` ${short(mine.issue.title)}` : ''}` : s.branch === (s.main || 'main') ? `you: on ${s.main || 'main'}` : `you ${s.branch || '?'}`);
   for (const p of (s.people || []).filter((x) => x.login !== s.me).slice(0, 3)) {
     bits.push(`${p.name} ${p.issue ? `#${p.issue.number}` : 'busy'}${p.state === 'stale' ? ' (stale)' : p.state === 'paused' ? ' (paused)' : ''}`);
   }

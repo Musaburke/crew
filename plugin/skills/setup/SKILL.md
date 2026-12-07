@@ -17,3 +17,5 @@ When the user wants to change the team, leads, areas, shared files or commands:
 1. Read `crew.json`. Ask only about what they want changed, one question at a time with your suggestion first. Areas are optional: without them crew still spots clashes from files alone.
 2. Edit `crew.json` on a task branch (never on main) and open a PR labelled `area:shared`, as for any shared file: `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" gh pr create --label area:shared --title "<what changed>" --body "<why>"`.
 3. New areas need their labels: `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" labels`.
+
+Whenever you name an issue or pull request to the user, give its number and title ("#36 New collaborators join the team"), never the number alone.

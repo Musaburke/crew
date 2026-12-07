@@ -259,7 +259,7 @@ const commands = {
     if (leaks.length) fail(`Not pushed: ${leaks.join(' ')}`, 8);
     pushReady();
     const p = sh('git', ['push', '-u', 'origin', branch], root); if (!p.ok) fail(p.err);
-    const pr = ghJson(['pr', 'view', '--json', 'number,url,isDraft,body'], root);
+    const pr = ghJson(['pr', 'view', '--json', 'number,title,url,isDraft,body'], root);
     if (!pr) fail(`Pushed, but this branch has no PR. Open one: crew pr-create`);
     if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
     const me = (myLogin(root) || '').toLowerCase();
@@ -269,7 +269,7 @@ const commands = {
     for (const r of reviewers) (sh('gh', ['pr', 'edit', String(pr.number), '--add-reviewer', r], root).ok ? asked : missed).push(r);
     const n = issueOfPr({ headRefName: branch, body: pr.body });
     if (n) sh('gh', ['issue', 'edit', String(n), '--remove-label', 'paused', '--add-label', 'doing'], root);
-    say(`PR #${pr.number} is ready for review${asked.length ? `, requested from ${asked.map((g) => nameOf(cfg, g)).join(', ')}` : ''}: ${pr.url}`);
+    say(`PR #${pr.number}${pr.title ? ` ${pr.title}` : ''} is ready for review${asked.length ? `, requested from ${asked.map((g) => nameOf(cfg, g)).join(', ')}` : ''}: ${pr.url}`);
     if (missed.length) say(`Could not request a review from ${missed.map((g) => `${nameOf(cfg, g)} (${g})`).join(', ')}: check their GitHub login in crew.json and that they can access the repo. Tell them about the PR yourself for now.`);
     if (!reviewers.length) say('Nobody else is in crew.json "people", so no review was requested.');
     await refresh(root, { fetch: false });
@@ -285,14 +285,14 @@ const commands = {
     const owner = ownerOf(cfg, pr);
     if (String(owner).toLowerCase() !== String(me).toLowerCase() && !(flag('not-mine') && isLead(root))) fail(`PR #${pr.number} is ${nameOf(cfg, owner)}'s. In crew the author merges their own PR${flag('not-mine') ? ', and only a lead can merge someone else\'s' : ''}.`);
     const checks = checkState(pr.statusCheckRollup);
-    if (checks === 'failing') fail(`Checks are failing on PR #${pr.number}. Fix them first: see the Checks tab on ${pr.url}`);
-    if (checks === 'running') fail(`Checks are still running on PR #${pr.number}. Try again in a minute.`);
+    if (checks === 'failing') fail(`Checks are failing on PR #${pr.number} ${pr.title}. Fix them first: see the Checks tab on ${pr.url}`);
+    if (checks === 'running') fail(`Checks are still running on PR #${pr.number} ${pr.title}. Try again in a minute.`);
     const urgent = flag('urgent');
     const approval = approvalOf(pr);
     // On a team of one nobody else can approve (GitHub won't let you approve your own PR), so no review is waited on.
     const solo = !otherReviewers(cfg, me).length;
-    if (approval !== 'APPROVED' && !urgent && !solo) fail(`PR #${pr.number} is not approved yet${approval === 'CHANGES_REQUESTED' ? ' (changes were requested)' : ''}. Wait for the review, or merge with --urgent if it truly cannot wait.`);
-    if (pr.mergeable === 'CONFLICTING') fail(`PR #${pr.number} conflicts with ${cfg.mainBranch}. Catch up with it first (the finish skill does this), then merge.`);
+    if (approval !== 'APPROVED' && !urgent && !solo) fail(`PR #${pr.number} ${pr.title} is not approved yet${approval === 'CHANGES_REQUESTED' ? ' (changes were requested)' : ''}. Wait for the review, or merge with --urgent if it truly cannot wait.`);
+    if (pr.mergeable === 'CONFLICTING') fail(`PR #${pr.number} ${pr.title} conflicts with ${cfg.mainBranch}. Catch up with it first (the finish skill does this), then merge.`);
     if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
     const unreviewed = approval !== 'APPROVED' && !solo;
     if (unreviewed) {

@@ -10,7 +10,7 @@ type Edge = { id: string; a: string; b: string; kind: 'file' | 'review' | 'area'
 function edges(): Edge[] {
   const out: Edge[] = [];
   for (const c of store.snap.clashes) out.push({ id: `f-${c.file}`, a: c.a, b: c.b, kind: 'file', label: `${nameOf(c.a)} and ${nameOf(c.b).toLowerCase() === 'you' ? 'you' : firstName(c.b)} both change ${c.file.split('/').pop()}` });
-  for (const pr of store.snap.prs) if (pr.reviewer) out.push({ id: `r-${pr.number}`, a: pr.by, b: pr.reviewer, kind: 'review', label: `${firstName(pr.by)} asked ${pr.reviewer === ME ? 'you' : firstName(pr.reviewer)} to review PR #${pr.number}` });
+  for (const pr of store.snap.prs) if (pr.reviewer) out.push({ id: `r-${pr.number}`, a: pr.by, b: pr.reviewer, kind: 'review', label: `${firstName(pr.by)} asked ${pr.reviewer === ME ? 'you' : firstName(pr.reviewer)} to review PR #${pr.number} ${pr.title}` });
   store.snap.team.forEach((p, i) => store.snap.team.slice(i + 1).forEach((q) => {
     if (p.area && p.area === q.area) out.push({ id: `a-${p.login}-${q.login}`, a: p.login, b: q.login, kind: 'area', label: `${nameOf(p.login)} and ${firstName(q.login)} both work in ${p.area}` });
   }));

@@ -13,3 +13,5 @@ allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs":*)
    - Exit 8: it looked like a secret; nothing was posted. Tell the user.
    - "Saved in the outbox": GitHub was unreachable; it posts itself at the next chat start.
 5. Tell the user in one line that it is posted, and who gets a ping.
+
+Whenever you name an issue or pull request to the user, give its number and title ("#36 New collaborators join the team"), never the number alone.
