@@ -157,7 +157,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
       const cached = snaps.peek(key);
       const out = await perform(gh, repo, action, { base: typeof body.base === 'string' ? body.base : undefined, confirmed: body.confirmed === true, cached });
       snaps.drop(key);
-      // No read after the response: Cloudflare would cancel it. The page asks for a fresh snapshot itself.
+      // No read after the response: Cloudflare would cancel it. The page asks for a fresh snapshot itself (refresh(true)).
       if (out.ok) return json(out, 200, extra);
       const r = await cachedRead(key, gh, repo, true);
       return json({ ...out, snapshot: r.snap }, 200, extra);

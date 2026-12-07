@@ -45,7 +45,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
-export const loadSnapshot = () => call<Snapshot>('/api/snapshot');
+export const loadSnapshot = (fresh = false) => call<Snapshot>(`/api/snapshot${fresh ? '?fresh=1' : ''}`);
 export type Saved = { ok: boolean; error?: string; activity?: string; warning?: string; snapshot?: Snapshot; updatedAt?: string; id?: string };
 export const sendAction = (action: ActionInput, confirmed: boolean, base?: string) =>
   call<Saved>('/api/action', { method: 'POST', body: JSON.stringify({ action, confirmed, base }) });

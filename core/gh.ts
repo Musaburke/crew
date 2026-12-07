@@ -62,7 +62,7 @@ export function github(token: string, repo: Repo, f: typeof fetch = fetch, api =
     let text: string;
     try { text = await res.text(); } catch { throw new GitHubError(friendly(0, '')); }
     if (!res.ok) throw new GitHubError(friendly(res.status, text), res.status);
-    try { return text ? JSON.parse(text) : null; } catch { throw new GitHubError(friendly(0, '')); }
+    try { return text ? JSON.parse(text) : null; } catch { throw new GitHubError(`GitHub sent an answer crew couldn’t read (${res.status}). Try again in a moment.`, res.status); }
   };
   return {
     async graphql(query, variables = {}) {

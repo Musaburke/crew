@@ -34,3 +34,23 @@ test('cache: a finished read is shared for a few seconds, then read again; fresh
   t = 20000; assert.equal(await c.get('k', read), 3);
   t = 31000; assert.equal(c.peek('k'), null);
 });
+
+test('cache: a read that started before a save is never kept after it', async () => {
+  const c = snapCache<string>();
+  let release!: (v: string) => void;
+  const before = c.get('k', () => new Promise<string>((r) => { release = r; }));
+  c.drop('k'); // the save lands while the read is still on its way
+  release('pre-save board');
+  assert.equal(await before, 'pre-save board'); // its own request still gets an answer
+  assert.equal(c.peek('k'), null); // but nobody else does
+});
+
+test('cache: a slower, older read never replaces a newer one', async () => {
+  let t = 0;
+  const c = snapCache<string>(10000, 500, () => t);
+  let slow!: (v: string) => void;
+  const old = c.get('k', () => new Promise<string>((r) => { slow = r; }));
+  t = 1; await c.get('k', async () => 'newer', true);
+  t = 2; slow('older'); await old;
+  assert.equal(c.peek('k'), 'newer');
+});

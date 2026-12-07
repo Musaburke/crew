@@ -68,7 +68,7 @@ function github(token, repo, f = fetch, api = "https://api.github.com") {
 		try {
 			return text ? JSON.parse(text) : null;
 		} catch {
-			throw new GitHubError(friendly(0, ""));
+			throw new GitHubError(`GitHub sent an answer crew couldn’t read (${res.status}). Try again in a moment.`, res.status);
 		}
 	};
 	return {
