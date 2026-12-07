@@ -45,7 +45,47 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
-export const loadSnapshot = () => call<Snapshot>('/api/snapshot');
+// Staying up to date cheaply. Reading the whole board is one big GitHub request; asking "anything changed?" with the
+// last answer's ETag is free when nothing has. So the page asks often and reads the board only on a yes, plus a full
+// read every few minutes for what the question can't see (test results, phases, branches).
+//
+// The ETag only ever stands for a board the page has actually shown: a read's tag is kept when its snapshot is
+// applied (applied()), never when it was thrown away, and only from a fresh read (a kept read on the server could be
+// older than the tag). A failed check never turns into "read everything every 15 s".
+let tag: string | null = null; // the board on screen
+let shownAt = 0; // when that board was read
+let startedAt = 0; // when the latest read started
+let next: { tag: string | null; at: number } | null = null; // a finished read waiting to be applied
+let liveUp = false;
+const FULL_EVERY = 5 * 60 * 1000;
+type Changed = { changed: boolean; etag: string | null };
+const askChanged = (etag: string | null) => call<Changed>(`/api/changed${etag ? `?etag=${encodeURIComponent(etag)}` : ''}`);
+
+/** The whole board. Its ETag is asked for just before the read (free if it's the one on screen), so a change during
+ * the read still shows up next time. Call applied() once the snapshot is on screen. */
+export async function loadSnapshot(fresh = false): Promise<Snapshot> {
+  const at = Date.now();
+  startedAt = at;
+  const t = fresh ? askChanged(tag).then((r) => r.etag ?? tag).catch(() => tag) : Promise.resolve(tag);
+  const snap = await call<Snapshot>(`/api/snapshot${fresh ? '?fresh=1' : ''}`);
+  next = { tag: await t, at };
+  return snap;
+}
+/** The snapshot loadSnapshot just gave is now on screen: its ETag is the one to compare against. */
+export function applied() { if (next) { tag = next.tag; shownAt = next.at; next = null; } }
+/** Has a read started since `t`? (A change that arrived before that read is in it.) */
+export const readSince = (t: number) => startedAt > t;
+
+/** Should the page read the whole board again? Something changed on GitHub, or the board on screen is a few minutes old. */
+export async function boardChanged(): Promise<boolean> {
+  if (!shownAt || Date.now() - shownAt > FULL_EVERY) return true;
+  if (liveUp) return false; // the live connection says when something changes: no need to ask
+  try {
+    const r = await askChanged(tag);
+    if (!tag) { tag = r.etag; return false; } // no tag yet (a check failed): take one now, compare from the next tick
+    return r.changed;
+  } catch { return false; } // can't ask right now: the 5-minute read still comes
+}
 export type Saved = { ok: boolean; error?: string; activity?: string; warning?: string; snapshot?: Snapshot; updatedAt?: string; id?: string };
 export const sendAction = (action: ActionInput, confirmed: boolean, base?: string) =>
   call<Saved>('/api/action', { method: 'POST', body: JSON.stringify({ action, confirmed, base }) });
@@ -65,12 +105,42 @@ export async function signOut() {
   location.href = '/';
 }
 
-/** Calls `tick` every 30 s while the page is in view, and when it comes back into view. Returns a stop function.
- * The one place the page asks for new data, so a push from GitHub can replace polling without touching the screens. */
-export function subscribe(tick: () => void, every = 30000): () => void {
+/** Calls `tick` every 15 s while the page is in view, and when it comes back into view. Returns a stop function.
+ * The one place the page asks for new data, so a push from GitHub can replace polling without touching the screens.
+ * Each tick is the free "anything changed?" question (boardChanged), so asking often costs nothing. */
+export function subscribe(tick: () => void, every = 15000): () => void {
   const t = setInterval(() => { if (!document.hidden) tick(); }, every);
   const onShow = () => { if (!document.hidden) tick(); };
   document.addEventListener('visibilitychange', onShow);
   addEventListener('focus', onShow);
   return () => { clearInterval(t); document.removeEventListener('visibilitychange', onShow); removeEventListener('focus', onShow); };
+}
+
+
+/** Hosted only: the live connection. GitHub tells crew when anything in the repo changes and crew passes on a bare
+ * "changed" (never any data), so teammates' changes show in a second or two with no polling. Reconnects by itself;
+ * while it is down, the 15 s "anything changed?" check carries on as before. Returns a stop function. */
+export function goLive(on: { changed: () => void; opened: () => void }): () => void {
+  if (!HOSTED || typeof WebSocket === 'undefined') return () => {};
+  let ws: WebSocket | null = null;
+  let stop = false, wait = 1000, timer = 0, pinger = 0;
+  const open = () => {
+    const repo = currentRepo();
+    if (stop || !repo) return;
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live?repo=${encodeURIComponent(repo)}`);
+    ws.onopen = () => {
+      // Catch up on anything missed while the connection was down, asked before liveUp is set (it would skip the ask).
+      on.opened();
+      liveUp = true; wait = 1000;
+      // Keep-alive: answered by the server without waking anything, so it costs nothing.
+      pinger = window.setInterval(() => { if (ws?.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000);
+    };
+    ws.onmessage = (e) => { if (e.data === 'changed') on.changed(); };
+    ws.onclose = () => {
+      liveUp = false; clearInterval(pinger);
+      if (!stop) { timer = window.setTimeout(open, wait); wait = Math.min(wait * 2, 60000); }
+    };
+  };
+  open();
+  return () => { stop = true; liveUp = false; clearTimeout(timer); clearInterval(pinger); ws?.close(); };
 }

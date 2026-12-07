@@ -24,6 +24,8 @@ var bodyOk = (method, path, body) => method === "POST" && path === "git/refs" ? 
 var allowed = (method, path, body) => ROUTES.some(([m, re]) => m === method && re.test(path)) && bodyOk(method, path, body);
 /** GraphQL: reads, plus the one mutation that pins the crew board. */
 var allowedQuery = (q) => /^\s*query\b/.test(q) || /^\s*mutation PinBoard\(\$id: ID!\) \{ pinIssue\(input: \{issueId: \$id\}\) \{ issue \{ number \} \} \}\s*$/.test(q);
+/** An ETag sent back by the page: only the shape GitHub gives, so nothing else reaches a request header. */
+var cleanTag = (v) => typeof v === "string" && /^(W\/)?"[\w-]{1,128}"$/.test(v) ? v : null;
 var GitHubError = class extends Error {
 	status;
 	constructor(message, status = 0) {
@@ -58,9 +60,18 @@ function github(token, repo, f = fetch, api = "https://api.github.com") {
 		} catch {
 			throw new GitHubError(friendly(0, ""));
 		}
-		const text = await res.text();
+		let text;
+		try {
+			text = await res.text();
+		} catch {
+			throw new GitHubError(friendly(0, ""));
+		}
 		if (!res.ok) throw new GitHubError(friendly(res.status, text), res.status);
-		return text ? JSON.parse(text) : null;
+		try {
+			return text ? JSON.parse(text) : null;
+		} catch {
+			throw new GitHubError(`GitHub sent an answer crew couldn’t read (${res.status}). Try again in a moment.`, res.status);
+		}
 	};
 	return {
 		async graphql(query, variables = {}) {
@@ -75,6 +86,31 @@ function github(token, repo, f = fetch, api = "https://api.github.com") {
 		async rest(method, path, body) {
 			if (!allowed(method, path, body)) throw new GitHubError("crew blocked a GitHub call it does not allow.");
 			return call(method, `${api}/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/${path}`, body);
+		},
+		async changed(etag) {
+			const url = `${api}/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/issues?state=all&sort=updated&direction=desc&per_page=1`;
+			let res;
+			try {
+				res = await f(url, {
+					method: "GET",
+					headers: {
+						...headers,
+						...etag ? { "if-none-match": etag } : {}
+					}
+				});
+			} catch {
+				throw new GitHubError(friendly(0, ""));
+			}
+			if (res.status === 304) return {
+				changed: false,
+				etag
+			};
+			const text = await res.text().catch(() => "");
+			if (!res.ok) throw new GitHubError(friendly(res.status, text), res.status);
+			return {
+				changed: true,
+				etag: res.headers.get("etag")
+			};
 		}
 	};
 }
@@ -2730,4 +2766,4 @@ async function planAt(gh, sha) {
 		throw e;
 	}
 }
-export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, stripMarkers, writeDue, writeTick };
+export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, cleanTag, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, stripMarkers, writeDue, writeTick };

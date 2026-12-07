@@ -2,9 +2,14 @@
 // local server. Sign-in is the "crew dashboard" GitHub App acting as each person (user tokens), so people only ever
 // see repos they can already see on GitHub, and only where the App is installed.
 // Nothing is stored on the server: the tokens live in an encrypted, HttpOnly cookie in the person's own browser.
-import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt } from '../../core/server';
+import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt, cleanTag } from '../../core/server';
 import { seal, unseal, type Session } from './session';
 import { appJwt } from './jwt';
+import { snapCache } from './cache';
+import { Live } from './live';
+import { signed, repoOf } from './webhook';
+
+export { Live };
 
 export interface Env {
   ASSETS: Fetcher;
@@ -16,6 +21,9 @@ export interface Env {
   GITHUB_APP_SLUG: string;
   GITHUB_APP_KEY: string;
   SESSION_KEY: string;
+  /** Live updates (live.ts): one room per repo, and the secret GitHub signs its webhooks with. */
+  LIVE?: DurableObjectNamespace<Live>;
+  WEBHOOK_SECRET?: string;
 }
 
 const CSP = "default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -89,19 +97,10 @@ async function session(req: Request, env: Env): Promise<{ s: Session; set?: stri
   return { s: next, set: cookie(COOKIE, await seal(env.SESSION_KEY, next), MAX_SESSION) };
 }
 
-// A few seconds of snapshot per person and repo, so several tabs and a save straight after a read share one GitHub
-// read. Per isolate and best effort: correctness never depends on it (perform re-reads the task before writing).
-const snaps = new Map<string, { at: number; p: Promise<any> }>();
-async function cachedRead(key: string, gh: ReturnType<typeof github>, repo: { owner: string; name: string }, fresh = false) {
-  const hit = snaps.get(key);
-  if (!fresh && hit && Date.now() - hit.at < 10000) return hit.p;
-  const at = Date.now();
-  const p = readSnapshot(gh, repo).then((r: any) => ({ ...r, at }));
-  snaps.set(key, { at, p });
-  p.catch(() => snaps.delete(key));
-  if (snaps.size > 500) for (const k of [...snaps.keys()].slice(0, 100)) snaps.delete(k);
-  return p;
-}
+// Finished snapshots only: see cache.ts for why an unfinished read is never shared between requests.
+const snaps = snapCache<any>();
+const cachedRead = (key: string, gh: ReturnType<typeof github>, repo: { owner: string; name: string }, fresh = false) =>
+  snaps.get(key, () => { const at = Date.now(); return readSnapshot(gh, repo).then((r: any) => ({ ...r, at })); }, fresh);
 const installs = new Map<string, { at: number; v: boolean }>();
 
 async function api(req: Request, env: Env, url: URL): Promise<Response> {
@@ -109,6 +108,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   // says where the call comes from, it must be here.
   const origin = req.headers.get('origin');
   const site = req.headers.get('sec-fetch-site');
+  if (url.pathname === '/api/live') return live(req, env, url, origin);
   if (url.pathname !== '/api/installed') {
     if (req.headers.get('x-crew') !== '1' || (origin && origin !== url.origin) || (site && site !== 'same-origin')) return json({ error: 'Not from the dashboard.' }, 403);
   }
@@ -149,6 +149,8 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     // Every call runs as the person, with their own token: GitHub itself decides what they may see and change.
     const gh = github(token, repo, (u, i) => fetch(u, i));
     const key = `${await hash(token)}:${repo.owner}/${repo.name}`.toLowerCase();
+    // "Anything changed?": a 304 from GitHub when nothing has, which costs nothing. The page reads the whole board only on a yes.
+    if (url.pathname === '/api/changed' && req.method === 'GET') return json(await gh.changed!(cleanTag(url.searchParams.get('etag'))), 200, extra);
     if (url.pathname === '/api/snapshot' && req.method === 'GET') {
       const r = await cachedRead(key, gh, repo, url.searchParams.has('fresh'));
       return json(r.snap, 200, extra);
@@ -162,11 +164,11 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
       const body: any = await req.json().catch(() => null);
       const action = parseAction(body?.action);
       if (!action) return json({ ok: false, error: 'That change wasn’t understood.' }, 400, extra);
-      const hit = snaps.get(key);
-      const cached = hit && Date.now() - hit.at < 10000 ? await hit.p.catch(() => null) : null;
+      const cached = snaps.peek(key);
       const out = await perform(gh, repo, action, { base: typeof body.base === 'string' ? body.base : undefined, confirmed: body.confirmed === true, cached });
-      snaps.delete(key);
-      if (out.ok) { cachedRead(key, gh, repo, true).catch(() => {}); return json(out, 200, extra); }
+      snaps.drop(key);
+      // No read after the response: Cloudflare would cancel it. The page asks for a fresh snapshot itself (refresh(true)).
+      if (out.ok) return json(out, 200, extra);
       const r = await cachedRead(key, gh, repo, true);
       return json({ ...out, snapshot: r.snap }, 200, extra);
     }
@@ -234,10 +236,48 @@ async function auth(req: Request, env: Env, url: URL): Promise<Response> {
   return new Response('Not found', { status: 404, headers: SECURITY });
 }
 
+/** A dashboard opening its live connection. Only from this page (the Origin must be here: a WebSocket can't carry the
+ * x-crew header), only signed in, and only for a repo the person can see on GitHub. */
+async function live(req: Request, env: Env, url: URL, origin: string | null): Promise<Response> {
+  if (!env.LIVE) return json({ error: 'Live updates are off.' }, 404);
+  if (req.method !== 'GET' || req.headers.get('upgrade') !== 'websocket') return json({ error: 'Expected a WebSocket.' }, 426);
+  if (origin !== url.origin) return json({ error: 'Not from the dashboard.' }, 403);
+  if (await limited(env.API_LIMIT, ip(req))) return json({ error: 'Too many requests. Wait a minute and try again.' }, 429);
+  const repo = parseRepo(url.searchParams.get('repo'));
+  if (!repo) return json({ error: 'Pick a repo first.' }, 400);
+  const got = await session(req, env);
+  if (!got) return json({ error: 'Sign in with GitHub to see your team.' }, 401);
+  // Can this person see the repo? One small REST call, as them.
+  try { await github(got.s.a, repo, (u, i) => fetch(u, i)).changed!(null); } catch { return json({ error: 'You can’t see that repo, or crew isn’t installed on it.' }, 403); }
+  const res = await env.LIVE.get(env.LIVE.idFromName(`${repo.owner}/${repo.name}`.toLowerCase())).fetch(req);
+  // A sign-in refreshed just now must reach the browser: GitHub's refresh token is single use.
+  if (!got.set || res.status !== 101) return res;
+  return new Response(null, { status: 101, webSocket: res.webSocket, headers: { 'set-cookie': got.set } });
+}
+
+/** The events that change what the board shows. Anything else (and GitHub's ping) wakes nothing. */
+const BOARD_EVENTS = new Set(['issues', 'issue_comment', 'pull_request', 'pull_request_review', 'push', 'milestone', 'label', 'check_run', 'check_suite', 'create', 'delete', 'member']);
+
+/** GitHub telling crew something changed in a repo the App is on. Signed with WEBHOOK_SECRET; carries nothing onward
+ * but "changed" to that repo's open dashboards. */
+async function webhook(req: Request, env: Env): Promise<Response> {
+  if (!env.LIVE || !env.WEBHOOK_SECRET) return new Response('Live updates are off.', { status: 503, headers: SECURITY });
+  if (Number(req.headers.get('content-length') || 0) > 25 * 1024 * 1024) return new Response('Too big.', { status: 413, headers: SECURITY });
+  const body = await req.arrayBuffer();
+  if (!(await signed(env.WEBHOOK_SECRET, body, req.headers.get('x-hub-signature-256')))) return new Response('Bad signature.', { status: 401, headers: SECURITY });
+  let payload: unknown = null;
+  try { payload = JSON.parse(new TextDecoder().decode(body)); } catch { return new Response('Not JSON.', { status: 400, headers: SECURITY }); }
+  const repo = repoOf(payload);
+  if (!repo || !BOARD_EVENTS.has(req.headers.get('x-github-event') || '')) return new Response(null, { status: 204, headers: SECURITY });
+  await env.LIVE.get(env.LIVE.idFromName(repo)).changed();
+  return new Response(null, { status: 204, headers: SECURITY });
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return Response.redirect(`https://${url.host}${url.pathname}${url.search}`, 301);
+    if (url.pathname === '/webhook' && req.method === 'POST') return webhook(req, env);
     if (url.pathname.startsWith('/api/')) return api(req, env, url);
     if (url.pathname.startsWith('/auth/')) return auth(req, env, url);
     if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Read only.', { status: 405, headers: SECURITY });
@@ -246,6 +286,8 @@ export default {
     const res = await env.ASSETS.fetch(req);
     const out = new Response(res.body, res);
     for (const [k, v] of Object.entries(SECURITY)) out.headers.set(k, v);
+    // The live connection (wss://this host): spelled out, since older Safari doesn't count wss under 'self'.
+    out.headers.set('content-security-policy', CSP.replace("connect-src 'self'", `connect-src 'self' wss://${url.host}`));
     if (!url.pathname.startsWith('/assets/')) out.headers.set('cache-control', url.pathname.startsWith('/icons/') || url.pathname === '/og.jpg' ? 'public, max-age=86400' : 'no-store');
     return out;
   },
