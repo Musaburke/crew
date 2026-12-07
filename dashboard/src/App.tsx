@@ -14,7 +14,7 @@ import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
-import { boardChanged, currentRepo, HOSTED, loadRepos, loadSnapshot, sendAction, subscribe, type Repos } from './api';
+import { applied, boardChanged, currentRepo, HOSTED, loadRepos, loadSnapshot, sendAction, subscribe, type Repos } from './api';
 import { Avatar, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, setMe, smooth } from './shared';
 import { Profile } from './Profile';
 
@@ -57,7 +57,11 @@ export function Live() {
   const [error, setError] = useState('');
   useEffect(() => {
     if (picking) return;
-    loadSnapshot().then((s) => { setSnapshot(s); store.live = true; setSnap(s); }).catch((e: Error) => setError(e.message));
+    let gone = false;
+    // One quiet retry first: a blip on the way to GitHub shouldn't land anyone on the error page.
+    const retry = () => new Promise<void>((r) => setTimeout(r, 1200)).then(() => { if (gone) throw new Error('gone'); return loadSnapshot(true); });
+    loadSnapshot(true).catch(retry).then((s) => { if (gone) return; setSnapshot(s); applied(); store.live = true; setSnap(s); }).catch((e: Error) => { if (!gone) setError(e.message); });
+    return () => { gone = true; };
   }, [picking]);
   if (picking) return <RepoPicker />;
   if (snap) return <App />;
@@ -268,11 +272,11 @@ export function App() {
         text: `Saved: you ${out.activity || r.activity}.${out.warning ? ' ' + out.warning : ''}`, tone: out.warning ? 'warn' : undefined,
         ...(back ? { undo: () => { act(back, taskOf(back) ?? undefined, { confirmed: true, base: out.updatedAt, undo: true }); } } : {}),
       });
-    }).catch((e: Error) => { say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(); });
+    }).catch((e: Error) => { say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(true); }); // fresh: GitHub's copy after the save, never a kept read from before it
   };
   const refresh = useCallback((fresh = false) => {
     if (!live || saving.current) return;
-    loadSnapshot(fresh).then((s) => { if (!saving.current) applySnap(s); }).catch(() => { /* the next try will do; the page keeps what it has */ });
+    loadSnapshot(fresh).then((s) => { if (!saving.current) { applySnap(s); applied(); } }).catch(() => { /* the next try will do; the page keeps what it has */ });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live]);
   // Every 15 s: the free "anything changed?" first, and the whole board only on a yes (fresh: skip the server's short cache).

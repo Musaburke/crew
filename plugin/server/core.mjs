@@ -60,9 +60,18 @@ function github(token, repo, f = fetch, api = "https://api.github.com") {
 		} catch {
 			throw new GitHubError(friendly(0, ""));
 		}
-		const text = await res.text();
+		let text;
+		try {
+			text = await res.text();
+		} catch {
+			throw new GitHubError(friendly(0, ""));
+		}
 		if (!res.ok) throw new GitHubError(friendly(res.status, text), res.status);
-		return text ? JSON.parse(text) : null;
+		try {
+			return text ? JSON.parse(text) : null;
+		} catch {
+			throw new GitHubError(`GitHub sent an answer crew couldn’t read (${res.status}). Try again in a moment.`, res.status);
+		}
 	};
 	return {
 		async graphql(query, variables = {}) {
