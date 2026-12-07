@@ -116,6 +116,18 @@ export function loadConfig(root) {
   cfg.shared = Array.isArray(cfg.shared) ? cfg.shared : [];
   cfg.commands = cfg.commands && typeof cfg.commands === 'object' ? cfg.commands : {};
   cfg.staleDays = Number.isFinite(cfg.staleDays) ? cfg.staleDays : 2;
+  return addCollaborators(cfg, readCache(root, 'collaborators.json'));
+}
+
+/** The repo's collaborators with write access join crew.json's people, so someone a lead adds to the repo is on the
+ * team at once (status refreshes the list hourly into collaborators.json). People in crew.json keep their name and
+ * area; new ones show by login. When the whole list was read, people no longer on the repo drop out. */
+export function addCollaborators(cfg, list) {
+  const logins = Array.isArray(list?.logins) ? list.logins.filter((l) => typeof l === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(l)) : [];
+  if (!logins.length) return cfg;
+  const live = new Set(logins.map((l) => l.toLowerCase()));
+  if (list.whole) cfg.people = cfg.people.filter((p) => live.has(String(p.github || '').toLowerCase()));
+  for (const l of logins) if (!personByLogin(cfg, l)) cfg.people.push({ name: l, github: l });
   return cfg;
 }
 

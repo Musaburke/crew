@@ -401,7 +401,9 @@ const commands = {
     const collab = remote ? parseJson(run('gh', ['api', `repos/${remote}/collaborators`, '--paginate', '--jq', '[.[].login]'], { timeout: 15000 })) : null;
     if (Array.isArray(collab)) {
       const known = new Set(collab.map((l) => l.toLowerCase()));
-      const unknown = cfg.people.filter((p) => p.github && !known.has(String(p.github).toLowerCase()));
+      // crew.json as written: the loaded team already drops people who aren't collaborators.
+      const written = parseJson(fs.readFileSync(path.join(root, 'crew.json'), 'utf8'))?.people;
+      const unknown = (Array.isArray(written) ? written : []).filter((p) => p?.github && !known.has(String(p.github).toLowerCase()));
       if (unknown.length) warnings.push(`Not collaborators on ${remote}: ${unknown.map((p) => `${p.name} (${p.github})`).join(', ')}. Check the spelling of their GitHub login, or invite them to the repo.`);
     }
     const lab = makeLabels(cfg);
