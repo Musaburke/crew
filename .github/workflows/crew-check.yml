@@ -1,0 +1,31 @@
+# crew's pull request check: linked issue, area label, shared files, secrets.
+# Rules are switched on and off in crew.json "checks". Tests run below once crew.json has a "test" command.
+name: crew check
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  crew:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Team rules
+        run: npx --yes --allow-git=root github:Musaburke/crew#v1.5.0 check-pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Tests
+        if: github.event.pull_request.draft == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The test command comes from crew.json on the base branch, so a PR cannot switch its own tests off.
+          test_cmd=$(npx --yes --allow-git=root github:Musaburke/crew#v1.5.0 check-pr --test-command)
+          if [ -z "$test_cmd" ]; then echo "No test command in crew.json yet."; exit 0; fi
+          if [ -f package-lock.json ]; then npm ci; elif [ -f package.json ]; then npm install; fi
+          eval "$test_cmd"

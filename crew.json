@@ -1,0 +1,29 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Musaburke/crew/main/crew.schema.json",
+  "mainBranch": "main",
+  "people": [
+    {
+      "name": "Musa",
+      "github": "Musaburke"
+    }
+  ],
+  "leads": [
+    "Musaburke"
+  ],
+  "areas": {},
+  "shared": [
+    "crew.json",
+    "docs/contract.md"
+  ],
+  "commands": {
+    "test": "npm test"
+  },
+  "staleDays": 2,
+  "checks": {
+    "issue": true,
+    "area": false,
+    "shared": true,
+    "secrets": true,
+    "tests": true
+  }
+}

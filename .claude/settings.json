@@ -1,0 +1,33 @@
+{
+  "extraKnownMarketplaces": {
+    "crew": {
+      "source": {
+        "source": "github",
+        "repo": "Musaburke/crew"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "crew@crew": true
+  },
+  "permissions": {
+    "allow": [
+      "Bash(gh issue list:*)",
+      "Bash(gh issue view:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr diff:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git fetch:*)",
+      "Bash(git branch --show-current)",
+      "Bash(git branch --list:*)",
+      "Skill(crew:status)",
+      "Skill(crew:catchup)",
+      "Skill(crew:guard)",
+      "Skill(crew:doctor)"
+    ]
+  }
+}
