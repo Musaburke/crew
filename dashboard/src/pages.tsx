@@ -681,6 +681,15 @@ function useFilter() {
   return [f, set] as const;
 }
 
+/** Free tasks grouped by phase, in plan order, so what comes first is on top. Tasks whose phase is gone go last. */
+function freeByPhase(free: Task[], phases: Phase[]) {
+  const ordered = planPhases(phases);
+  const groups = ordered.map((p) => ({ key: `p${p.number}`, title: p.title, due: p.due as string | null, tasks: free.filter((t) => t.phase === p.number) }));
+  const known = new Set(ordered.map((p) => p.number));
+  groups.push({ key: 'none', title: 'No phase', due: null, tasks: free.filter((t) => !known.has(t.phase)) });
+  return groups.filter((g) => g.tasks.length);
+}
+
 export function Tasks(c: Ctx) {
   const tab = c.sub === 'unassigned' ? 'unassigned' : c.sub === 'done' ? 'done' : 'everyone';
   const [adding, setAdding] = useState(false);
@@ -738,11 +747,14 @@ export function Tasks(c: Ctx) {
         <section className="panel" aria-labelledby="t-un">
           <PanelHead id="t-un" title="Free to pick up" count={free.length} />
           <p className="panel-note">{c.actor.role === 'lead' ? 'Give one to someone, or start it in Claude with the command.' : 'Take one here, or start it in Claude with the command.'}</p>
-          {free.length ? (
-            <ul className="rows tasks">
-              {free.map((t) => <TaskItem key={t.number} t={t} c={c} extra={<CopyCmd text={`Start #${t.number} with crew`} />} />)}
-            </ul>
-          ) : <p className="empty">{filtering ? 'No free task matches.' : 'Every task has someone.'}</p>}
+          {free.length ? freeByPhase(free, c.data.phases).map((g) => (
+            <div key={g.key} className="phase-group">
+              <h3>{g.title}{g.due && <span> · {daysUntil(g.due) < 0 ? 'deadline passed' : dueWord(g.due).replace('Due', 'deadline')}</span>}</h3>
+              <ul className="rows tasks">
+                {g.tasks.map((t) => <TaskItem key={t.number} t={t} c={c} extra={<CopyCmd text={`Start #${t.number} with crew`} />} />)}
+              </ul>
+            </div>
+          )) : <p className="empty">{filtering ? 'No free task matches.' : 'Every task has someone.'}</p>}
         </section>
       )}
       {tab === 'done' && (

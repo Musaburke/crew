@@ -1160,3 +1160,7 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .people-list .icon-btn:focus-visible { outline: 2px solid var(--main); outline-offset: 1px; }
 .people-line { margin: 10px 0 0; color: var(--muted); font-size: 0.8125rem; }
 .thread-words .thread-context { color: #cfd1d6; }
+/* Free tasks, grouped by phase in plan order. */
+.phase-group + .phase-group { margin-top: 18px; }
+.phase-group h3 { margin: 14px 0 6px; font-size: var(--step-small); font-weight: 600; color: var(--ink); }
+.phase-group h3 span { color: var(--muted); font-weight: 500; }
