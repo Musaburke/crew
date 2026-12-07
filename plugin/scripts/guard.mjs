@@ -24,7 +24,7 @@ export function decide(input, ctx) {
       // Quotes off, so sh -c 'git push origin main' reads as the push it is.
       const c = part.replace(/['"]/g, ' ').trim();
       if (!/\bgit\b/.test(c)) continue;
-      const sub = gitSub(c);
+      const sub = gitSub(part.trim());
       if (sub === 'push') {
         if (/--force(?!-with-lease|-if-includes)\b|--force$|\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)|\s\+\S/.test(c))
           return deny('No force-push. To rewrite your own branch use --force-with-lease, and never on a branch someone else uses.');
@@ -73,8 +73,44 @@ export function decide(input, ctx) {
 }
 
 /** The git subcommand in a simple command ("git -C x log --grep commit" gives "log"), or null. */
+/** The folder a shell command's git work really runs in: after any leading `cd X`, and `git -C X`. Claude often runs
+ * `cd /other/repo && git commit` from a session opened in another repo, so the session's folder is the wrong one to
+ * judge. A folder it can't work out ($VAR, cd -, ~user) falls back to the session's folder. */
+/** Words of one simple command, with quotes honoured: cd "/a b" is two words. */
+function shellWords(s) {
+  const out = [];
+  for (const m of s.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+
+export function commandDir(cmd, cwd) {
+  let dir = cwd;
+  const known = (t) => t && !/[$`*?(){}]/.test(t) && !/^~[^/\\]/.test(t);
+  const at = (t) => path.resolve(dir, t.replace(/^~(?=[\\/]|$)/, os.homedir()));
+  for (const part of String(cmd).split(/&&|\|\||;|\n/)) {
+    const words = shellWords(part);
+    if ((words[0] === 'cd' || words[0] === 'pushd') && words.length <= 2) {
+      // A cd it can't follow (cd -, $VAR) goes back to the session's folder: the old, stricter answer.
+      dir = words.length === 1 ? os.homedir() : known(words[1]) && words[1] !== '-' ? at(words[1]) : cwd;
+      continue;
+    }
+    const g = words.findIndex((w) => w === 'git' || /[\\/]git(\.exe)?$/.test(w));
+    if (g < 0) continue;
+    for (let i = g + 1; i < words.length; i++) {
+      if (words[i] === '-C' && known(words[i + 1])) return at(words[i + 1]);
+      if (['-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'].includes(words[i])) { i++; continue; }
+      if (!words[i].startsWith('-')) break;
+    }
+    return dir;
+  }
+  return dir;
+}
+
 export function gitSub(c) {
-  const words = c.split(/\s+/);
+  // Quotes honoured first (git -C "a b" commit), then the quote-stripped words (sh -c 'git push ...').
+  return subOf(shellWords(c)) || subOf(c.replace(/['"]/g, ' ').trim().split(/\s+/));
+}
+function subOf(words) {
   let i = words.findIndex((w) => w === 'git' || /[\\/]git(\.exe)?$/.test(w));
   if (i < 0) return null;
   for (i++; i < words.length; i++) {
@@ -136,7 +172,15 @@ async function main() {
   for await (const chunk of process.stdin) raw += chunk;
   let input;
   try { input = JSON.parse(raw); } catch { return; }
-  const root = repoRoot(input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd());
+  const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  // A shell command is judged in the repo it runs in (after cd / git -C), not the one the session was opened in.
+  if (input.tool_name === 'Bash') {
+    // A folder that isn't there (yet) is judged by the nearest one that is, so it never slips past as "no repo".
+    let dir = commandDir(input.tool_input?.command || '', start);
+    while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+    input = { ...input, cwd: dir };
+  }
+  const root = repoRoot(input.cwd || start);
   if (!root) return;
   const cfg = loadConfig(root);
   if (!cfg || cfg.error) return;

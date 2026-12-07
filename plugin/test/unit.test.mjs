@@ -194,3 +194,20 @@ test('PR owner: always the author; the branch prefix counts only in test mode', 
   assert.equal(ownerOf(cfg, { headRefName: 'sami/3-x', author: { login: 'musa' } }, { test: true }), 'sami');
   assert.equal(ownerOf(cfg, { headRefName: 'stranger/3-x', author: { login: 'musa' } }, { test: true }), 'musa');
 });
+
+test('guard: a git command is judged in the repo it runs in (cd X && git, git -C X)', async () => {
+  const { commandDir } = await import('../scripts/guard.mjs');
+  const os = await import('node:os');
+  const A = '/work/a', B = '/work/b';
+  assert.equal(commandDir('git commit -m x', A), A);
+  assert.equal(commandDir(`cd ${B} && git commit -m x`, A), B);
+  assert.equal(commandDir(`cd "${B}" && git add . && git commit -m x`, A), B);
+  assert.equal(commandDir(`git -C ${B} commit -m x`, A), B);
+  assert.equal(commandDir(`cd ${B} && git -C ../c commit -m x`, A), '/work/c');
+  assert.equal(commandDir('cd sub && git commit', A), '/work/a/sub');
+  assert.equal(commandDir('cd ~/proj && git push', A), `${os.homedir()}/proj`);
+  // Folders it can't follow fall back to the session's own folder, never to "somewhere else".
+  assert.equal(commandDir(`cd ${B}; cd - ; git commit`, A), A);
+  assert.equal(commandDir('cd $REPO && git commit', A), A);
+  assert.equal(commandDir('echo hi', A), A);
+});
