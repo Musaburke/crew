@@ -116,6 +116,21 @@ export function parseConfig(text: string | null | undefined): CrewConfig | null 
   } catch { return null; }
 }
 
+/** crew.json's people plus the repo's live collaborators with write access, so someone a lead adds to the repo is on
+ * the team at once, with no crew.json change. People in crew.json keep their name and area; new ones show by login.
+ * When the whole list could be read (it needs push access, and stops at 50), people no longer on the repo drop out. */
+export function withCollaborators(cfg: CrewConfig, collaborators: any): CrewConfig {
+  const edges: any[] = collaborators?.edges;
+  if (!Array.isArray(edges)) return cfg;
+  const writers = edges.filter((e) => ['WRITE', 'MAINTAIN', 'ADMIN'].includes(e?.permission) && typeof e.node?.login === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(e.node.login)).map((e) => e.node.login as string);
+  if (!writers.length) return cfg;
+  const live = new Set(writers.map(lower));
+  const whole = edges.length < 50;
+  const people = cfg.people.filter((p) => !whole || live.has(lower(p.github)));
+  for (const login of writers) if (!people.some((p) => lower(p.github) === lower(login))) people.push({ name: login, github: login, area: undefined });
+  return { ...cfg, people };
+}
+
 /** Leads: crew.json's leads list, plus the repo's admins and maintainers. With no list (older setups), everyone on
  * the team is a lead. Names: a person's own profile name on the board wins over crew.json. */
 export function membersOf(cfg: CrewConfig, admins: Set<string> = new Set(), names: Map<string, string> = new Map()): Member[] {
@@ -142,7 +157,8 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   const me: string = data.viewer.login;
   const today = new Date(now - new Date(now).getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const problems: string[] = [];
-  const cfg = parseConfig(r.crew?.text);
+  const parsed = parseConfig(r.crew?.text);
+  const cfg = parsed && withCollaborators(parsed, r.collaborators);
   if (!cfg) problems.push('This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.');
   const inCfg = (l: string | null | undefined) => Boolean(l && cfg?.people.some((p) => lower(p.github) === lower(l)));
   // The crew board: the open issue labelled crew:board that a teammate opened. Notes and profiles live in its comments.

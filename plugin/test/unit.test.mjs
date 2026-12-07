@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { globToRegex, matchesAny, areaOf, issueFromBranch, branchFor } from '../scripts/lib.mjs';
+import { globToRegex, matchesAny, areaOf, issueFromBranch, branchFor, addCollaborators, isTeam } from '../scripts/lib.mjs';
 import { decide } from '../scripts/guard.mjs';
 import { checkState, issueOfPr, plannedFiles, findClashes, line } from '../scripts/status.mjs';
 import { findSecrets } from '../scripts/crew.mjs';
@@ -234,4 +234,14 @@ test('guard: Windows paths keep their backslashes', async () => {
   assert.deepEqual(shellWords('cd "C:\\Users\\me\\a b"'), ['cd', 'C:\\Users\\me\\a b']);
   assert.deepEqual(shellWords('cd a\\ b'), ['cd', 'a b']);
   assert.deepEqual(shellWords('echo "say \\"hi\\""'), ['echo', 'say "hi"']);
+});
+
+test('team: collaborators with write access join crew.json people; removed ones drop out only when the whole list was read', () => {
+  const cfg = () => ({ people: [{ name: 'Musa', github: 'Musaburke', area: 'site' }, { name: 'Old', github: 'gone' }] });
+  const a = addCollaborators(cfg(), { logins: ['musaburke', 'SayedM', '<x>'], whole: true });
+  assert.deepEqual(a.people, [{ name: 'Musa', github: 'Musaburke', area: 'site' }, { name: 'SayedM', github: 'SayedM' }]);
+  assert.equal(isTeam(a, 'sayedm'), true);
+  assert.equal(isTeam(a, 'gone'), false);
+  assert.equal(addCollaborators(cfg(), { logins: ['SayedM'], whole: false }).people.length, 3, 'a cut-off list removes nobody');
+  for (const none of [null, { logins: null }, { logins: [] }]) assert.equal(addCollaborators(cfg(), none).people.length, 2);
 });

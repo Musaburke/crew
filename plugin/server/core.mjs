@@ -1466,6 +1466,31 @@ function parseConfig(text) {
 		return null;
 	}
 }
+/** crew.json's people plus the repo's live collaborators with write access, so someone a lead adds to the repo is on
+* the team at once, with no crew.json change. People in crew.json keep their name and area; new ones show by login.
+* When the whole list could be read (it needs push access, and stops at 50), people no longer on the repo drop out. */
+function withCollaborators(cfg, collaborators) {
+	const edges = collaborators?.edges;
+	if (!Array.isArray(edges)) return cfg;
+	const writers = edges.filter((e) => [
+		"WRITE",
+		"MAINTAIN",
+		"ADMIN"
+	].includes(e?.permission) && typeof e.node?.login === "string" && /^[A-Za-z0-9-]{1,39}$/.test(e.node.login)).map((e) => e.node.login);
+	if (!writers.length) return cfg;
+	const live = new Set(writers.map(lower));
+	const whole = edges.length < 50;
+	const people = cfg.people.filter((p) => !whole || live.has(lower(p.github)));
+	for (const login of writers) if (!people.some((p) => lower(p.github) === lower(login))) people.push({
+		name: login,
+		github: login,
+		area: void 0
+	});
+	return {
+		...cfg,
+		people
+	};
+}
 /** Leads: crew.json's leads list, plus the repo's admins and maintainers. With no list (older setups), everyone on
 * the team is a lead. Names: a person's own profile name on the board wins over crew.json. */
 function membersOf(cfg, admins = /* @__PURE__ */ new Set(), names = /* @__PURE__ */ new Map()) {
@@ -1495,7 +1520,8 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	const me = data.viewer.login;
 	const today = (/* @__PURE__ */ new Date(now - new Date(now).getTimezoneOffset() * 6e4)).toISOString().slice(0, 10);
 	const problems = [];
-	const cfg = parseConfig(r.crew?.text);
+	const parsed = parseConfig(r.crew?.text);
+	const cfg = parsed && withCollaborators(parsed, r.collaborators);
 	if (!cfg) problems.push("This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.");
 	const inCfg = (l) => Boolean(l && cfg?.people.some((p) => lower(p.github) === lower(l)));
 	const boardIssue = (r.board?.nodes || []).find((i) => inCfg(i.author?.login)) || null;
@@ -2766,4 +2792,4 @@ async function planAt(gh, sha) {
 		throw e;
 	}
 }
-export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, cleanTag, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, stripMarkers, writeDue, writeTick };
+export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, cleanTag, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, stripMarkers, withCollaborators, writeDue, writeTick };

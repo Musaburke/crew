@@ -1,7 +1,7 @@
 // The dashboard's shared core (bundled into plugin/server/core.mjs) and the local server's safety checks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSnapshot, issuePatch, savePlan, GitHubError, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff } from '../server/core.mjs';
+import { buildSnapshot, withCollaborators, parseConfig, issuePatch, savePlan, GitHubError, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff } from '../server/core.mjs';
 import { buildHandoff, readScratch, unreadFrom, flush, queue, readOutbox } from '../scripts/notes.mjs';
 import { start } from '../server/serve.mjs';
 import { opener, readiness, hostedFor } from '../scripts/crew.mjs';
@@ -300,7 +300,7 @@ void github;
 test('round B: snapshot reads replies, deletes, reads, profiles, declines and admins', () => {
   const d = fixture();
   d.repository.viewerPermission = 'WRITE';
-  d.repository.collaborators = { edges: [{ permission: 'ADMIN', node: { login: 'cy' } }, { permission: 'WRITE', node: { login: 'ben' } }] };
+  d.repository.collaborators = { edges: [{ permission: 'WRITE', node: { login: 'ana' } }, { permission: 'ADMIN', node: { login: 'cy' } }, { permission: 'WRITE', node: { login: 'ben' } }] };
   d.repository.board.nodes[0].comments.nodes.push(
     comment(22, 'ben', `${marker('note', { kind: 'note', to: 'ana', reply: '20' })}\n@ana On it`, '2026-12-05T11:00:00Z', { reactions: { nodes: [{ databaseId: 5, user: { login: 'ana' } }, { databaseId: 6, user: { login: 'ben' } }] } }),
     comment(23, 'ben', `${marker('note', { kind: 'note', to: 'all', deleted: 1 })}\nDeleted.`, '2026-12-05T11:00:00Z', { editor: { login: 'ana' } }),
@@ -333,6 +333,31 @@ test('round B: the viewer’s own admin permission makes them a lead even withou
   d.repository.viewerPermission = 'ADMIN';
   d.repository.collaborators = null;
   assert.equal(buildSnapshot(d, repo, NOW).snap.team.find((p) => p.login === 'ben').role, 'lead');
+});
+
+test('team: a collaborator not in crew.json joins by login with no area; crew.json names and areas stay', () => {
+  const cfg = parseConfig(JSON.stringify({ people: [{ name: 'Musa', github: 'Musaburke', area: 'dashboard' }, { name: 'Old', github: 'gone-person' }] }));
+  const e = (login, permission = 'WRITE') => ({ permission, node: { login } });
+  const out = withCollaborators(cfg, { edges: [e('musaburke', 'ADMIN'), e('SayedM'), e('reader', 'READ'), e('triager', 'TRIAGE'), e('<x>'), { permission: 'WRITE' }] });
+  assert.deepEqual(out.people, [{ name: 'Musa', github: 'Musaburke', area: 'dashboard' }, { name: 'SayedM', github: 'SayedM', area: undefined }],
+    'removed from the repo: gone; read-only and bad logins: never added');
+  // No list (it needs push access), an empty one or one cut off at 50: nobody is removed.
+  assert.equal(withCollaborators(cfg, null), cfg);
+  assert.equal(withCollaborators(cfg, { edges: [] }), cfg);
+  const fifty = withCollaborators(cfg, { edges: Array.from({ length: 50 }, (_, i) => e(`p${i}`)) });
+  assert.equal(fifty.people.length, 52);
+});
+
+test('team: the snapshot shows a new collaborator as a member who can change things, and drops someone removed', () => {
+  const d = fixture();
+  d.repository.viewerPermission = 'WRITE';
+  d.repository.collaborators = { edges: [{ permission: 'ADMIN', node: { login: 'ana' } }, { permission: 'WRITE', node: { login: 'ben' } }, { permission: 'WRITE', node: { login: 'dee' } }] };
+  const { snap, raw } = buildSnapshot(d, repo, NOW);
+  const dee = snap.team.find((p) => p.login === 'dee');
+  assert.ok(dee, 'dee shows');
+  assert.deepEqual([dee.name, dee.role], ['dee', 'member']);
+  assert.ok(raw.config.people.some((p) => p.github === 'dee'), 'and counts as a teammate for changes');
+  assert.equal(snap.team.find((p) => p.login === 'cy'), undefined, 'cy left the repo');
 });
 
 test('round B: writeTick changes one line only', () => {

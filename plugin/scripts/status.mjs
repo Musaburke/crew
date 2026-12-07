@@ -1,6 +1,6 @@
 // Collects what everyone is doing from GitHub and git, finds clashes, and renders it as text.
 // Used by the session-start hook, the status line (through the cache), /crew:status and the CLI.
-import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, FENCE_START, FENCE_END } from './lib.mjs';
+import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, addCollaborators, FENCE_START, FENCE_END } from './lib.mjs';
 import { readUnread } from './notes.mjs';
 
 const LIMIT = 100;
@@ -105,6 +105,17 @@ function gh(args, root, timeout = 12000) {
   return runAsync('gh', args, { cwd: root, timeout }).then(parseJson);
 }
 
+/** The repo's collaborators with write access, read at most once an hour (one REST call, never GraphQL) into
+ * collaborators.json, and added to this run's team. It needs push access: without it nothing changes. */
+export async function refreshCollaborators(root, repo, cfg) {
+  const cached = readCache(root, 'collaborators.json');
+  if (cached && cached.repo === repo && Date.now() - cached.at < 3600000) return;
+  const list = await gh(['api', `repos/${repo}/collaborators?per_page=100`, '--jq', '[.[] | {login, role: .role_name}]'], root);
+  const logins = Array.isArray(list) ? list.filter((c) => ['admin', 'maintain', 'write'].includes(c?.role)).map((c) => c.login) : null;
+  writeCache(root, 'collaborators.json', { at: Date.now(), repo, logins, whole: Array.isArray(list) && list.length < 100 });
+  if (logins) addCollaborators(cfg, { logins, whole: list.length < 100 });
+}
+
 /** Gather everything. Never throws: problems end up in status.problems. */
 export async function collect(root, { fetch = true } = {}) {
   const cfg = loadConfig(root);
@@ -123,6 +134,7 @@ export async function collect(root, { fetch = true } = {}) {
   status.main = main;
   status.repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
   if (!status.me) return status;
+  await refreshCollaborators(root, status.repo, cfg);
 
   const [prs, doing, upNext, unreviewed, merged, unread] = await Promise.all([
     gh(['pr', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', PR_FIELDS], root, 20000),
