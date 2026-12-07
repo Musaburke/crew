@@ -301,7 +301,7 @@ test('server: refuses a wrong key, host or origin before touching GitHub', async
 test('opener: the right browser command on every system', () => {
   const u = 'http://127.0.0.1:1/app?k=a&b=c';
   assert.deepEqual(opener(u, { platform: 'darwin' }), ['open', [u]]);
-  assert.deepEqual(opener(u, { platform: 'win32' }), ['cmd', ['/c', 'start', '""', u]]);
+  assert.deepEqual(opener(u, { platform: 'win32' }), ['rundll32', ['url.dll,FileProtocolHandler', u]]);
   assert.deepEqual(opener(u, { platform: 'linux', wsl: true, has: () => true }), ['wslview', [u]]);
   assert.deepEqual(opener(u, { platform: 'linux', wsl: true, has: () => false }), ['cmd.exe', ['/c', 'start', '""', 'http://127.0.0.1:1/app?k=a^&b=c']]);
   assert.deepEqual(opener(u, { platform: 'linux', wsl: false, has: () => true }), ['xdg-open', [u]]);
