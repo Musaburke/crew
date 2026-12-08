@@ -6,10 +6,12 @@ import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, p
 import { seal, unseal, type Session } from './session';
 import { appJwt } from './jwt';
 import { snapCache } from './cache';
-import { Live } from './live';
+import { Live, Refresher } from './live';
+import { MAX_SESSION, UA, refreshSession, tokenFrom } from './auth';
+import { memo, readState, tokenKey } from './refresh';
 import { signed, repoOf } from './webhook';
 
-export { Live };
+export { Live, Refresher };
 
 export interface Env {
   ASSETS: Fetcher;
@@ -23,6 +25,8 @@ export interface Env {
   SESSION_KEY: string;
   /** Live updates (live.ts): one room per repo, and the secret GitHub signs its webhooks with. */
   LIVE?: DurableObjectNamespace<Live>;
+  /** One refresh per GitHub refresh token, across every Worker instance (refresh.ts). */
+  REFRESH?: DurableObjectNamespace<Refresher>;
   WEBHOOK_SECRET?: string;
 }
 
@@ -39,9 +43,6 @@ const SECURITY: Record<string, string> = {
 const COOKIE = '__Host-crew';
 const STATE = '__Host-crew-state';
 const REPO_RE = /^([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})$/;
-const UA = 'crew-dashboard';
-// Hosted: a 30-day cap on a sign-in, however often GitHub refreshes the token underneath.
-const MAX_SESSION = 30 * 86400;
 
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...SECURITY, ...extra } });
@@ -66,18 +67,6 @@ async function limited(lim: Env['AUTH_LIMIT'], key: string) {
 const randomHex = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
 const parseRepo = (v: string | null) => { const m = REPO_RE.exec(v || ''); return m ? { owner: m[1], name: m[2] } : null; };
 
-/** GitHub's OAuth endpoints for the App: a code or a refresh token, swapped for a user token. */
-async function tokenFrom(env: Env, params: Record<string, string>): Promise<Session | null> {
-  const res = await fetch('https://github.com/login/oauth/access_token', {
-    method: 'POST',
-    headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': UA },
-    body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, ...params }),
-  });
-  const t: any = await res.json().catch(() => null);
-  if (!res.ok || !t?.access_token) return null;
-  const now = Math.floor(Date.now() / 1000);
-  return { a: t.access_token, r: t.refresh_token || '', e: t.expires_in ? now + Number(t.expires_in) : now + 8 * 3600, re: t.refresh_token_expires_in ? now + Number(t.refresh_token_expires_in) : now + MAX_SESSION, l: '', s: now };
-}
 const ghUser = async (token: string, path: string) => {
   const res = await fetch(`https://api.github.com${path}`, { headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': UA } });
   if (!res.ok) throw new GitHubError(res.status === 401 ? 'Your GitHub sign-in has expired.' : 'GitHub did not answer. Try again in a moment.', res.status);
@@ -91,11 +80,16 @@ async function session(req: Request, env: Env): Promise<{ s: Session; set?: stri
   if (!s || now - s.s > MAX_SESSION) return null;
   if (s.e - now > 300) return { s };
   if (!s.r || s.re < now) return null;
-  const fresh = await tokenFrom(env, { grant_type: 'refresh_token', refresh_token: s.r });
-  if (!fresh) return null;
-  const next = { ...fresh, l: s.l, s: s.s };
-  return { s: next, set: cookie(COOKIE, await seal(env.SESSION_KEY, next), MAX_SESSION) };
+  // One refresh per refresh token, shared by every tab asking at once (refresh.ts): the token is single use.
+  const key = await tokenKey(s.r);
+  const sealed = await refreshing(key, async () => {
+    if (env.REFRESH) { try { return await env.REFRESH.get(env.REFRESH.idFromName(key)).refresh(readCookie(req, COOKIE)); } catch { /* fall back below */ } }
+    return refreshSession(env, s);
+  });
+  const next = sealed ? await unseal(env.SESSION_KEY, sealed) : null;
+  return next ? { s: next, set: cookie(COOKIE, sealed!, MAX_SESSION) } : null;
 }
+const refreshing = memo<string | null>();
 
 // Finished snapshots only: see cache.ts for why an unfinished read is never shared between requests.
 const snaps = snapCache<any>();
@@ -207,7 +201,7 @@ async function auth(req: Request, env: Env, url: URL): Promise<Response> {
   }
 
   if (url.pathname === '/auth/callback') {
-    const [want, backRaw = ''] = readCookie(req, STATE).split('.');
+    const [want, backRaw] = readState(readCookie(req, STATE));
     const clear = cookie(STATE, '', 0);
     const code = url.searchParams.get('code') || '';
     const given = url.searchParams.get('state') || '';
