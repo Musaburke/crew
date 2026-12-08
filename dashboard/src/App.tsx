@@ -472,7 +472,7 @@ export function App() {
     notes: { n: notesForMe(notes, tasks).length, tone: 'accent' },
   };
   const navItem = (p: Page) => (
-    <a key={p} href={`#${p}`} className="nav-item" role="listitem" aria-current={route.page === p ? 'page' : undefined}>
+    <a key={p} href={`#${p}`} className="nav-item" aria-current={route.page === p ? 'page' : undefined}>
       <Icon name={p} />
       <span>{TITLES[p]}</span>
       {counts[p] && counts[p]!.n > 0 && <span className={`pill${counts[p]!.tone ? ' ' + counts[p]!.tone : ''}`}>{counts[p]!.n}</span>}
@@ -543,7 +543,7 @@ export function App() {
             {GROUPS.map(([label, items]) => (
               <div key={label} className="nav-group">
                 <p className="nav-label" id={`g-${label}`}>{label}</p>
-                <div role="list" aria-labelledby={`g-${label}`}>{items.map(navItem)}</div>
+                <div aria-labelledby={`g-${label}`}>{items.map(navItem)}</div>
               </div>
             ))}
           </nav>
@@ -599,7 +599,7 @@ export function App() {
                 <span className="repo-change">Switch</span>
               </a>
             )}
-            <div role="list">{(['plan', 'members', 'notes', 'history', 'settings', 'how'] as Page[]).map(navItem)}</div>
+            <div>{(['plan', 'members', 'notes', 'history', 'settings', 'how'] as Page[]).map(navItem)}</div>
             <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}{live && <button type="button" className="tour-again" onClick={() => { setMore(false); setProfile(true); }}>Your profile</button>}</div>
           </div>
         </>

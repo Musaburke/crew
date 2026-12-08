@@ -60,9 +60,9 @@ function TeamMap({ main, go }: { main: string; go: Go }) {
           const linked = !current || current.a === p.login || current.b === p.login;
           return (
             <g key={p.login} className={`node${linked ? '' : ' dim'}`} transform={`translate(${pos[i].x},${pos[i].y})`} tabIndex={0} role="link"
-              aria-label={`${p.name}: ${p.issue ? p.issue.title : 'not on a task'}. Open their card.`} onClick={() => go(`members/${p.login}`)} onKeyDown={(e) => { if (e.key === 'Enter') go(`members/${p.login}`); }}>
+              aria-label={`${p.login === ME ? `${p.name} (you)` : p.name} ${[p.area, p.issue && `#${p.issue.number}`].filter(Boolean).join(' · ')}: ${p.issue ? p.issue.title : 'not on a task'}. Open their card.`} onClick={() => go(`members/${p.login}`)} onKeyDown={(e) => { if (e.key === 'Enter') go(`members/${p.login}`); }}>
               <circle r="38" fill={`color-mix(in oklab, ${c} 22%, #121214)`} stroke={c} strokeWidth="2" />
-              <text className="node-initial" y="8" textAnchor="middle">{p.name[0]}</text>
+              <text className="node-initial" y="8" textAnchor="middle" aria-hidden="true">{p.name[0]}</text>
               <text className="node-name" y="62" textAnchor="middle">{p.login === ME ? `${p.name} (you)` : p.name}</text>
               <text className="node-meta" y="82" textAnchor="middle">{[p.area, p.issue && `#${p.issue.number}`].filter(Boolean).join(' · ')}</text>
             </g>

@@ -1157,9 +1157,10 @@ function MiniCard({ c, t }: { c: Ctx; t: Task }) {
   // Leads drag open tasks between phases. The phase menu on each task does the same with a keyboard or on a phone.
   const drag = c.actor.role === 'lead' && t.state !== 'done' && !isNew(t);
   return (
-    <button type="button" draggable={drag || undefined} onDragStart={drag ? (e) => { e.dataTransfer.setData('text/x-crew-task', String(t.number)); e.dataTransfer.effectAllowed = 'move'; } : undefined} className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} disabled={isNew(t)} onClick={() => c.openTask(t.number)} aria-label={`${taskNo(t)} ${t.title}, ${t.assignee ? nameOf(t.assignee) : 'nobody yet'}, ${t.state === 'done' ? 'done' : dueWord(t.due)}${t.level ? `, ${levelWord[t.level].toLowerCase()}` : ''}. Open details.`}>
+    <button type="button" draggable={drag || undefined} onDragStart={drag ? (e) => { e.dataTransfer.setData('text/x-crew-task', String(t.number)); e.dataTransfer.effectAllowed = 'move'; } : undefined} className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} disabled={isNew(t)} onClick={() => c.openTask(t.number)}>
       <span className="mini-state" aria-hidden="true">{stateIcon(t)}</span>
       <span className="mini-words"><b>{taskNo(t)} {t.title} <LevelTag level={t.level} /></b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
+      <span className="sr-only">. Open details.</span>
     </button>
   );
 }
@@ -1305,7 +1306,7 @@ function NoteCard({ n, c, replies, sent, onOpen }: { n: Note; c: Ctx; replies: N
         )}
       </>}
       {last && (
-        <button type="button" className="last-reply" onClick={() => onOpen()} aria-label={`Open the thread: ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}`}>
+        <button type="button" className="last-reply" onClick={() => onOpen()}>
           <Avatar login={last.who} main={c.main} size={22} />
           <span className="last-words"><b>{whoWrote(last)}</b> {last.deleted ? <i>{goneWord(last)}</i> : [last.title, last.text].filter(Boolean).join(' ')}</span>
           <span className="last-count">{replies.length === 1 ? 'Open thread' : `All ${replies.length} replies`}</span>
