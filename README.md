@@ -79,7 +79,7 @@ Each is also a slash command (`/crew:status`), and teammates without Claude Code
 
 ## Dashboard
 
-Say "open the dashboard" and Claude opens it in your browser: Overview, your tasks, every task by person, pull requests, the plan as a roadmap, members and how their work overlaps, notes and history. Changes you make there (who has a task, dates, phases, the written plan for leads, new tasks, notes, accepting a handover) go straight to GitHub as you, so everyone sees the same thing.
+Say "open the dashboard" and Claude opens it in your browser: Overview, your tasks, every task by person, pull requests, the plan as a roadmap, ideas for later, members and how their work overlaps, notes, history and settings. Changes you make there (who has a task, dates, phases, the written plan for leads, new tasks, notes, accepting a handover) go straight to GitHub as you, so everyone sees the same thing.
 
 - **On your computer** by default: a local server signed in as you (through gh, or crew's own sign-in). No token leaves your machine.
 - **Hosted, on any device** once a repo admin installs the [crew dashboard GitHub App](https://github.com/apps/crew-dashboard/installations/new) on the repo (once, only that repo). Then "open the dashboard" opens https://crew-dashboard.muburke07.workers.dev, everyone signs in with GitHub, and phones can add it to the Home Screen. It acts as each person with their own GitHub access, sees only repos the App is installed on, and stores nothing on the server: the sign-in lives in an encrypted cookie in your browser, and signing out revokes it.
@@ -92,7 +92,10 @@ Say "open the dashboard" and Claude opens it in your browser: Overview, your tas
 - Each task has a Talk box: messages there are ordinary notes about the task, so they also show in Notes (one inbox). Leads can drag tasks between phases on the Plan page.
 - The tour runs on a sample team, so every page has something to show, then brings you back to your own dashboard.
 - Leads can rename a phase, move its deadline or remove it from the Plan page (its tasks stay, with no phase). Saving the plan or changing a phase offers Undo.
-- On a keyboard, press `?` for shortcuts: `1` to `8` open the pages, `/` searches tasks.
+- On a keyboard, press `?` for shortcuts: `1` to `9` and `0` open the pages, `/` searches tasks.
+- Ideas are things the team might do later: anyone adds or backs one, and a lead turns it into a task.
+- Settings lets a lead change after how many quiet days work counts as stale, and the check commands, in `crew.json`.
+- Tap any group's heading to fold it; it stays folded.
 - GitHub is the only store: tasks are issues, phases are milestones, notes are comments on a pinned "crew board" issue.
 - Every change is checked against the team's rules again on fresh GitHub data before it's written, so nobody overwrites someone else's change.
 - Leads (`leads` in `crew.json`) can hand out any task and change the plan; everyone else changes their own work.
