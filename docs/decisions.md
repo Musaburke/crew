@@ -2,6 +2,11 @@
 
 Newest first. One entry per decision: date, who, what, why. Claude adds to this when finishing a task.
 
+## 2026-12-08: Bug reports about crew, as you or anonymously
+- **Who:** Musa (with Claude)
+- **What:** `crew report` and the report skill (#105). Claude writes a bug report with crew's version, the OS, Node and the error. crew removes home paths, absolute paths, emails, secret-looking strings, and the repo's name, owner, team logins and the git user's name. It prints exactly what would be sent and sends nothing until a second run with `--send`. Under your name, the report is an issue on Musaburke/crew. With `--anonymous`, the hosted Worker's `/api/report` files it as the crew App. Its token is limited to crew's repo with issues:write only. The route refuses browsers (any Origin or Sec-Fetch-Site), takes only one strict JSON shape of up to 8 KB, and builds the issue text itself: no @mentions, no hidden comments. It is limited to 3 reports a minute per address. It fails closed: if the limiter is missing, nothing is filed.
+- **Why:** People hit bugs in crew inside other repos, where opening an issue is a context switch and may show their name or project. Scrubbing and the preview mean nothing private leaves without the person seeing it. The fixed repo and token scope mean the endpoint can't be used to write anywhere else.
+
 ## 2026-12-08: Ideas are issues labelled idea, in their own list
 - **Who:** Musa (with Claude)
 - **What:** An idea is an issue with the `idea` label and no phase, owner or date (#107). The dashboard has an Ideas page. Anyone on the team adds an idea, and teammates back it with a 👍 (a reaction on the issue). The list shows most backed first. There is no approval step. A lead presses "Make it a task": the New task form opens filled in, and the same issue becomes the task. The idea label comes off, and the phase, owner and date go on. "Not doing" closes it as not planned with a comment. A lead closing someone else's idea must give a reason. Ideas never show in Tasks, the Plan, Up next or status. `crew start` refuses an idea for a member. For a lead, it takes the label off.

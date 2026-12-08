@@ -10,6 +10,7 @@ import { Live, Refresher } from './live';
 import { MAX_SESSION, UA, refreshSession, tokenFrom } from './auth';
 import { readState, tokenKey } from './refresh';
 import { signed, repoOf, readCapped } from './webhook';
+import { parseReport, fileReport, REPORT_MAX_BYTES } from './report';
 
 export { Live, Refresher };
 
@@ -17,6 +18,8 @@ export interface Env {
   ASSETS: Fetcher;
   AUTH_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> };
   API_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> };
+  /** Anonymous bug reports: a few a minute per address. */
+  REPORT_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> };
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
   GITHUB_APP_ID: string;
@@ -110,6 +113,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   const origin = req.headers.get('origin');
   const site = req.headers.get('sec-fetch-site');
   if (url.pathname === '/api/live') return live(req, env, url, origin);
+  if (url.pathname === '/api/report') return report(req, env);
   if (url.pathname !== '/api/installed') {
     if (req.headers.get('x-crew') !== '1' || (origin && origin !== url.origin) || (site && site !== 'same-origin')) return json({ error: 'Not from the dashboard.' }, 403);
   }
@@ -255,6 +259,28 @@ async function live(req: Request, env: Env, url: URL, origin: string | null): Pr
   // A sign-in refreshed just now must reach the browser: GitHub's refresh token is single use.
   if (!got.set || res.status !== 101) return res;
   return new Response(null, { status: 101, webSocket: res.webSocket, headers: { 'set-cookie': got.set } });
+}
+
+/** An anonymous bug report from `crew report --anonymous` (a terminal, never a web page). Fails closed: without the
+ * report limiter nothing is filed. Small JSON only; the issue text is built on the server, on crew's own repo only. */
+async function report(req: Request, env: Env): Promise<Response> {
+  if (req.method !== 'POST') return json({ error: 'Send a report with POST.' }, 405);
+  // Browsers say where a request comes from; crew's CLI doesn't. A web page can't file reports for someone.
+  if (req.headers.get('origin') || req.headers.get('sec-fetch-site')) return json({ error: 'Reports come from crew in a terminal.' }, 403);
+  if (!(req.headers.get('content-type') || '').startsWith('application/json')) return json({ error: 'Send JSON.' }, 415);
+  if (!env.REPORT_LIMIT) return json({ error: 'Anonymous reports are off right now. Report it on GitHub instead.' }, 503);
+  let ok = false;
+  try { ok = (await env.REPORT_LIMIT.limit({ key: ip(req) })).success; } catch { ok = false; }
+  if (!ok) return json({ error: 'Too many reports from here. Wait a minute and try again.' }, 429);
+  if (Number(req.headers.get('content-length') || 0) > REPORT_MAX_BYTES) return json({ error: 'That report is too long.' }, 413);
+  const raw = await readCapped(req.body, REPORT_MAX_BYTES);
+  if (!raw) return json({ error: 'That report is too long.' }, 413);
+  let body: unknown = null;
+  try { body = JSON.parse(new TextDecoder().decode(raw)); } catch { /* refused below */ }
+  const r = parseReport(body);
+  if (!r) return json({ error: 'That report isn’t in the shape crew sends (say what happened in 10 to 2000 characters).' }, 400);
+  try { return json({ url: await fileReport(r, await appJwt(env.GITHUB_APP_ID, env.GITHUB_APP_KEY), UA) }, 201); }
+  catch (e) { return json({ error: e instanceof Error ? e.message : 'Couldn’t file the report.' }, 502); }
 }
 
 /** The events that change what the board shows. Anything else (and GitHub's ping) wakes nothing. */
