@@ -1,7 +1,7 @@
 // The dashboard's shared core (bundled into plugin/server/core.mjs) and the local server's safety checks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSnapshot, withCollaborators, parseConfig, issuePatch, savePlan, GitHubError, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff } from '../server/core.mjs';
+import { buildSnapshot, withCollaborators, parseConfig, issuePatch, savePlan, GitHubError, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff, settingsOf } from '../server/core.mjs';
 import { buildHandoff, readScratch, unreadFrom, flush, queue, readOutbox } from '../scripts/notes.mjs';
 import { start } from '../server/serve.mjs';
 import { opener, readiness, hostedFor, appOn, appMissing } from '../scripts/crew.mjs';
@@ -802,4 +802,130 @@ test('snapshot: main\'s check state comes from the same request', () => {
   assert.equal(at('FAILURE'), 'failing');
   assert.equal(at('ERROR'), 'failing');
   assert.equal(at(null), undefined, 'no checks, no field');
+});
+
+// ---- team settings (crew.json) ----
+const ON = { issue: true, area: false, shared: true, secrets: true, tests: true };
+/** A GitHub with crew.json on main: `file` is what the contents API gives, `put` what a save answers. */
+function settingsGitHub(viewer, { file = crew, put = null, mutate } = {}) {
+  const data = fixture();
+  data.viewer.login = viewer;
+  if (mutate) mutate(data);
+  const writes = [];
+  return {
+    writes,
+    gh: {
+      graphql: async () => data,
+      rest: async (method, path, body) => {
+        if (method === 'GET' && path.startsWith('contents/crew.json')) return { sha: 'abc', content: Buffer.from(file).toString('base64') };
+        if (method === 'GET' && path.startsWith('git/ref/heads/')) return { object: { sha: 'head1' } };
+        writes.push([method, path, body]);
+        if (put && method === 'PUT') throw put;
+        return { number: 55 };
+      },
+    },
+  };
+}
+const sent = (w) => JSON.parse(Buffer.from(w[2].content, 'base64').toString());
+
+test('crew.json is reachable for reading and saving, and no other repo file is', () => {
+  assert.ok(allowed('GET', 'contents/crew.json?ref=main'));
+  assert.ok(allowed('PUT', 'contents/crew.json'));
+  for (const p of ['contents/crew.json.bak', 'contents/x/crew.json', 'contents/crew.json/../package.json']) assert.equal(allowed('PUT', p), false, p);
+  assert.equal(allowed('DELETE', 'contents/crew.json'), false);
+  assert.ok(allowed('POST', 'git/refs', { ref: 'refs/heads/crew-settings-ana-abc', sha: 'x' }));
+  assert.equal(allowed('POST', 'git/refs', { ref: 'refs/heads/main', sha: 'x' }), false);
+  assert.equal(allowed('POST', 'git/refs', { ref: 'refs/tags/crew-settings-x', sha: 'x' }), false);
+});
+
+test('settings are read from crew.json with crew check\'s own defaults', () => {
+  assert.deepEqual(settingsOf({}), { staleDays: 2, checks: ON });
+  assert.deepEqual(settingsOf({ staleDays: 5, areas: { site: ['src/**'] }, checks: { tests: false, secrets: 'no' } }), { staleDays: 5, checks: { ...ON, area: true, tests: false } });
+  assert.equal(settingsOf({ staleDays: 999 }).staleDays, 2);
+  assert.equal(settingsOf(null).staleDays, 2);
+  const snap = buildSnapshot(fixture(), repo, NOW).snap;
+  assert.deepEqual(snap.settings, { staleDays: 2, checks: ON });
+});
+
+test('parseAction takes settings in exactly one shape', () => {
+  const good = { name: 'setSettings', settings: { staleDays: 3, checks: ON } };
+  assert.deepEqual(parseAction(good), good);
+  assert.equal(parseAction({ ...good, settings: { staleDays: 3, checks: ON, leads: ['mallory'] } }), null, 'no other keys ride along');
+  assert.equal(parseAction({ ...good, settings: { staleDays: 3, checks: { ...ON, extra: true } } }), null);
+  assert.equal(parseAction({ ...good, settings: { staleDays: 2.5, checks: ON } }), null);
+  assert.equal(parseAction({ ...good, settings: { staleDays: 3, checks: { ...ON, tests: 'yes' } } }), null);
+  assert.equal(parseAction({ ...good, base: { staleDays: 3 } }), null);
+});
+
+test('only a lead changes settings, and only staleDays and checks are written', async () => {
+  const want = { staleDays: 4, checks: { ...ON, area: true } };
+  let { gh, writes } = settingsGitHub('ben');
+  let out = await perform(gh, repo, { name: 'setSettings', settings: want, base: { staleDays: 2, checks: ON } });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /Only a lead/);
+  assert.equal(writes.length, 0, 'a member writes nothing');
+
+  ({ gh, writes } = settingsGitHub('ana'));
+  out = await perform(gh, repo, { name: 'setSettings', settings: want, base: { staleDays: 2, checks: ON } });
+  assert.equal(out.ok, true, out.error);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][1], 'contents/crew.json');
+  assert.equal(writes[0][2].sha, 'abc', 'saved against the version just read');
+  assert.match(writes[0][2].message, /^Team settings: work counts as stale after 4 days, crew check now asks for staying in your area/);
+  const saved = sent(writes[0]);
+  assert.deepEqual(saved, { ...JSON.parse(crew), staleDays: 4, checks: want.checks }, 'people and leads untouched');
+});
+
+test('a settings save is checked again against crew.json as GitHub has it now', async () => {
+  const want = { staleDays: 4, checks: ON };
+  const base = { staleDays: 2, checks: ON };
+  // ana was a lead when the board was read, but crew.json on main no longer says so.
+  let { gh, writes } = settingsGitHub('ana', { file: JSON.stringify({ ...JSON.parse(crew), leads: ['cy'] }) });
+  let out = await perform(gh, repo, { name: 'setSettings', settings: want, base });
+  assert.match(out.error, /Only a lead/);
+  assert.equal(writes.length, 0);
+  // A teammate changed the settings since the page loaded.
+  ({ gh, writes } = settingsGitHub('ana', { file: JSON.stringify({ ...JSON.parse(crew), staleDays: 7 }) }));
+  out = await perform(gh, repo, { name: 'setSettings', settings: want, base });
+  assert.match(out.error, /changed the settings/);
+  assert.equal(writes.length, 0);
+  // Broken JSON on main is never overwritten.
+  ({ gh, writes } = settingsGitHub('ana', { file: '{ nope' }));
+  out = await perform(gh, repo, { name: 'setSettings', settings: want, base });
+  assert.match(out.error, /isn’t valid JSON/);
+  assert.equal(writes.length, 0);
+  // The page's own copy is stale: refused before any read of the file.
+  ({ gh, writes } = settingsGitHub('ana'));
+  out = await perform(gh, repo, { name: 'setSettings', settings: want, base: { staleDays: 9, checks: ON } });
+  assert.match(out.error, /changed the settings/);
+});
+
+test('turning a check off asks first; a protected main gets a pull request instead', async () => {
+  const off = { staleDays: 2, checks: { ...ON, secrets: false } };
+  let { gh, writes } = settingsGitHub('ana');
+  let out = await perform(gh, repo, { name: 'setSettings', settings: off });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /no longer be checked for no secrets/);
+  assert.equal(writes.length, 0);
+
+  ({ gh, writes } = settingsGitHub('ana', { put: new GitHubError('protected', 409) }));
+  await assert.rejects(perform(gh, repo, { name: 'setSettings', settings: off }, { confirmed: true }), /changed crew.json/, 'a conflicting save on main is refused, not retried on a branch');
+  assert.equal(writes.filter((w) => w[1] === 'git/refs').length, 0);
+
+  let calls = 0;
+  ({ gh, writes } = settingsGitHub('ana'));
+  const rest = gh.rest;
+  gh.rest = async (m, p, b) => { if (m === 'PUT' && p === 'contents/crew.json' && b.branch === 'main' && !calls++) throw new GitHubError('protected', 403); return rest(m, p, b); };
+  out = await perform(gh, repo, { name: 'setSettings', settings: off }, { confirmed: true });
+  assert.equal(out.ok, true, out.error);
+  assert.match(out.warning, /pull request \(#55\)/);
+  const ref = writes.find((w) => w[1] === 'git/refs');
+  assert.match(ref[2].ref, /^refs\/heads\/crew-settings-ana-/);
+  assert.equal(writes.find((w) => w[1] === 'pulls')[2].base, 'main');
+});
+
+test('undoing a settings change puts the old ones back, checked against the new', () => {
+  const before = { tasks: [], notes: [], phases: [], settings: { staleDays: 2, checks: ON } };
+  const after = { ...before, settings: { staleDays: 5, checks: ON } };
+  assert.deepEqual(reverseOf({ name: 'setSettings', settings: after.settings }, before, after), { name: 'setSettings', settings: before.settings, base: after.settings });
 });

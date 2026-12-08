@@ -1,5 +1,5 @@
 // The shapes the dashboard shows. Filled from sample data in /demo, and from GitHub by snapshot.ts.
-import type { Note, Phase, Role, Task } from './logic';
+import type { Note, Phase, Role, Settings, Task } from './logic';
 
 export type State = 'working' | 'paused' | 'stale' | 'idle';
 export type Checks = 'passing' | 'running' | 'failing';
@@ -49,4 +49,8 @@ export interface Snapshot {
   problems: string[];
   /** main's latest checks, read in the same request as the rest (no extra GitHub call). */
   mainChecks?: 'passing' | 'running' | 'failing';
+  /** The team settings in crew.json (none until the repo has one). */
+  settings?: Settings;
+  /** GitHub's "Automatically delete head branches" setting, read in the same request. Only a repo admin can change it. */
+  deleteBranchOnMerge?: boolean;
 }

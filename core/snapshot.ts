@@ -1,7 +1,7 @@
 // Reads one repo from GitHub in a single GraphQL call and turns it into what the dashboard shows.
 // GitHub is the only store: issues are tasks, milestones are phases, comments with crew markers are notes and
 // requests. Who did something is always the GitHub author, never what a marker claims.
-import { andList, voidOffers, LEVELS, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
+import { andList, voidOffers, settingsOf, LEVELS, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
 import { login as bare, readChecklist, readDue, readMarker, readWith, stripChecklist, stripMarkers } from './markers';
 import type { Activity, Checks, Clash, Detail, DonePR, Person, PR, Snapshot } from './types';
 import type { GitHub, Repo } from './gh';
@@ -35,6 +35,7 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     viewerPermission
+    deleteBranchOnMerge
     collaborators(first: 50) { edges { permission node { login } } }
     board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } } }
     defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
@@ -377,10 +378,14 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   const snap: Snapshot = {
     repo, me: canon(me) || me, today, team: [...people.values()], tasks: voidOffers(tasks, { today, team: members, phases }), notes, phases, prs, donePrs, clashes, detail,
     activity: activity.slice(0, 40), planDoc: r.plan?.text || '', branches: (r.refs?.nodes || []).map((b: any) => b.name), board: boardIssue?.number ?? null, problems,
+    ...(cfg ? { settings: settingsOf(jsonOf(r.crew?.text)) } : {}),
+    ...(typeof r.deleteBranchOnMerge === 'boolean' ? { deleteBranchOnMerge: r.deleteBranchOnMerge } : {}),
     ...(mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state) ? { mainChecks: mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state)! } : {}),
   };
   return { snap, raw };
 }
+
+const jsonOf = (t: unknown) => { try { return JSON.parse(String(t)); } catch { return null; } };
 
 /** main's latest commit, from GitHub's rollup of its checks: passing, running or failing (none when it has no checks). */
 export function mainChecks(state: unknown): 'passing' | 'running' | 'failing' | null {
