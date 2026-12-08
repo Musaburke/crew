@@ -556,10 +556,10 @@ function ModalCard({ id, title, onClose, onSubmit, children, actions, wide = fal
         </div>
         {children}
         {asking
-          ? <div key="discard" className="form-actions discard" role="alert">
-              <p>Close without saving? What you typed is lost.</p>
+          ? <div key="discard" className="form-actions discard danger" role="alert">
+              <p><Icon name="alert" size={18} />Close without saving? What you typed is lost.</p>
               <button type="button" className="btn-quiet small" onClick={() => setAsking(false)} autoFocus>Keep editing</button>
-              <button type="button" className="btn small" onClick={onClose}>Discard</button>
+              <button type="button" className="btn small danger" onClick={onClose}>Discard</button>
             </div>
           : <div key="actions" className="form-actions">{actions}</div>}
       </form>
@@ -1003,7 +1003,7 @@ function PlanDoc({ c }: { c: Ctx }) {
       {draft !== null && (
         <ModalCard id="plan-card-title" title="Project plan" wide required={false} onClose={cancel} onSubmit={(e) => { e.preventDefault(); save(); }}
           actions={<>
-            <button type="button" className="btn-quiet small" onClick={cancel}>{discard ? 'Throw away changes?' : 'Cancel'}</button>
+            <button type="button" className={`btn-quiet small${discard ? ' danger' : ''}`} onClick={cancel}>{discard ? 'Throw away changes?' : 'Cancel'}</button>
             <button type="submit" className="btn small" title="Save (⌘ Enter)">Save plan</button>
           </>}>
           <label className="sr-only" htmlFor="plan-text">Project plan</label>

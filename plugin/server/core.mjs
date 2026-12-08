@@ -418,6 +418,7 @@ function setHelpers(tasks, n, input, actor, ctx, confirmed = false) {
 		confirm: `You stop helping on #${n} ${t.title}. ${nameIn(ctx, t.assignee)} can add you back.`
 	} : {
 		ok: false,
+		danger: true,
 		confirmTitle: `Take ${names(gone)} off #${n}?`,
 		confirmYes: "Take off",
 		confirm: `${names(gone)} ${gone.length === 1 ? "stops" : "stop"} helping on #${n} ${t.title}. You can add them back later.`
@@ -524,12 +525,14 @@ function assign(tasks, n, to, actor, ctx, confirmed = false) {
 	}
 	if (!inProgress && !confirmed && t.assignee !== null && t.assignee !== actor.login) return {
 		ok: false,
+		danger: true,
 		confirmTitle: `Take #${n} off ${from}?`,
 		confirmYes: to === null ? "Yes, make it free" : `Yes, give it to ${to === actor.login ? "me" : nameIn(ctx, to)}`,
 		confirm: to === null ? `${from} stops owning #${n} ${t.title}, and anyone can pick it up.` : `${from} stops owning #${n} ${t.title}, and ${to === actor.login ? "you take" : `${nameIn(ctx, to)} takes`} it over.`
 	};
 	if (inProgress && !confirmed) return {
 		ok: false,
+		danger: true,
 		confirmTitle: "Change who has this task?",
 		confirmYes: "Yes, change it",
 		confirm: to === null ? `${t.assignee === actor.login ? "You have" : `${from} has`} work in progress on #${n}. Unassigning pauses it, so whoever picks it up continues from the last handoff.` : `${from} has work in progress on #${n}. ${nameIn(ctx, to)} will continue from the last handoff, and the task is paused until they start.`
@@ -1220,6 +1223,7 @@ function removePhase(phases, tasks, n, actor, ctx, confirmed = false) {
 	const inIt = tasks.filter((t) => t.phase === n).length;
 	if (!confirmed) return {
 		ok: false,
+		danger: true,
 		confirmTitle: `Remove ${p.title}?`,
 		confirmYes: "Remove phase",
 		confirm: `${inIt ? `Its ${inIt === 1 ? "task stays" : `${inIt} tasks stay`}, with no phase, until you move ${inIt === 1 ? "it" : "them"}. ` : ""}This deletes its milestone on GitHub and can’t be undone.`
@@ -1341,6 +1345,7 @@ function setSettings(current, next, actor, ctx, base, confirmed = false) {
 	const off = CHECK_RULES.filter((k) => current.checks[k] && !next.checks[k]);
 	if (off.length && !confirmed) return {
 		ok: false,
+		danger: true,
 		confirm: `Pull requests will no longer be checked for ${andList(off.map((k) => CHECK_WORDS[k]))}, for everyone on the team. Turn ${off.length > 1 ? "these checks" : "this check"} off?`,
 		confirmTitle: `Turn off ${off.length > 1 ? "checks" : "a check"}?`,
 		confirmYes: "Turn off"

@@ -46,7 +46,8 @@ function readRoute(): { page: Page; sub?: string } {
 }
 
 type Toast = { id: number; text: string; tone?: 'error' | 'warn'; undo?: () => void };
-type Confirm = { title: string; message: string; yes: string; onYes: () => void };
+/** danger: can't be taken back, or lands on someone else's work or the whole team. Shown in red. */
+type Confirm = { title: string; message: string; yes: string; onYes: () => void; danger?: boolean };
 /** quiet: errors show by the field, not in a toast. confirmed: the person already said yes. base: the version an
  * undo is checked against. undo: this is an undo, so it doesn't offer another. */
 type ActOpts = { quiet?: boolean; confirmed?: boolean; base?: string; undo?: boolean };
@@ -251,7 +252,7 @@ export function App() {
     };
     const first = op(tasksRef.current, Boolean(opts.confirmed));
     if (!first.ok && first.confirm) {
-      setConfirm({ title: first.confirmTitle || 'Are you sure?', message: first.confirm, yes: first.confirmYes || 'Yes', onYes: () => apply(true) });
+      setConfirm({ title: first.confirmTitle || 'Are you sure?', message: first.confirm, yes: first.confirmYes || 'Yes', danger: first.danger, onYes: () => apply(true) });
       return null;
     }
     return apply(false);
@@ -319,7 +320,7 @@ export function App() {
   const act = (a: ActionInput, n?: number, opts: ActOpts = {}): string | null => {
     const board = (ts: Task[]) => ({ tasks: ts, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current });
     if (a.name === 'deleteNote' && !opts.confirmed) {
-      setConfirm({ title: 'Delete this note?', message: 'Everyone sees “Message deleted” in its place, and any replies stay.', yes: 'Delete', onYes: () => act(a, n, { ...opts, confirmed: true }) });
+      setConfirm({ title: 'Delete this note?', message: 'Everyone sees “Message deleted” in its place, and any replies stay. This can’t be undone.', yes: 'Delete', danger: true, onYes: () => act(a, n, { ...opts, confirmed: true }) });
       return null;
     }
     if (a.name === 'postNote' || a.name === 'deleteNote' || a.name === 'markRead' || a.name === 'react') return runNotes(a, opts);
@@ -341,7 +342,7 @@ export function App() {
     const before: Board = { tasks: tasksRef.current, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current, settings: settingsRef.current };
     const r = runAction(a, before, actor, lctx(), Boolean(opts.confirmed));
     if (!r.ok) {
-      if (r.confirm) { setConfirm({ title: r.confirmTitle || 'Are you sure?', message: r.confirm, yes: r.confirmYes || 'Yes', onYes: () => runBoard(a, { ...opts, confirmed: true }) }); return null; }
+      if (r.confirm) { setConfirm({ title: r.confirmTitle || 'Are you sure?', message: r.confirm, yes: r.confirmYes || 'Yes', danger: r.danger, onYes: () => runBoard(a, { ...opts, confirmed: true }) }); return null; }
       return r.error || 'Something is missing.';
     }
     if (r.unchanged) return null;
@@ -594,12 +595,12 @@ export function App() {
       {confirm && createPortal(
         <>
           <div className="modal-scrim" onClick={() => setConfirm(null)} />
-          <div ref={confirmRef} className="confirm glass" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
-            <h2 id="confirm-title">{confirm.title}</h2>
+          <div ref={confirmRef} className={`confirm glass${confirm.danger ? ' danger' : ''}`} role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+            <h2 id="confirm-title">{confirm.danger && <Icon name="alert" size={20} />}{confirm.title}</h2>
             <p id="confirm-text">{confirm.message}</p>
             <div className="form-actions">
               <button type="button" className="btn-quiet small" onClick={() => setConfirm(null)} autoFocus>Cancel</button>
-              <button type="button" className="btn small" onClick={() => { const c = confirm; setConfirm(null); c.onYes(); }}>{confirm.yes}</button>
+              <button type="button" className={`btn small${confirm.danger ? ' danger' : ''}`} onClick={() => { const c = confirm; setConfirm(null); c.onYes(); }}>{confirm.yes}</button>
             </div>
           </div>
         </>,

@@ -199,6 +199,7 @@ const section = (page, name) => page.locator('section.panel', { has: page.locato
   await page.click('#task-9 .editors .field-btn:not(.date) >> nth=0');
   await page.click('.listbox li:has-text("Amira")');
   check('lead: paused work asks first', await page.locator('.confirm').isVisible());
+  check('danger: taking someone’s work is red', (await page.locator('.confirm.danger').count()) === 1);
   await page.click('.confirm button:has-text("Yes, change it")');
   check('lead: assigned #9 to Amira', (await toast(page)).includes('#9'), await toast(page));
   await page.click('#task-9 .phase-field .field-btn');
@@ -271,6 +272,7 @@ for (const w of [1440, 390, 700]) {
   await page.click('button[aria-label="Change Launch beta"]');
   await page.click('form.task-card button:has-text("Remove phase")');
   check('phases: remove asks first', (await page.locator('.confirm').textContent()).includes('tasks stay, with no phase'));
+  check('danger: removing a phase is red', (await page.locator('.confirm.danger .btn.danger').count()) === 1);
   await page.click('.confirm button:has-text("Remove phase")');
   await page.waitForTimeout(300);
   check('phases: removed, its tasks wait under No phase', (await page.locator('h2:text-is("Launch beta")').count()) === 0 && (await page.locator('h2:text-is("Not in a phase yet")').count()) === 1);
@@ -550,6 +552,7 @@ for (const w of [1440, 390, 700]) {
   await page.click('.listbox li:has-text("Done")');
   await page.waitForTimeout(200);
   check('status: done with items left asks first', (await page.locator('.confirm').textContent()).includes('1 checklist item is not ticked'));
+  check('danger: a safe confirm stays calm (not red)', (await page.locator('.confirm.danger').count()) === 0);
   await page.click('.confirm button:has-text("Cancel")');
 
   // Notes: reply, threads, auto-read, delete.
@@ -624,6 +627,7 @@ for (const w of [1440, 390, 700]) {
   check('sent: my note with its read state', (await mine.locator('.read-state').textContent()) === 'Not read yet');
   await mine.locator('button:has-text("Delete")').click();
   check('delete: asks first', (await page.locator('.confirm').textContent()).includes('Delete this note?'));
+  check('danger: deleting a note is red', (await page.locator('.confirm.danger').count()) === 1);
   await page.click('.confirm button:has-text("Delete")');
   await page.waitForTimeout(200);
   check('delete: gone from Sent', (await page.locator('.note-card h3:text-is("Rows are ready for review")').count()) === 0);
@@ -704,6 +708,7 @@ for (const w of [1440, 390, 700]) {
   await page.locator('.task-card input').first().fill('Half-typed task');
   await page.keyboard.press('Escape'); await page.waitForTimeout(150);
   check('card: typed text asks before closing', (await page.locator('.task-card .discard').count()) === 1);
+  check('danger: throwing away typed text is red', (await page.locator('.task-card .discard.danger .btn.danger').count()) === 1);
   await page.click('.task-card button:has-text("Keep editing")');
   check('card: Keep editing keeps the text', (await page.locator('.task-card input').first().inputValue()) === 'Half-typed task');
   await page.mouse.click(5, 5); await page.waitForTimeout(150);
@@ -746,6 +751,7 @@ for (const w of [1440, 390, 700]) {
   await page.click('.settings-save button:has-text("Save settings")');
   check('settings: turning a check off asks first', await page.locator('.confirm').isVisible());
   check('settings: the confirm says what stops', ((await page.locator('.confirm').textContent()) || '').includes('no secrets'));
+  check('danger: turning a check off is red', (await page.locator('.confirm.danger').count()) === 1);
   await page.click('.confirm button:has-text("Cancel")');
   check('settings: cancel keeps the draft', await page.locator('.settings-save').isVisible() && !(await secrets.isChecked()));
   await page.click('.settings-save button:has-text("Save settings")');
