@@ -1128,3 +1128,14 @@ test('a plan save never overwrites a teammate\'s: checked before, and after GitH
   ({ gh, calls } = mk({ onMain: '# Before\n', putFails: new GitHubError('protected', 409) }));
   assert.deepEqual(await savePlan(gh, 'main', '# Mine\n', 'jon', 1, '# Before\n'), { pr: 31 });
 });
+
+test('go live: what changed is the commits since the release tag, never dates (a PR merged a second after its commit)', async () => {
+  const { buildSnapshot } = await import('../server/core.mjs');
+  const { gh } = crewGitHub();
+  const data = await gh.graphql();
+  data.repository.tags.nodes[0].target.committedDate = '2026-12-08T17:36:50Z';
+  data.repository.tags.nodes[0].compare = { aheadBy: 2, commits: { nodes: [{ messageHeadline: 'Sign-in refresh fix (#99)' }, { messageHeadline: 'Merge main into x' }, { messageHeadline: 'Pin the crew check to v1.6.0 (#100)' }] } };
+  data.repository.donePrs = { nodes: [{ number: 97, title: 'Ready to go live', merged: true, mergedAt: '2026-12-08T17:36:51Z', updatedAt: '2026-12-08T17:36:51Z', author: { login: 'ana' } }] };
+  const rel = buildSnapshot(data, crewRepo, NOW).snap.release;
+  assert.deepEqual(rel.changes, [{ number: 100, title: 'Pin the crew check to v1.6.0' }, { number: 99, title: 'Sign-in refresh fix' }], '#97 is in the release, so it never shows');
+});

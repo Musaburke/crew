@@ -1681,7 +1681,7 @@ var QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = fa
     plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
     pluginJson: object(expression: "HEAD:plugin/.claude-plugin/plugin.json") @include(if: $crew) { ... on Blob { text } }
     tags: refs(refPrefix: "refs/tags/", first: 1, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) @include(if: $crew) { nodes {
-      name compare(headRef: "main") { aheadBy }
+      name compare(headRef: "main") { aheadBy commits(last: 100) { nodes { messageHeadline } } }
       target { ... on Commit { committedDate } ... on Tag { target { ... on Commit { committedDate } } } }
     } }
     refs(refPrefix: "refs/heads/", first: 100) { nodes { name } }
@@ -2249,6 +2249,20 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		raw
 	};
 }
+/** What merged since the last release: the commits between its tag and main, by the "(#N)" a squash merge ends with,
+* newest first (as crew golive lists them). Never by date: a PR's merge time can be a second after its own commit's,
+* so a released PR would look like it's still waiting. Dates only when the commits weren't read. */
+function changesSince(tag, donePrs, since) {
+	const heads = tag?.compare?.commits?.nodes?.map((c) => c?.messageHeadline);
+	if (Array.isArray(heads)) return heads.map((h) => /^(.*) \(#(\d+)\)$/.exec(String(h || ""))).filter((m) => Boolean(m)).map((m) => ({
+		number: Number(m[2]),
+		title: m[1]
+	})).reverse();
+	return donePrs.filter((p) => p.merged && (!since || p.when > since)).map((p) => ({
+		number: p.number,
+		title: p.title
+	}));
+}
 /** Go live's facts, from the same request: main's version, the last release tag, and what merged since. */
 function releaseOf(r, donePrs) {
 	const tag = r.tags?.nodes?.[0];
@@ -2259,10 +2273,7 @@ function releaseOf(r, donePrs) {
 		lastTag: tag?.name || null,
 		mainVersion: typeof version === "string" ? version : "0.0.0",
 		waiting: tag ? Number(tag.compare?.aheadBy) || 0 : Number(r.defaultBranchRef?.target?.history?.nodes?.length) || 0,
-		changes: donePrs.filter((p) => p.merged && (!since || p.when > since)).map((p) => ({
-			number: p.number,
-			title: p.title
-		})),
+		changes: changesSince(tag, donePrs, since),
 		mainSha: String(r.defaultBranchRef?.target?.oid || ""),
 		mainChecks: checks || "none"
 	};
