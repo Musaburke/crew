@@ -4,6 +4,7 @@ import { useModal } from './useModal';
 import { Fence } from './Fence';
 import { Select } from './fields';
 import { Icon } from './Icons';
+import { justUpdated, watchUpdates } from './update';
 import { Members } from './Members';
 import { Settings } from './Settings';
 import { History, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
@@ -187,6 +188,12 @@ export function App() {
     setToast({ ...t, id: Date.now() });
     toastTimer.current = window.setTimeout(() => setToast(null), t.undo ? 7000 : 4500);
   }, []);
+
+  // A newer crew went live: move to it by itself when nothing is being typed, then say so once.
+  useEffect(() => {
+    if (justUpdated()) say({ text: 'crew updated.' });
+    return import.meta.env.DEV ? undefined : watchUpdates();
+  }, [say]);
 
   // Arrived from "Sign in with GitHub" before sign-in is live: say so once, then tidy the address.
   useEffect(() => {

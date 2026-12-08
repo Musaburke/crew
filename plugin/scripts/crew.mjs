@@ -597,21 +597,11 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const stateFile = path.join(cacheDir(root), 'dashboard.json');
     let st = parseJson(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : 'null');
     if (st && (st.repo !== repo || !(await alive(st.port)))) { try { process.kill(st.pid); } catch {} st = null; }
+    if (st && st.version !== VERSION) st = await renewDashboard(root) || null;
     if (!st) {
       const token = run('gh', ['auth', 'token'], { timeout: 8000 });
       if (!token) fail('Not signed in to GitHub. Run: crew login, then give the user the code it prints.');
-      const { spawn } = await import('node:child_process');
-      const child = spawn(process.execPath, [path.join(PLUGIN, 'server', 'serve.mjs'), repo, stateFile], { detached: true, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
-      child.stdin.end(token);
-      const port = await new Promise((resolve) => {
-        let out = '';
-        const t = setTimeout(() => resolve(null), 8000);
-        child.stdout.on('data', (c) => { out += c; const m = /"port":(\d+)/.exec(out); if (m) { clearTimeout(t); resolve(Number(m[1])); } });
-        child.on('exit', () => { clearTimeout(t); resolve(null); });
-      });
-      if (!port) fail('The dashboard could not start. Run crew doctor to see what is missing.');
-      child.stdout.destroy();
-      child.unref();
+      if (!(await spawnServer(repo, stateFile, token))) fail('The dashboard could not start. Run crew doctor to see what is missing.');
       st = parseJson(fs.readFileSync(stateFile, 'utf8'));
     }
     const url = `http://127.0.0.1:${st.port}/app?k=${st.key}`;
@@ -1138,6 +1128,44 @@ function openBrowser(url) {
   const r = spawnSync(c, args, { stdio: 'ignore', timeout: 8000, windowsHide: true });
   return r.status === 0;
 }
+/** Start the local dashboard server. With `reuse` ({ port, key }) it takes the address an open tab already has.
+ * Resolves with the port, or null when it did not start. */
+async function spawnServer(repo, stateFile, token, reuse) {
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, [path.join(PLUGIN, 'server', 'serve.mjs'), repo, stateFile], { detached: true, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  child.stdin.end(reuse ? `${token}\n${reuse.port} ${reuse.key}` : token);
+  const port = await new Promise((resolve) => {
+    let out = '';
+    const t = setTimeout(() => resolve(null), 8000);
+    child.stdout.on('data', (c) => { out += c; const m = /"port":(\d+)/.exec(out); if (m) { clearTimeout(t); resolve(Number(m[1])); } });
+    child.on('exit', () => { clearTimeout(t); resolve(null); });
+  });
+  child.stdout.destroy();
+  child.unref();
+  return port;
+}
+
+/** crew was updated while the local dashboard was running: the running server is the old version. Swap it for this
+ * version's server on the same port and key, so an open tab keeps its address, sees the new version.json and moves
+ * to it by itself. Called at session start and by crew dashboard; quiet and harmless when nothing runs. */
+export async function renewDashboard(root) {
+  try {
+    const stateFile = path.join(cacheDir(root), 'dashboard.json');
+    const st = parseJson(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : 'null');
+    if (!st || st.version === VERSION || !/^[\w.-]+\/[\w.-]+$/.test(String(st.repo)) || !/^[a-f0-9]{48}$/.test(String(st.key)) || !Number.isInteger(st.port)) return null;
+    if (!(await alive(st.port))) return null;
+    const token = run('gh', ['auth', 'token'], { timeout: 8000 });
+    if (!token) return null;
+    try { process.kill(st.pid); } catch { return null; }
+    // The old server lets go of the port as it exits: try for a few seconds.
+    for (let i = 0; i < 10; i++) {
+      await new Promise((r) => setTimeout(r, 300));
+      if (await spawnServer(st.repo, stateFile, token, st)) return parseJson(fs.readFileSync(stateFile, 'utf8'));
+    }
+    return null;
+  } catch { return null; }
+}
+
 function alive(port) {
   return new Promise((resolve) => {
     import('node:http').then(({ default: http }) => {

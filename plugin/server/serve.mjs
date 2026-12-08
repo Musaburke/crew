@@ -128,17 +128,21 @@ function readBody(req) {
 }
 
 // Run directly: node serve.mjs <owner/name> <state-file>. The token comes on stdin, never in the arguments
-// (other users on the machine can read process arguments).
+// (other users on the machine can read process arguments). A second stdin line "<port> <key>" starts it on the
+// address an open tab already has: after a plugin update the new server takes over and the tab keeps working.
+const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(HERE, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version || ''; } catch { return ''; } })();
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const [full, stateFile] = process.argv.slice(2);
   const [owner, name] = String(full || '').split('/');
   let token = '';
   process.stdin.on('data', (c) => { token += c; });
   process.stdin.on('end', async () => {
-    token = token.trim();
+    const [first = '', second = ''] = token.split('\n');
+    token = first.trim();
+    const m = /^(\d{2,5}) ([a-f0-9]{48})$/.exec(second.trim());
     if (!owner || !name || !token) { process.stderr.write('crew dashboard: missing repo or token\n'); process.exit(2); }
-    const s = await start({ repo: { owner, name }, token, onIdle: () => { try { fs.rmSync(stateFile, { force: true }); } catch {} process.exit(0); } });
-    if (stateFile) fs.writeFileSync(stateFile, JSON.stringify({ port: s.port, key: s.key, pid: process.pid, repo: full, at: Date.now() }), { mode: 0o600 });
+    const s = await start({ repo: { owner, name }, token, ...(m ? { port: Number(m[1]), key: m[2] } : {}), onIdle: () => { try { fs.rmSync(stateFile, { force: true }); } catch {} process.exit(0); } });
+    if (stateFile) fs.writeFileSync(stateFile, JSON.stringify({ port: s.port, key: s.key, pid: process.pid, repo: full, version: VERSION, at: Date.now() }), { mode: 0o600 });
     process.stdout.write(JSON.stringify({ port: s.port }) + '\n');
   });
 }
