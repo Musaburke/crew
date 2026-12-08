@@ -24,23 +24,36 @@ const PIN = 'mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { iss
 
 const b64 = (text: string) => { const bytes = new TextEncoder().encode(text); let bin = ''; for (const x of bytes) bin += String.fromCharCode(x); return btoa(bin); };
 /** Save docs/plan.md on main as one commit. When main is protected, the same change goes on a crew-plan-* branch
- * with a pull request instead. Returns the PR number in that case. */
-export function savePlan(gh: GitHub, main: string, text: string, me: string, now = Date.now()): Promise<{ pr?: number }> {
-  return saveFile(gh, main, { path: 'docs/plan.md', kind: 'plan', text, message: 'Update the project plan' }, me, now);
+ * with a pull request instead. Returns the PR number in that case. `expected`: the plan the change was made from;
+ * if main says something else now, a teammate saved in between and nothing is written. */
+export function savePlan(gh: GitHub, main: string, text: string, me: string, now = Date.now(), expected?: string): Promise<{ pr?: number }> {
+  return saveFile(gh, main, { path: 'docs/plan.md', kind: 'plan', text, message: 'Update the project plan', expected }, me, now);
 }
+const CLASH: Record<'plan' | 'settings', string> = {
+  plan: 'Someone changed the plan while you were editing. Your draft is kept: copy what you need, press Cancel to see their version, then edit again.',
+  settings: 'Someone changed crew.json while you were saving. Showing the latest now.',
+};
 /** One crew-owned file saved as one commit on main, or (main protected) on its own branch with a pull request.
- * `sha`: the version the change was made from on main, so a teammate's save in between is refused, not overwritten. */
-async function saveFile(gh: GitHub, main: string, f: { path: 'docs/plan.md' | 'crew.json'; kind: 'plan' | 'settings'; text: string; message: string; sha?: string }, me: string, now = Date.now()): Promise<{ pr?: number }> {
-  const at = async (ref: string) => { try { return (await gh.rest('GET', `contents/${f.path}?ref=${ref}`))?.sha as string; } catch (e) { if (e instanceof GitHubError && e.status === 404) return undefined; throw e; } };
-  const put = async (branch: string, known?: string) => { const sha = known ?? (await at(branch)); await gh.rest('PUT', `contents/${f.path}`, { message: f.message, content: b64(f.text), branch, ...(sha ? { sha } : {}) }); };
-  try { await put(main, f.sha); return {}; } catch (e) {
+ * Never last-write-wins: the file on main must still be what the change was made from (`expected`), the save names
+ * the version it read, and when GitHub refuses, main is read again: if the file moved, it was a teammate's save
+ * (refused, nothing written); if not, main is protected (a pull request built on that same version). */
+async function saveFile(gh: GitHub, main: string, f: { path: 'docs/plan.md' | 'crew.json'; kind: 'plan' | 'settings'; text: string; message: string; expected?: string }, me: string, now = Date.now()): Promise<{ pr?: number }> {
+  const read = async (ref: string) => {
+    try { const g = await gh.rest('GET', `contents/${f.path}?ref=${ref}`); return { sha: String(g?.sha || ''), text: typeof g?.content === 'string' ? unb64(g.content) : null }; } catch (e) { if (e instanceof GitHubError && e.status === 404) return null; throw e; }
+  };
+  const put = async (branch: string, sha?: string) => gh.rest('PUT', `contents/${f.path}`, { message: f.message, content: b64(f.text), branch, ...(sha ? { sha } : {}) });
+  const before = await read(main);
+  if (f.expected !== undefined && before?.text != null && before.text.trim() !== f.expected.trim()) throw new GitHubError(CLASH[f.kind], 409);
+  if (f.expected !== undefined && !before && f.expected.trim()) throw new GitHubError(CLASH[f.kind], 409);
+  try { await put(main, before?.sha); return {}; } catch (e) {
     if (!(e instanceof GitHubError) || ![403, 409, 422].includes(e.status)) throw e;
-    if (e.status === 409 && f.sha) throw new GitHubError('Someone changed crew.json while you were saving. Showing the latest now.', 409);
+    const now2 = await read(main);
+    if ((now2?.sha || '') !== (before?.sha || '')) throw new GitHubError(CLASH[f.kind], 409);
   }
   const head = (await gh.rest('GET', `git/ref/heads/${main}`)).object.sha;
   const branch = `crew-${f.kind}-${me.toLowerCase().replace(/[^a-z0-9-]/g, '')}-${now.toString(36)}`;
   await gh.rest('POST', 'git/refs', { ref: `refs/heads/${branch}`, sha: head });
-  await put(branch);
+  await put(branch, (await read(branch))?.sha);
   const pr = await gh.rest('POST', 'pulls', { title: f.message, head: branch, base: main, body: 'Changed in the crew dashboard. Main is protected, so this waits for a review.' });
   return { pr: pr.number };
 }
@@ -83,7 +96,7 @@ async function saveSettings(gh: GitHub, main: string, next: Settings, seen: Sett
   if (now.staleDays !== seen.staleDays || Object.keys(now.checks).some((k) => (now.checks as any)[k] !== (seen.checks as any)[k])) return { error: 'Someone changed the settings while you had them open. Showing theirs now.' };
   obj.staleDays = next.staleDays;
   obj.checks = { ...(obj.checks && typeof obj.checks === 'object' && !Array.isArray(obj.checks) ? obj.checks : {}), ...next.checks };
-  return saveFile(gh, main, { path: 'crew.json', kind: 'settings', text: JSON.stringify(obj, null, 2) + '\n', message, sha: file.sha }, me);
+  return saveFile(gh, main, { path: 'crew.json', kind: 'settings', text: JSON.stringify(obj, null, 2) + '\n', message, expected: text }, me);
 }
 
 export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { base?: string; confirmed?: boolean; now?: number; cached?: Cached | null } = {}): Promise<Outcome> {
@@ -128,7 +141,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
     }
     case 'setPlan': {
       const main = raw.config.mainBranch || 'main';
-      const out = await savePlan(gh, main, r.value.planDoc || '', snap.me);
+      const out = await savePlan(gh, main, r.value.planDoc || '', snap.me, Date.now(), snap.planDoc);
       return out.pr ? { ...done, activity: `proposed a plan change in PR #${out.pr}`, warning: `${main} is protected, so the change is a pull request (#${out.pr}). It shows here once it is merged.` } : done;
     }
     case 'goLive': {

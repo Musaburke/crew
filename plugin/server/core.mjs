@@ -32,7 +32,7 @@ var RELEASE_KEYS = [
 	"name",
 	"generate_release_notes"
 ];
-var bodyOk = (method, path, body) => method === "POST" && path === "git/refs" ? typeof body?.ref === "string" && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, "")) && body.ref.startsWith("refs/heads/") : method === "POST" && path === "pulls" ? typeof body?.head === "string" && PLAN_BRANCH.test(body.head) : method === "PUT" && VERSION_FILE.test(path) ? typeof body?.branch === "string" && RELEASE_BRANCH.test(body.branch) : method === "POST" && path === "releases" ? Boolean(body) && Object.keys(body).every((k) => RELEASE_KEYS.includes(k)) && /^v\d+\.\d+\.\d+$/.test(body.tag_name) && body.name === body.tag_name && /^[0-9a-f]{40}$/.test(body.target_commitish) && body.generate_release_notes === true : true;
+var bodyOk = (method, path, body) => method === "POST" && path === "git/refs" ? typeof body?.ref === "string" && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, "")) && body.ref.startsWith("refs/heads/") : method === "POST" && path === "pulls" ? typeof body?.head === "string" && PLAN_BRANCH.test(body.head) : method === "PUT" && (path === "contents/docs/plan.md" || path === "contents/crew.json") ? typeof body?.branch === "string" && /^[\w.-]+(\/[\w.-]+)*$/.test(body.branch) && body.branch.length <= 100 && !/\.\.|(^|\/)\.|\.lock$|\/$/.test(body.branch) && (path === "contents/docs/plan.md" ? /^crew-plan-/.test(body.branch) || !/^crew-/.test(body.branch) : /^crew-settings-/.test(body.branch) || !/^crew-/.test(body.branch)) : method === "PUT" && VERSION_FILE.test(path) ? typeof body?.branch === "string" && RELEASE_BRANCH.test(body.branch) : method === "POST" && path === "releases" ? Boolean(body) && Object.keys(body).every((k) => RELEASE_KEYS.includes(k)) && /^v\d+\.\d+\.\d+$/.test(body.tag_name) && body.name === body.tag_name && /^[0-9a-f]{40}$/.test(body.target_commitish) && body.generate_release_notes === true : true;
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
 var allowed = (method, path, body) => ROUTES.some(([m, re]) => m === method && re.test(path)) && bodyOk(method, path, body);
 /** Going live touches crew's own releases: never any other repo, whatever a page or a bug asks for. */
@@ -2791,37 +2791,49 @@ var b64 = (text) => {
 	return btoa(bin);
 };
 /** Save docs/plan.md on main as one commit. When main is protected, the same change goes on a crew-plan-* branch
-* with a pull request instead. Returns the PR number in that case. */
-function savePlan(gh, main, text, me, now = Date.now()) {
+* with a pull request instead. Returns the PR number in that case. `expected`: the plan the change was made from;
+* if main says something else now, a teammate saved in between and nothing is written. */
+function savePlan(gh, main, text, me, now = Date.now(), expected) {
 	return saveFile(gh, main, {
 		path: "docs/plan.md",
 		kind: "plan",
 		text,
-		message: "Update the project plan"
+		message: "Update the project plan",
+		expected
 	}, me, now);
 }
+var CLASH = {
+	plan: "Someone changed the plan while you were editing. Your draft is kept: copy what you need, press Cancel to see their version, then edit again.",
+	settings: "Someone changed crew.json while you were saving. Showing the latest now."
+};
 /** One crew-owned file saved as one commit on main, or (main protected) on its own branch with a pull request.
-* `sha`: the version the change was made from on main, so a teammate's save in between is refused, not overwritten. */
+* Never last-write-wins: the file on main must still be what the change was made from (`expected`), the save names
+* the version it read, and when GitHub refuses, main is read again: if the file moved, it was a teammate's save
+* (refused, nothing written); if not, main is protected (a pull request built on that same version). */
 async function saveFile(gh, main, f, me, now = Date.now()) {
-	const at = async (ref) => {
+	const read = async (ref) => {
 		try {
-			return (await gh.rest("GET", `contents/${f.path}?ref=${ref}`))?.sha;
+			const g = await gh.rest("GET", `contents/${f.path}?ref=${ref}`);
+			return {
+				sha: String(g?.sha || ""),
+				text: typeof g?.content === "string" ? unb64(g.content) : null
+			};
 		} catch (e) {
-			if (e instanceof GitHubError && e.status === 404) return void 0;
+			if (e instanceof GitHubError && e.status === 404) return null;
 			throw e;
 		}
 	};
-	const put = async (branch, known) => {
-		const sha = known ?? await at(branch);
-		await gh.rest("PUT", `contents/${f.path}`, {
-			message: f.message,
-			content: b64(f.text),
-			branch,
-			...sha ? { sha } : {}
-		});
-	};
+	const put = async (branch, sha) => gh.rest("PUT", `contents/${f.path}`, {
+		message: f.message,
+		content: b64(f.text),
+		branch,
+		...sha ? { sha } : {}
+	});
+	const before = await read(main);
+	if (f.expected !== void 0 && before?.text != null && before.text.trim() !== f.expected.trim()) throw new GitHubError(CLASH[f.kind], 409);
+	if (f.expected !== void 0 && !before && f.expected.trim()) throw new GitHubError(CLASH[f.kind], 409);
 	try {
-		await put(main, f.sha);
+		await put(main, before?.sha);
 		return {};
 	} catch (e) {
 		if (!(e instanceof GitHubError) || ![
@@ -2829,7 +2841,7 @@ async function saveFile(gh, main, f, me, now = Date.now()) {
 			409,
 			422
 		].includes(e.status)) throw e;
-		if (e.status === 409 && f.sha) throw new GitHubError("Someone changed crew.json while you were saving. Showing the latest now.", 409);
+		if (((await read(main))?.sha || "") !== (before?.sha || "")) throw new GitHubError(CLASH[f.kind], 409);
 	}
 	const head = (await gh.rest("GET", `git/ref/heads/${main}`)).object.sha;
 	const branch = `crew-${f.kind}-${me.toLowerCase().replace(/[^a-z0-9-]/g, "")}-${now.toString(36)}`;
@@ -2837,7 +2849,7 @@ async function saveFile(gh, main, f, me, now = Date.now()) {
 		ref: `refs/heads/${branch}`,
 		sha: head
 	});
-	await put(branch);
+	await put(branch, (await read(branch))?.sha);
 	return { pr: (await gh.rest("POST", "pulls", {
 		title: f.message,
 		head: branch,
@@ -2911,7 +2923,7 @@ async function saveSettings(gh, main, next, seen, raw, team, me, message) {
 		kind: "settings",
 		text: JSON.stringify(obj, null, 2) + "\n",
 		message,
-		sha: file.sha
+		expected: text
 	}, me);
 }
 async function perform(gh, repo, a, opts = {}) {
@@ -3005,7 +3017,7 @@ async function perform(gh, repo, a, opts = {}) {
 		}
 		case "setPlan": {
 			const main = raw.config.mainBranch || "main";
-			const out = await savePlan(gh, main, r.value.planDoc || "", snap.me);
+			const out = await savePlan(gh, main, r.value.planDoc || "", snap.me, Date.now(), snap.planDoc);
 			return out.pr ? {
 				...done,
 				activity: `proposed a plan change in PR #${out.pr}`,

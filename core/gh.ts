@@ -48,6 +48,10 @@ const RELEASE_KEYS = ['tag_name', 'target_commitish', 'name', 'generate_release_
 const bodyOk = (method: string, path: string, body: any) =>
   method === 'POST' && path === 'git/refs' ? typeof body?.ref === 'string' && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, '')) && body.ref.startsWith('refs/heads/')
     : method === 'POST' && path === 'pulls' ? typeof body?.head === 'string' && PLAN_BRANCH.test(body.head)
+      // The plan and crew.json: on main, or on their own crew-plan-* / crew-settings-* branch; never on another crew
+      // branch (a release branch, someone's plan), and only a plain branch name.
+      : method === 'PUT' && (path === 'contents/docs/plan.md' || path === 'contents/crew.json') ? typeof body?.branch === 'string' && /^[\w.-]+(\/[\w.-]+)*$/.test(body.branch) && body.branch.length <= 100 && !/\.\.|(^|\/)\.|\.lock$|\/$/.test(body.branch)
+        && (path === 'contents/docs/plan.md' ? /^crew-plan-/.test(body.branch) || !/^crew-/.test(body.branch) : /^crew-settings-/.test(body.branch) || !/^crew-/.test(body.branch))
       // The version files change only on a crew-release-* branch, never straight on main.
       : method === 'PUT' && VERSION_FILE.test(path) ? typeof body?.branch === 'string' && RELEASE_BRANCH.test(body.branch)
         // A release is a plain vX.Y.Z on an exact commit: no drafts, no pre-releases, nothing else.
