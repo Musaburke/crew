@@ -54,3 +54,13 @@ test('cache: a slower, older read never replaces a newer one', async () => {
   t = 2; slow('older'); await old;
   assert.equal(c.peek('k'), 'newer');
 });
+
+test('remember: a map never grows past its cap, oldest out first', async () => {
+  const { remember } = await import('../src/cache.ts');
+  const m = new Map<string, number>();
+  for (let i = 0; i < 10; i++) remember(m, `r${i}`, i, 3);
+  assert.deepEqual([...m.keys()], ['r7', 'r8', 'r9']);
+  remember(m, 'r7', 70, 3); // set again: now the newest
+  remember(m, 'x', 0, 3);
+  assert.deepEqual([...m.keys()], ['r9', 'r7', 'x']);
+});

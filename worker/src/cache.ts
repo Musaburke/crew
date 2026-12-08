@@ -43,3 +43,10 @@ export function snapCache<T>(ttl = 10000, max = 500, now = () => Date.now()) {
     },
   };
 }
+
+/** Set a key in a map that never grows past `max`: the oldest entries go first (a Map keeps insertion order). */
+export function remember<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > max) for (const k of [...map.keys()].slice(0, map.size - max)) map.delete(k);
+}

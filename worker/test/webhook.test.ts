@@ -18,3 +18,16 @@ test('webhook: the repo it is about, lower-case, or null', () => {
   assert.equal(repoOf({ repository: { full_name: 'Musaburke/Crew' } }), 'musaburke/crew');
   for (const bad of [null, {}, { repository: {} }, { repository: { full_name: 'no-slash' } }, { repository: { full_name: 'a/b/c' } }, { repository: { full_name: 42 } }]) assert.equal(repoOf(bad), null);
 });
+
+test('webhook: a body is read only up to the cap, even with no length header', async () => {
+  const { readCapped } = await import('../src/webhook.ts');
+  const stream = (chunks: number[]) => new ReadableStream<Uint8Array>({ start(c) { for (const n of chunks) c.enqueue(new Uint8Array(n).fill(65)); c.close(); } });
+  assert.equal((await readCapped(stream([10, 10]), 20))!.byteLength, 20);
+  assert.equal(await readCapped(stream([10, 10, 1]), 20), null);
+  assert.equal(new TextDecoder().decode((await readCapped(stream([3]), 20))!), 'AAA');
+  assert.equal((await readCapped(null, 20))!.byteLength, 0);
+  let pulled = 0; // stops reading as soon as it's over: the rest is never pulled in
+  const endless = new ReadableStream<Uint8Array>({ pull(c) { pulled++; c.enqueue(new Uint8Array(1024)); } });
+  assert.equal(await readCapped(endless, 4096), null);
+  assert.ok(pulled < 10);
+});

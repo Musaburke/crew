@@ -2,6 +2,11 @@
 
 Newest first. One entry per decision: date, who, what, why. Claude adds to this when finishing a task.
 
+## 2026-12-08: Two known gaps in the hosted dashboard, kept on purpose
+- **Who:** Musa (with Claude)
+- **What:** The page's CSP allows inline styles (`style-src 'unsafe-inline'`), and the rate limiter lets requests through if Cloudflare's limiter is missing or errors.
+- **Why:** React sets inline styles for bar widths and colours, and scripts stay locked to the site, so injected styles can't read or send anything. A broken limiter that blocked everyone would be worse than one that briefly blocks no one; every call still runs with the person's own GitHub token and limits. Found in the full review; written down rather than changed.
+
 ## 2026-12-08: Go live publishes crew; the dashboard deploys on release
 - **Who:** Musa (with Claude)
 - **What:** Releasing crew and deploying the hosted dashboard are one step, Go live (#75). It is only on crew's own repo and only for a lead. Claude does it when told "go live"; there is also a Go live button on the dashboard's Overview. It suggests the next version (1.6.1 for fixes only, 1.7.0 for anything new; editable) and shows what changed. It always asks first, in red. If main isn't on that version yet, it opens a `crew-release-*` PR that changes only the version lines. Once that is merged and main's checks pass (Mac included), Go live publishes the `vX.Y.Z` release. The hosted dashboard deploys from the release, not on every merge. A lead's session briefing says how many changes are waiting. Open dashboards and the local dashboard move to the new version by themselves (#76). There is no auto-publish setting.
