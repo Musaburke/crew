@@ -293,13 +293,18 @@ const commands = {
     const solo = !otherReviewers(cfg, me).length;
     if (approval !== 'APPROVED' && !urgent && !solo) fail(`PR #${pr.number} ${pr.title} is not approved yet${approval === 'CHANGES_REQUESTED' ? ' (changes were requested)' : ''}. Wait for the review, or merge with --urgent if it truly cannot wait.`);
     if (pr.mergeable === 'CONFLICTING') fail(`PR #${pr.number} ${pr.title} conflicts with ${cfg.mainBranch}. Catch up with it first (the finish skill does this), then merge.`);
+    // A teammate's PR built on this branch: deleting the branch would pull the ground from under it. Stop and say
+    // whose; with --keep-branch it merges and leaves the branch, so their PR is untouched.
+    const dependents = (ghJson(['pr', 'list', '--state', 'open', '--base', pr.headRefName, '--json', 'number,title,author'], root) || []);
+    const keepBranch = flag('keep-branch');
+    if (dependents.length && !keepBranch) fail(dependentWarning(cfg, pr, dependents), 10);
     if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
     const unreviewed = approval !== 'APPROVED' && !solo;
     if (unreviewed) {
       sh('gh', ['label', 'create', 'crew:unreviewed', '--color', 'e8b36a', '--description', 'Merged without review: needs a look', '--force'], root);
       sh('gh', ['pr', 'edit', String(pr.number), '--add-label', 'crew:unreviewed'], root);
     }
-    const mergeArgs = ['pr', 'merge', String(pr.number), '--squash', '--delete-branch'];
+    const mergeArgs = ['pr', 'merge', String(pr.number), '--squash', ...(keepBranch ? [] : ['--delete-branch'])];
     let r = sh('gh', mergeArgs, root, 120000);
     // main's own rule wants an approval nobody can give: an admin may still merge past it, once checks pass.
     if (!r.ok && approval !== 'APPROVED' && blockedByReview(r.err)) {
@@ -313,7 +318,7 @@ const commands = {
     if (issue) sh('gh', ['issue', 'edit', String(issue), '--remove-label', 'doing', '--remove-label', 'paused'], root);
     sh('git', ['switch', cfg.mainBranch], root);
     sh('git', ['pull', '--ff-only'], root);
-    say(`Merged PR #${pr.number} ${pr.title}${unreviewed ? ' without review (flagged for everyone until reviewed)' : ''}. You are back on ${cfg.mainBranch}, up to date.`);
+    say(`Merged PR #${pr.number} ${pr.title}${unreviewed ? ' without review (flagged for everyone until reviewed)' : ''}. You are back on ${cfg.mainBranch}, up to date.\n${keepBranch ? `The branch ${pr.headRefName} was kept${dependents.length ? `, because ${dependents.map((d) => `PR #${d.number} ${d.title}`).join(' and ')} builds on it. Once ${dependents.length > 1 ? 'they move' : 'it moves'} onto ${cfg.mainBranch}, the branch can go` : ''}.` : `The branch ${pr.headRefName} was deleted on GitHub. Need it back? Open ${pr.url} and press Restore branch.`}`);
     await refresh(root, { fetch: false });
   },
 
@@ -821,7 +826,7 @@ Commands:
   pause [note]      push and leave a handover note (refuses to push secrets)
   finish            catch up with main, run checks, mark PR ready, ask for review
                     (asks before running new or changed crew.json commands: --trust-commands)
-  merge [--urgent]  squash-merge your approved, green PR
+  merge [--urgent] [--keep-branch]  squash-merge your approved, green PR
   guard [mode]      ask | warn | off, for edits outside your area
   note "<text>" --to <login[,login]|all> [--about #N] [--reply <id>]
                     leave a note on the crew board (one person gets a GitHub ping)
@@ -929,6 +934,12 @@ export function isLead(r = root, { login = myLogin(r), permission } = {}) {
 export function needsIssue(labels, files) {
   if (labels.some((l) => ['release', 'docs'].includes(String(l).toLowerCase()))) return false;
   return !(files.length && files.every((f) => /^docs\//.test(f)));
+}
+
+/** What crew merge says when open PRs build on the branch it would delete. */
+export function dependentWarning(cfg, pr, dependents) {
+  const list = dependents.map((d) => `PR #${d.number} ${d.title} (${nameOf(cfg, d.author?.login)})`).join(', ');
+  return `Not merged yet: ${list} ${dependents.length > 1 ? 'build' : 'builds'} on your branch ${pr.headRefName}. Merging deletes that branch, which would leave ${dependents.length > 1 ? 'those pull requests' : 'that pull request'} without its base.\nAsk the user: merge and keep the branch (crew merge --keep-branch), so ${dependents.length > 1 ? 'their PRs stay' : 'their PR stays'} as ${dependents.length > 1 ? 'they are' : 'it is'}, or wait and talk to ${[...new Set(dependents.map((d) => nameOf(cfg, d.author?.login)))].join(' and ')} first.`;
 }
 
 /** Everyone in crew.json "people" but me: the ones who could approve my pull requests. */
