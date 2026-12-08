@@ -17,7 +17,7 @@ const argv = process.argv.slice(2);
 const cmd = argv[0];
 const flag = (name) => argv.includes(`--${name}`);
 const opt = (name) => { const i = argv.indexOf(`--${name}`); return i > -1 ? argv[i + 1] : undefined; };
-const pos = argv.slice(1).filter((a, i, all) => !a.startsWith('--') && !(all[i - 1] || '').match(/^--(note-file|answers|title|to|about|reply|file|doc)$/));
+const pos = argv.slice(1).filter((a, i, all) => !a.startsWith('--') && !(all[i - 1] || '').match(/^--(note-file|answers|title|to|about|reply|file|doc|error)$/));
 
 const say = (s = '') => process.stdout.write(`${s}\n`);
 function fail(msg, code = 1) { say(msg); process.exit(code); }
@@ -664,6 +664,35 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     say(`Created ${made.phases} phase${made.phases === 1 ? '' : 's'} and ${made.tasks} task${made.tasks === 1 ? '' : 's'}${made.reused ? ` (${made.reused} already there, kept)` : ''}. They show in the dashboard within 30 seconds.\n${lines.join('\n')}${docLine ? `\n${docLine}` : ''}`);
   },
 
+  /** A bug in crew itself: crew report "<what happened>" [--error "<text>"]. Shows exactly what would be sent;
+   * --send files it on crew's repo as you, --send --anonymous through the hosted dashboard with no name. */
+  async report() {
+    const what0 = pos.join(' ').trim();
+    if (what0.length < 10) fail('Usage: crew report "<what happened, in a sentence or two>" [--error "<the error text>"] [--send [--anonymous]]');
+    const rep = await import('./report.mjs');
+    // Words that could say who or where: this repo, its owner, the people on the team, and you.
+    const cfg = root ? loadConfig(root) : null;
+    const slug = root ? (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '') : '';
+    const known = [slug, ...slug.split('/'), root ? path.basename(root) : '', myLogin(root) || '', git(['config', 'user.name']) || '', ...(git(['config', 'user.name']) || '').split(/\s+/), (git(['config', 'user.email']) || '').split('@')[0], ...((cfg && !cfg.error && cfg.people) || []).flatMap((p) => [p.github, p.name]), os.userInfo().username].filter((w) => w && w.toLowerCase() !== 'crew');
+    const what = rep.scrub(what0, { known }).slice(0, 2000);
+    const error = opt('error') ? rep.scrub(String(opt('error')), { known }).slice(0, 1500) : '';
+    const report = { what, version: VERSION, ...rep.systemFacts(), ...(error ? { error } : {}) };
+    const leaks = findSecretsInText(`${what}\n${error}`);
+    if (leaks.length) fail(`Not sent: it still looks like it holds a secret (${leaks.map((l) => l.kind).join(', ')}). Take it out and try again.`, 8);
+    const anonymous = flag('anonymous');
+    const issue = rep.reportIssue(report, anonymous);
+    if (!flag('send')) {
+      say(`This is exactly what would be sent to github.com/${rep.REPORT_REPO}${anonymous ? ', with no name on it' : ', under your GitHub name'}:\n\n${issue.title}\n\n${issue.body}\n`);
+      return say(`Nothing sent yet. To send it, run the same command with --send${anonymous ? ' --anonymous' : ' (or --send --anonymous to leave your name off)'}.`);
+    }
+    if (anonymous) {
+      try { return say(`Sent anonymously: ${await rep.sendAnonymous(HOSTED_URL, report)}`); } catch (e) { fail(`Not sent: ${e.message}`); }
+    }
+    const made = ghJson(['api', '-X', 'POST', `repos/${rep.REPORT_REPO}/issues`, '-f', `title=${issue.title}`, '-f', `body=${issue.body}`], root);
+    if (!made?.html_url) fail('Not sent: GitHub didn\'t take it. Are you signed in (crew login)? Or send it with --anonymous.');
+    say(`Sent: ${made.html_url}`);
+  },
+
   /** Leave a note on the crew board: crew note "<text>" --to <login[,login...]|all> [--about #N] [--reply <id>].
    * A note to people @mentions each of them, so GitHub notifies them. If GitHub can't be reached it waits in the outbox. */
   async note() {
@@ -868,6 +897,8 @@ Commands:
   guard [mode]      ask | warn | off, for edits outside your area
   note "<text>" --to <login[,login]|all> [--about #N] [--reply <id>]
                     leave a note on the crew board (one person gets a GitHub ping)
+  report "<what happened>" [--error "<text>"] [--send [--anonymous]]
+                    a bug in crew: shows what would be sent (nothing personal), sends on --send
   outbox            send notes and handoffs that could not be posted yet
   dashboard [--local]  open the team dashboard (hosted if the crew App is installed)
   labels            create crew's GitHub labels

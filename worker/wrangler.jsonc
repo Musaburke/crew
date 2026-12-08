@@ -20,7 +20,8 @@
   },
   "ratelimits": [
     { "name": "AUTH_LIMIT", "namespace_id": "4101", "simple": { "limit": 20, "period": 60 } },
-    { "name": "API_LIMIT", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } }
+    { "name": "API_LIMIT", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } },
+    { "name": "REPORT_LIMIT", "namespace_id": "4103", "simple": { "limit": 3, "period": 60 } }
   ],
   // Live updates (src/live.ts): one room per repo. Secret: WEBHOOK_SECRET, the same one set on the GitHub App.
   // Refresh (src/refresh.ts): one per GitHub refresh token, so two tabs never spend the same single-use token.

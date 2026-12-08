@@ -128,7 +128,7 @@ Areas are optional: without them crew still spots clashes from files alone. [Ful
 
 - Light on tokens: the session-start summary is a few hundred tokens, and mid-session alerts add nothing unless something new needs you.
 
-- The plugin reads and writes through your own `git` and either `gh` or crew's own GitHub sign-in (kept in `~/.config/crew/auth.json`, readable only by you). The only other call is asking the hosted dashboard whether the crew App is installed on this repo (it sends the repo's name, never a token).
+- The plugin reads and writes through your own `git` and either `gh` or crew's own GitHub sign-in (kept in `~/.config/crew/auth.json`, readable only by you). The only other call is asking the hosted dashboard whether the crew App is installed on this repo (it sends the repo's name, never a token), and an anonymous bug report, only when you send one.
 - In a repo without `crew.json`, crew makes no network calls and writes nothing; the only thing it does is ask once. Your "no" is kept on your computer only (`~/.claude/crew/declined.json`).
 - The guard covers Claude's edits and git commands. It cannot stop someone pushing to `main` from outside Claude: turn on branch protection in GitHub for that (public repos, or private repos on a paid plan).
 - It reads git commands and the common ways a shell writes files (redirects, `cp`, `mv`, `sed -i` and the like). It does not see a script that writes files itself, or `gh api` calls that change the repo on GitHub. It's a guard rail for Claude, not enforcement: branch protection is what holds.
@@ -141,6 +141,10 @@ Screens:
 ![The dashboard with sample data: three teammates' cards, one overlap shown in amber](docs/images/dashboard.png)
 
 ![A thread open beside the Notes page, sample data: Jon's note and three replies read like a chat, with the reply box at the bottom](docs/images/threads.png)
+
+## Found a bug?
+
+[Open an issue](https://github.com/Musaburke/crew/issues/new). Or tell Claude "report a crew bug". crew writes the report for you with its version, your OS and Node, and the error. It takes out paths, repo names, logins and emails, and shows you exactly what will be sent. Then you send it under your GitHub name, or anonymously: an anonymous report goes through the hosted dashboard and is filed by the crew App, so no name is on it.
 
 ## Development
 

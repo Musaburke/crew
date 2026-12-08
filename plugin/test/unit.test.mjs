@@ -423,3 +423,18 @@ test('crew merge names whose PR builds on the branch it would delete', () => {
   assert.match(two, /build on your branch/);
   assert.match(two, /talk to Sam first/);
 });
+
+test('report: scrub takes out paths, emails, secrets and known names; the issue pings no one', async () => {
+  const { scrub, reportIssue, sendAnonymous } = await import('../scripts/report.mjs');
+  const t = scrub('At /Users/ana/x/y and C:\\Users\\ana\\z, ~/code/app, mail ana@x.io, ghp_abcdefghijklmnopqrstuvwxyz012345, team/app by Ana and anabel', { home: '/Users/ana', known: ['team/app', 'team', 'app', 'Ana'] });
+  assert.ok(!/ana@|ghp_|\/Users|C:\\|~\/code|team\/app/.test(t), t);
+  assert.ok(t.includes('<hidden>') && t.includes('anabel'), 'a name hides as a whole word only');
+  const i = reportIssue({ what: 'Hi @someone it broke', version: '1.7.0', os: 'linux 6', node: 'v22.1.0', error: 'x ``` y' }, true);
+  assert.ok(!i.body.includes('@someone') && i.body.includes('anonymously'));
+  assert.equal((i.body.match(/```/g) || []).length, 2);
+  let sent;
+  const url = await sendAnonymous('https://h.example/', { what: 'x' }, async (u, init) => { sent = [u, init]; return new Response(JSON.stringify({ url: 'https://github.com/Musaburke/crew/issues/9' }), { status: 201 }); });
+  assert.equal(url, 'https://github.com/Musaburke/crew/issues/9');
+  assert.equal(sent[0], 'https://h.example/api/report');
+  await assert.rejects(sendAnonymous('https://h.example', {}, async () => new Response(JSON.stringify({ error: 'Too many reports' }), { status: 429 })), /Too many reports/);
+});
