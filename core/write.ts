@@ -1,7 +1,7 @@
 // Doing one dashboard action for real. Read GitHub fresh, check the version the person saw, run the same rule the
 // page ran, then make the smallest GitHub change that matches. Nothing is written if any check fails.
 import { runAction, taskOf, type ActionInput } from './actions';
-import { goLive, recipients, settingsOf, type Ctx, type Settings, type Task, type TaskState } from './logic';
+import { goLive, IDEA_LABEL, recipients, settingsOf, type Ctx, type Settings, type Task, type TaskState } from './logic';
 import { marker, writeContent, writeDue, writeTick, writeWith } from './markers';
 import { BOARD_LABEL, membersOf, parseConfig, readSnapshot, type Raw } from './snapshot';
 import type { Snapshot } from './types';
@@ -122,11 +122,11 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
 
   if (n !== null) {
     const issue = raw.issues.get(n);
-    if (!issue) return { ok: false, error: `#${n} isn’t a task in this repo any more.` };
+    if (!issue) return { ok: false, error: `#${n} isn’t ${a.name.endsWith('Idea') || a.name === 'makeTask' ? 'an idea' : 'a task'} in this repo any more.` };
     if (opts.base && opts.base !== issue.updatedAt) return { ok: false, error: `#${n} changed on GitHub since you opened it. Showing the latest now.` };
   }
 
-  const r = runAction(a, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases, planDoc: snap.planDoc, settings: snap.settings, release: snap.release }, actor, ctx, opts.confirmed);
+  const r = runAction(a, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases, ideas: snap.ideas || [], planDoc: snap.planDoc, settings: snap.settings, release: snap.release }, actor, ctx, opts.confirmed);
   if (!r.ok) return { ok: false, error: r.error || r.confirm || 'That change isn’t allowed.' };
   if (r.unchanged) return { ok: true, activity: '' };
   const done = { ok: true as const, activity: r.activity, ...(r.warning ? { warning: r.warning } : {}) };
@@ -138,6 +138,34 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       const body = writeWith(writeDue(text, a.due), t.assignee, t.helpers || [], []);
       const made = await gh.rest('POST', 'issues', { title: t.title, body, assignees: t.assignee ? [t.assignee, ...(t.helpers || [])] : [], ...(a.phase ? { milestone: a.phase } : {}) });
       return { ...done, activity: `added #${made.number} ${made.title}`, number: made.number };
+    }
+    case 'addIdea': {
+      const idea = r.value.ideas![0];
+      const made = await gh.rest('POST', 'issues', { title: idea.title, body: noMarkers(idea.body), labels: [IDEA_LABEL] });
+      return { ...done, activity: `added the idea #${made.number} ${made.title}`, number: made.number };
+    }
+    case 'backIdea': {
+      if (a.on) await gh.rest('POST', `issues/${a.n}/reactions`, { content: '+1' });
+      else {
+        // Only ever the signed-in person's own 👍.
+        const mine = raw.ideaThumbs.get(a.n)?.get(snap.me.toLowerCase());
+        if (mine) await gh.rest('DELETE', `issues/${a.n}/reactions/${mine}`);
+      }
+      return done;
+    }
+    case 'dropIdea': {
+      const why = (a.reason || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+      await gh.rest('POST', `issues/${a.n}/comments`, { body: `Not doing this idea${why ? `: ${safeText(why)}` : '.'}` });
+      await gh.rest('PATCH', `issues/${a.n}`, { state: 'closed', state_reason: 'not_planned' });
+      return done;
+    }
+    case 'makeTask': {
+      // The same issue becomes the task: the idea label goes, the phase, owner and date arrive.
+      const t = r.value.tasks.find((x) => x.number === a.n)!;
+      const issue = raw.issues.get(a.n)!;
+      const body = writeWith(writeDue(noMarkers(t.body || ''), t.due), t.assignee, [], []);
+      const saved = await gh.rest('PATCH', `issues/${a.n}`, { title: t.title, body, assignees: t.assignee ? [t.assignee] : [], labels: issue.labels.filter((l) => l !== IDEA_LABEL), milestone: t.phase || null });
+      return { ...done, number: a.n, ...(saved?.updated_at ? { updatedAt: saved.updated_at } : {}) };
     }
     case 'setPlan': {
       const main = raw.config.mainBranch || 'main';

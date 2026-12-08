@@ -1,7 +1,7 @@
 // Reads one repo from GitHub in a single GraphQL call and turns it into what the dashboard shows.
 // GitHub is the only store: issues are tasks, milestones are phases, comments with crew markers are notes and
 // requests. Who did something is always the GitHub author, never what a marker claims.
-import { andList, voidOffers, settingsOf, isCrewRepo, LEVELS, type Release, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
+import { andList, voidOffers, settingsOf, isCrewRepo, LEVELS, IDEA_LABEL, type Idea, type Release, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
 import { login as bare, readChecklist, readDue, readMarker, readWith, stripChecklist, stripMarkers } from './markers';
 import type { Activity, Checks, Clash, Detail, DonePR, Person, PR, Snapshot } from './types';
 import type { GitHub, Repo } from './gh';
@@ -25,6 +25,8 @@ export interface Raw {
   reactions: Map<string, Map<string, number>>;
   /** Each note's 👍 reactions, the same shape (to take your own back). */
   thumbs: Map<string, Map<string, number>>;
+  /** Each idea's 👍 reactions: issue number -> lower-case login -> reaction id (to take your own back). */
+  ideaThumbs: Map<number, Map<string, number>>;
   /** Each person's crew:profile comment on the board: lower-case login -> comment id. */
   profiles: Map<string, string>;
   /** The people the repo makes leads: admins and maintainers. */
@@ -54,6 +56,7 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boo
       assignees(first: 5) { nodes { login } }
       labels(first: 20) { nodes { name } }
       milestone { number }
+      thumbs: reactions(content: THUMBS_UP, first: 50) { nodes { databaseId user { login } } }
       comments(last: 40) { nodes { ${COMMENT} } }
       timelineItems(last: 20, itemTypes: [ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT]) { nodes {
         __typename
@@ -195,7 +198,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     return { number: m.number, title: m.title, due, goal: m.description || '', ...(made && (!due || made <= due) ? { start: made } : {}) };
   });
 
-  const raw: Raw = { issues: new Map(), config: cfg, reactions: new Map(), thumbs: new Map(), profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])), admins };
+  const raw: Raw = { issues: new Map(), config: cfg, reactions: new Map(), thumbs: new Map(), ideaThumbs: new Map(), profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])), admins };
   const prsRaw: any[] = r.pullRequests?.nodes || [];
   const issues: any[] = r.issues?.nodes || [];
   if (issues.length >= 100) problems.push('Showing the 100 most recently changed issues only.');
@@ -204,6 +207,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   const tasks: Task[] = [];
   const activity: Activity[] = [];
   const notes: Note[] = [];
+  const ideas: Idea[] = [];
 
   // The owner and helpers of a task from its GitHub assignees and its crew:with line (when it has helpers).
   const whoIsOn = (assignees: string[], w: ReturnType<typeof readWith>): Pick<Task, 'assignee' | 'helpers' | 'equal'> => {
@@ -217,6 +221,16 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     const labels: string[] = i.labels.nodes.map((l: any) => l.name);
     const assignees: string[] = i.assignees.nodes.map((a: any) => canon(a.login)!);
     raw.issues.set(i.number, { body: i.body || '', labels, assignees, milestone: i.milestone?.number ?? null, updatedAt: i.updatedAt, state: i.state, title: i.title });
+    // Ideas live in their own list: never a task, never in Up next or the plan. Closed ones are gone.
+    if (labels.includes(IDEA_LABEL)) {
+      if (i.state !== 'OPEN') continue;
+      const thumbs = new Map<string, number>();
+      for (const r of i.thumbs?.nodes || []) if (r.user?.login) thumbs.set(lower(r.user.login), r.databaseId);
+      raw.ideaThumbs.set(i.number, thumbs);
+      ideas.push({ number: i.number, title: i.title, body: stripMarkers(i.body || '').trim().slice(0, 4000), by: canon(i.author?.login) || i.author?.login || 'ghost',
+        when: i.createdAt, backers: [...thumbs.keys()].filter((l) => isTeam(l)).map((l) => canon(l)!), updatedAt: i.updatedAt });
+      continue;
+    }
     const pr = prFor(i.number);
     const state: TaskState = i.state === 'CLOSED' ? 'done' : labels.includes('crew:review') || (pr && !pr.isDraft) ? 'review' : labels.includes('doing') ? 'doing' : labels.includes('paused') ? 'paused' : 'todo';
     // Closed tasks older than 30 days stay off the board.
@@ -382,7 +396,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   activity.sort((a, b) => a.ago - b.ago);
 
   const snap: Snapshot = {
-    repo, me: canon(me) || me, today, team: [...people.values()], tasks: voidOffers(tasks, { today, team: members, phases }), notes, phases, prs, donePrs, clashes, detail,
+    repo, me: canon(me) || me, today, team: [...people.values()], tasks: voidOffers(tasks, { today, team: members, phases }), ideas, notes, phases, prs, donePrs, clashes, detail,
     activity: activity.slice(0, 40), planDoc: r.plan?.text || '', branches: (r.refs?.nodes || []).map((b: any) => b.name), board: boardIssue?.number ?? null, problems,
     ...(cfg ? { settings: settingsOf(jsonOf(r.crew?.text)) } : {}),
     ...(isCrewRepo(repo.owner, repo.name) && r.pluginJson ? { release: releaseOf(r, donePrs) } : {}),

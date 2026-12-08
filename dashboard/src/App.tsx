@@ -7,11 +7,11 @@ import { Icon } from './Icons';
 import { justUpdated, watchUpdates } from './update';
 import { Members } from './Members';
 import { Settings } from './Settings';
-import { History, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
+import { History, Ideas, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
 import { Tour } from './Tour';
 import { How } from './How';
 import { Setup, setupHidden, showSetup } from './Setup';
-import { undoChange, voidOffers, type Change, type Ctx as LCtx, type Phase } from './logic';
+import { byBacking, undoChange, voidOffers, type Change, type Ctx as LCtx, type Idea, type Phase } from './logic';
 import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
@@ -22,10 +22,10 @@ import { Profile } from './Profile';
 
 export { Logo };
 
-const PAGES = ['overview', 'mine', 'tasks', 'prs', 'plan', 'members', 'notes', 'history', 'settings', 'how'] as const;
+const PAGES = ['overview', 'mine', 'tasks', 'prs', 'plan', 'ideas', 'members', 'notes', 'history', 'settings', 'how'] as const;
 type Page = (typeof PAGES)[number];
-const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', members: 'Members', notes: 'Notes', history: 'History', settings: 'Settings', how: 'How crew works' };
-const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan']], ['Team', ['members', 'notes', 'history', 'settings']]];
+const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', ideas: 'Ideas', members: 'Members', notes: 'Notes', history: 'History', settings: 'Settings', how: 'How crew works' };
+const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan', 'ideas']], ['Team', ['members', 'notes', 'history', 'settings']]];
 const TABS: Page[] = ['overview', 'mine', 'tasks', 'prs'];
 /** Keys 1 to 8 open the pages in the sidebar's order. */
 const KEY_PAGES: Page[] = GROUPS.flatMap(([, items]) => items);
@@ -144,6 +144,9 @@ export function App() {
   const [notes, setNotesState] = useState<Note[]>(snap.notes);
   const notesRef = useRef(notes);
   const setNotes = (next: Note[]) => { notesRef.current = next; setNotesState(next); };
+  const [ideas, setIdeasState] = useState<Idea[]>(snap.ideas || []);
+  const ideasRef = useRef(ideas);
+  const setIdeas = (next: Idea[]) => { ideasRef.current = next; setIdeasState(next); };
   const [profile, setProfile] = useState(false);
   const [activity, setActivity] = useState<Activity[]>(snap.activity);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -270,7 +273,7 @@ export function App() {
   const applySnap = (s: Snapshot) => {
     setSnapshot(s);
     setTasks(voidOffers(s.tasks, { ...LCTX, phases: s.phases, team: s.team.map((p) => ({ login: p.login, name: p.name, role: p.role })) }));
-    setNotes(s.notes); setActivity(s.activity); setPhases(s.phases); setPlanDoc(s.planDoc); setSettings(s.settings); setVersion((v) => v + 1);
+    setNotes(s.notes); setIdeas(s.ideas || []); setActivity(s.activity); setPhases(s.phases); setPlanDoc(s.planDoc); setSettings(s.settings); setVersion((v) => v + 1);
   };
   // Undo here is the opposite change, sent through the same rules on GitHub's current copy (reverseOf), so it is
   // refused with a reason if the task moved on. Changes with no safe opposite simply don't offer Undo.
@@ -340,6 +343,7 @@ export function App() {
       else say({ text: 'Profile saved.' });
       return null;
     }
+    if (a.name === 'addIdea' || a.name === 'backIdea' || a.name === 'dropIdea' || a.name === 'makeTask') return runIdeas(a, opts);
     if (a.name === 'setPlan' || a.name === 'setSettings' || a.name === 'goLive' || a.name === 'createPhase' || a.name === 'editPhase' || a.name === 'removePhase') return runBoard(a, opts);
     return runTasks((ts, ok) => { const r = runAction(a, board(ts), actor, lctx(), ok); return r.ok ? { ...r, value: r.value.tasks } : r; }, n, opts, a);
   };
@@ -363,6 +367,24 @@ export function App() {
     const back = sides ? reverseOf(a, before, r.value) : null;
     const text = opts.undo ? 'Undone.' : a.name === 'setPlan' ? 'Plan saved. In a real repo this is a commit to docs/plan.md.' : a.name === 'setSettings' ? 'Settings saved. In a real repo this is a commit to crew.json.' : `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`;
     say({ text, tone: r.warning && !opts.undo ? 'warn' : undefined, ...(back ? { undo: () => { runBoard(back, { confirmed: true, undo: true }); } } : {}) });
+    return null;
+  };
+
+  /** Ideas: add, back (a 👍, quiet like a note's), make into a task, or close as not doing. */
+  const runIdeas = (a: ActionInput, opts: ActOpts): string | null => {
+    const before: Board = { tasks: tasksRef.current, notes: notesRef.current, phases: phasesRef.current, ideas: ideasRef.current };
+    const r = runAction(a, before, actor, lctx());
+    if (!r.ok) { if (!opts.quiet && r.error) say({ text: r.error, tone: 'error' }); return r.error || 'Something is missing.'; }
+    if (r.unchanged) return null;
+    // A new idea on GitHub gets its number from GitHub; until then it has a stand-in number below zero.
+    const next = live && a.name === 'addIdea' ? r.value.ideas!.map((x, i) => (i === 0 ? { ...x, number: -Date.now() } : x)) : r.value.ideas!;
+    setIdeas(next);
+    if (r.value.tasks !== before.tasks) { setTasks(r.value.tasks); flashTask(a.name === 'makeTask' ? a.n : null); }
+    const quiet = a.name === 'backIdea';
+    if (!quiet) log('task', r.activity);
+    if (live) { save(a, true, a.name === 'makeTask' || a.name === 'dropIdea' ? before.ideas!.find((x) => x.number === a.n)?.updatedAt : undefined, r, opts.undo ? undefined : { before, after: r.value }, quiet); return null; }
+    if (quiet) return null;
+    say({ text: a.name === 'makeTask' ? `#${a.n} is a task now. It shows on Tasks and the Plan.` : `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`, tone: r.warning ? 'warn' : undefined });
     return null;
   };
 
@@ -444,6 +466,7 @@ export function App() {
     overview: { n: needsYou(tasks, notes, DATA).length, tone: 'accent' },
     mine: { n: tasks.filter((t) => (t.assignee === ME || t.helpers?.includes(ME)) && t.state !== 'done').length },
     tasks: { n: tasks.filter((t) => t.state !== 'done').length },
+    ideas: { n: ideas.length },
     prs: { n: DATA.prs.length },
     members: { n: DATA.team.length },
     notes: { n: notesForMe(notes, tasks).length, tone: 'accent' },
@@ -486,7 +509,7 @@ export function App() {
   const page = {
     how: <How {...ctx} startTour={() => { localStorage.setItem('crew:how', 'seen'); if (live) { sessionStorage.setItem('crew:tourBack', location.href); location.href = '/demo?tour'; } else setTour(true); }} copied={(t) => say({ text: `Copied “${t}”. Say it to Claude in your repo.` })} />,
     overview: <Overview {...ctx} />, mine: <Mine {...ctx} />, tasks: <Tasks {...ctx} />, prs: <PRs {...ctx} />,
-    plan: <Plan {...ctx} />, settings: <Settings {...ctx} />, history: <History {...ctx} />, members: <Members main={colours.main} tasks={tasks} go={go} sub={route.sub} />, notes: <Notes {...ctx} />,
+    plan: <Plan {...ctx} />, ideas: <Ideas {...ctx} ideas={[...ideas].sort(byBacking)} />, settings: <Settings {...ctx} />, history: <History {...ctx} />, members: <Members main={colours.main} tasks={tasks} go={go} sub={route.sub} />, notes: <Notes {...ctx} />,
   }[route.page];
   const sheetTask = sheet !== null ? tasks.find((t) => t.number === sheet) : undefined;
   const sheetRef = useModal<HTMLDivElement>(Boolean(sheetTask));

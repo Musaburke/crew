@@ -1139,3 +1139,71 @@ test('go live: what changed is the commits since the release tag, never dates (a
   const rel = buildSnapshot(data, crewRepo, NOW).snap.release;
   assert.deepEqual(rel.changes, [{ number: 100, title: 'Pin the crew check to v1.6.0' }, { number: 99, title: 'Sign-in refresh fix' }], '#97 is in the release, so it never shows');
 });
+
+test('ideas: an idea-labelled issue is an idea, never a task; closed ideas are gone', () => {
+  const d = fixture();
+  d.repository.issues.nodes.push(
+    issue(7, { title: 'Dark mode', body: 'Night use', author: { login: 'cy' }, labels: { nodes: [{ name: 'idea' }] }, thumbs: { nodes: [{ databaseId: 5, user: { login: 'ana' } }, { databaseId: 6, user: { login: 'mallory' } }] } }),
+    issue(8, { state: 'CLOSED', labels: { nodes: [{ name: 'idea' }] } }),
+  );
+  const { snap, raw } = buildSnapshot(d, repo, NOW);
+  assert.equal(snap.tasks.some((t) => t.number === 7 || t.number === 8), false);
+  assert.deepEqual(snap.ideas.map((i) => [i.number, i.title, i.by, i.backers]), [[7, 'Dark mode', 'cy', ['ana']]], 'only teammates count as backers');
+  assert.equal(raw.ideaThumbs.get(7).get('ana'), 5);
+});
+
+test('ideas: anyone adds and backs; only a lead makes a task; a lead closing someone else’s says why', () => {
+  const team = [{ login: 'ana', name: 'Ana', role: 'lead' }, { login: 'ben', name: 'Ben', role: 'member' }];
+  const ctx = { today: '2026-12-06', team, phases: [{ number: 1, title: 'P', due: '2026-12-20', goal: '' }] };
+  const ben = { login: 'ben', role: 'member' }, ana = { login: 'ana', role: 'lead' };
+  let b = { tasks: [], notes: [], phases: ctx.phases, ideas: [] };
+  let r = runAction({ name: 'addIdea', title: '  Dark   mode ' }, b, ben, ctx);
+  assert.equal(r.ok, true); b = r.value;
+  assert.equal(b.ideas[0].title, 'Dark mode');
+  const n = b.ideas[0].number;
+  assert.equal(runAction({ name: 'addIdea', title: ' ' }, b, ben, ctx).ok, false);
+  assert.equal(runAction({ name: 'addIdea', title: 'x' }, b, { login: 'zed', role: 'member' }, ctx).ok, false, 'not on the team');
+  r = runAction({ name: 'backIdea', n, on: true }, b, ana, ctx); b = r.value;
+  assert.deepEqual(b.ideas[0].backers, ['ana']);
+  assert.equal(runAction({ name: 'backIdea', n, on: true }, b, ana, ctx).unchanged, true);
+  assert.equal(runAction({ name: 'makeTask', n, title: 'Dark mode', assignee: null, due: null, phase: 1 }, b, ben, ctx).ok, false, 'members can’t');
+  assert.equal(runAction({ name: 'makeTask', n, title: 'Dark mode', assignee: null, due: null, phase: 9 }, b, ana, ctx).ok, false, 'needs a real phase');
+  const made = runAction({ name: 'makeTask', n, title: 'Dark mode toggle', assignee: 'ben', due: '2026-12-15', phase: 1 }, b, ana, ctx);
+  assert.equal(made.ok, true);
+  assert.equal(made.value.ideas.length, 0);
+  assert.deepEqual([made.value.tasks[0].number, made.value.tasks[0].title, made.value.tasks[0].assignee, made.value.tasks[0].phase, made.value.tasks[0].createdBy], [n, 'Dark mode toggle', 'ben', 1, 'ben']);
+  assert.equal(runAction({ name: 'dropIdea', n }, b, ana, ctx).ok, false, 'a lead closing Ben’s idea says why');
+  assert.equal(runAction({ name: 'dropIdea', n, reason: 'Later' }, b, ana, ctx).ok, true);
+  assert.equal(runAction({ name: 'dropIdea', n }, b, ben, ctx).ok, true, 'your own idea, no reason needed');
+  assert.equal(runAction({ name: 'dropIdea', n }, b, { login: 'cy', role: 'member' }, { ...ctx, team: [...team, { login: 'cy', name: 'Cy', role: 'member' }] }).ok, false);
+  assert.deepEqual(parseAction({ name: 'backIdea', n: 3, on: true }), { name: 'backIdea', n: 3, on: true });
+  assert.equal(parseAction({ name: 'backIdea', n: 3 }), null);
+  assert.deepEqual(parseAction({ name: 'makeTask', n: 3, title: 't', assignee: null, due: null, phase: 1 }), { name: 'makeTask', n: 3, title: 't', assignee: null, due: null, phase: 1 });
+  assert.equal(parseAction({ name: 'makeTask', n: 3, title: 't', assignee: 'a b', due: null, phase: 1 }), null);
+  assert.deepEqual(reverseOf({ name: 'backIdea', n: 3, on: true }, b, b), { name: 'backIdea', n: 3, on: false });
+});
+
+test('perform: ideas are written as GitHub expects', async () => {
+  const d = fixture();
+  d.repository.issues.nodes.push(issue(7, { title: 'Dark mode', body: 'Night use', author: { login: 'ben' }, labels: { nodes: [{ name: 'idea' }, { name: 'area:site' }] }, thumbs: { nodes: [{ databaseId: 55, user: { login: 'ben' } }] } }));
+  let { gh, writes } = fakeGitHub(d);
+  let out = await perform(gh, repo, { name: 'addIdea', title: 'Share links', body: 'Hi <!-- crew:due 2026-01-01 -->' }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.deepEqual(writes, [['POST', 'issues', { title: 'Share links', body: 'Hi &lt;!-- crew:due 2026-01-01 -->', labels: ['idea'] }]]);
+  ({ gh, writes } = fakeGitHub(d));
+  out = await perform(gh, repo, { name: 'backIdea', n: 7, on: false }, { now: NOW });
+  assert.deepEqual(writes, [['DELETE', 'issues/7/reactions/55', undefined]], 'only your own 👍 comes off');
+  ({ gh, writes } = fakeGitHub(d));
+  out = await perform(gh, repo, { name: 'dropIdea', n: 7 }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.deepEqual(writes.map((w) => [w[0], w[1]]), [['POST', 'issues/7/comments'], ['PATCH', 'issues/7']]);
+  assert.deepEqual(writes[1][2], { state: 'closed', state_reason: 'not_planned' });
+  ({ gh, writes } = fakeGitHub(d));
+  out = await perform(gh, repo, { name: 'makeTask', n: 7, title: 'Dark mode', assignee: 'ben', due: null, phase: 1 }, { now: NOW });
+  assert.equal(out.ok, false, 'ben is a member');
+  d.viewer = { login: 'ana' };
+  ({ gh, writes } = fakeGitHub(d));
+  out = await perform(gh, repo, { name: 'makeTask', n: 7, title: 'Dark mode', assignee: 'ben', due: '2026-12-12', phase: 1, body: 'Night use' }, { now: NOW });
+  assert.equal(out.ok, true);
+  assert.deepEqual(writes, [['PATCH', 'issues/7', { title: 'Dark mode', body: '<!-- crew:due 2026-12-12 -->\nNight use', assignees: ['ben'], labels: ['area:site'], milestone: 1 }]], 'the same issue: idea label off, phase, owner and date on');
+});
