@@ -201,7 +201,7 @@ export function DatePicker({ value, onChange, today, label, display, mark, requi
 
   return (
     <span className="field">
-      <button ref={btn} type="button" className={`field-btn date${value ? '' : ' empty'}`} aria-haspopup="dialog" aria-expanded={open} aria-invalid={invalid || undefined} aria-required={required || undefined} aria-label={`${label}: ${value ? longDate(value) : required ? 'not picked yet' : 'no deadline'}`}
+      <button ref={btn} type="button" className={`field-btn date${value ? '' : ' empty'}`} aria-haspopup="dialog" aria-expanded={open} aria-invalid={invalid || undefined} aria-required={required || undefined} aria-label={`${display(value)}. ${label}${value ? `, ${longDate(value)}` : required ? ', not picked yet' : ''}`}
         onClick={() => (open ? setOpen(false) : show())} onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); show(); } }}>
         <svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12v11H4zM4 9h12M8 3v4M12 3v4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
         <span className="field-value">{display(value)}</span>

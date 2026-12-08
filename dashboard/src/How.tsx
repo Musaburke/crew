@@ -50,6 +50,23 @@ export function How(c: Ctx & { startTour: () => void; copied: (text: string) => 
         ))}
       </div>
 
+      <section className="panel how-kinds" aria-labelledby="kinds-title">
+        <h2 id="kinds-title">Phases, tasks and ideas</h2>
+        <div className="how-points">
+          {[
+            ['plan', 'A phase', 'A goal with a finish date, like “Launch beta by 23 Dec”. Every phase has a deadline.'],
+            ['tasks', 'A task', 'One piece of work inside a phase, with one owner. A date is optional.'],
+            ['ideas', 'An idea', 'Something the team might do later: no phase, owner or date. Back it with a 👍; a lead turns the best into tasks.'],
+          ].map(([icon, title, text]) => (
+            <div key={title} className="how-point">
+              <span className="chip"><Icon name={icon} size={20} /></span>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
       <section className="panel how-say" aria-labelledby="say-title">
         <h2 id="say-title">Things you can just say</h2>
         <p className="panel-note">Or put it your own way. Claude knows what you mean. Tap one to copy it.</p>

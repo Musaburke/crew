@@ -605,7 +605,7 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .mini-card:hover { background: rgba(255, 255, 255, 0.05); transform: translate3d(2px, 0, 0); }
 .mini-card:active { transform: scale(0.985); }
 .mini-card:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
-.mini-card.done { opacity: 0.6; }
+.mini-card.done { opacity: 0.8; }
 .mini-state { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, 0.08); font-size: 0.75rem; font-weight: 700; }
 .mini-card.done .mini-state { background: var(--ok); color: #0a0a0b; }
 .mini-card.doing .mini-state, .mini-card.review .mini-state, .mini-card.paused .mini-state { color: var(--main); }
@@ -1000,7 +1000,7 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .setup-words { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .setup-words b { font-weight: 600; }
 .setup-words span { color: var(--muted); font-size: var(--step-small); }
-.setup-list li.done { opacity: 0.55; }
+.setup-list li.done { opacity: 0.8; }
 .setup-list li.done .setup-tick { background: var(--main); }
 .setup-list li.done .setup-words b { color: var(--muted); }
 
@@ -1268,3 +1268,9 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
   .rows.ideas li.idea { flex-wrap: wrap; }
   .idea-actions { width: 100%; justify-content: flex-start; padding-left: 38px; }
 }
+
+/* How crew works: phases, tasks and ideas side by side. */
+.how-kinds h2 { margin: 0 0 16px; font-size: 1.375rem; font-weight: 600; letter-spacing: -0.015em; }
+.how-kinds .how-points { margin: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 900px) { .how-kinds .how-points { grid-template-columns: 1fr; } }
+.how-kinds .how-point { background: color-mix(in oklab, var(--ink) 4%, transparent); }
