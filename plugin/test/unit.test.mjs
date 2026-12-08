@@ -399,3 +399,16 @@ test('a release or docs-only PR needs no linked issue; everything else does', ()
   assert.equal(needsIssue([], ['docs/plan.md', 'core/logic.ts']), true);
   assert.equal(needsIssue([], []), true);
 });
+
+test('failing checks on main reach the briefing; the rollup reads check runs', async () => {
+  const { rollup, urgentItems } = await import('../scripts/status.mjs');
+  assert.equal(rollup(null), null);
+  assert.equal(rollup([]), null);
+  assert.equal(rollup([{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'skipped' }]), 'passing');
+  assert.equal(rollup([{ status: 'completed', conclusion: 'success' }, { status: 'queued', conclusion: null }]), 'running');
+  assert.equal(rollup([{ status: 'queued', conclusion: null }, { status: 'completed', conclusion: 'failure' }]), 'failing');
+  const items = urgentItems({ me: 'musa', main: 'main', mainChecks: 'failing', mainSha: 'abc1234' });
+  assert.match(items[0].text, /Checks are failing on main/);
+  assert.equal(items[0].key, 'mainfail:abc1234');
+  assert.equal(urgentItems({ me: 'musa', main: 'main', mainChecks: 'passing' }).length, 0);
+});

@@ -1471,7 +1471,7 @@ var QUERY = `query Snapshot($owner: String!, $name: String!) {
     viewerPermission
     collaborators(first: 50) { edges { permission node { login } } }
     board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } } }
-    defaultBranchRef { name target { ... on Commit { history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
+    defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
     crew: object(expression: "HEAD:crew.json") { ... on Blob { text } }
     plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
     refs(refPrefix: "refs/heads/", first: 100) { nodes { name } }
@@ -2029,10 +2029,15 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			planDoc: r.plan?.text || "",
 			branches: (r.refs?.nodes || []).map((b) => b.name),
 			board: boardIssue?.number ?? null,
-			problems
+			problems,
+			...mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state) ? { mainChecks: mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state) } : {}
 		},
 		raw
 	};
+}
+/** main's latest commit, from GitHub's rollup of its checks: passing, running or failing (none when it has no checks). */
+function mainChecks(state) {
+	return state === "SUCCESS" ? "passing" : state === "PENDING" || state === "EXPECTED" ? "running" : state === "FAILURE" || state === "ERROR" ? "failing" : null;
 }
 /** A handoff's three parts, from lines that start "Done:", "Next:" and "Watch out:". Changed and Uncommitted lines
 * join Done and Watch out, so the dashboard's three headings hold everything. */
