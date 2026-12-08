@@ -2,6 +2,11 @@
 
 Newest first. One entry per decision: date, who, what, why. Claude adds to this when finishing a task.
 
+## 2026-12-08: Ideas are issues labelled idea, in their own list
+- **Who:** Musa (with Claude)
+- **What:** An idea is an issue with the `idea` label and no phase, owner or date (#107). The dashboard has an Ideas page. Anyone on the team adds an idea, and teammates back it with a 👍 (a reaction on the issue). The list shows most backed first. There is no approval step. A lead presses "Make it a task": the New task form opens filled in, and the same issue becomes the task. The idea label comes off, and the phase, owner and date go on. "Not doing" closes it as not planned with a comment. A lead closing someone else's idea must give a reason. Ideas never show in Tasks, the Plan, Up next or status. `crew start` refuses an idea for a member. For a lead, it takes the label off.
+- **Why:** Ideas were getting lost inside a task, or posing as a never-ending phase. A phase is a goal with a deadline. A task is one piece of work with one owner. An idea is neither yet. Keeping it the same issue means its talk and backers carry over when it becomes a task.
+
 ## 2026-12-08: Two known gaps in the hosted dashboard, kept on purpose
 - **Who:** Musa (with Claude)
 - **What:** The page's CSP allows inline styles (`style-src 'unsafe-inline'`), and the rate limiter lets requests through if Cloudflare's limiter is missing or errors.

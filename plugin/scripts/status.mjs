@@ -165,7 +165,7 @@ export async function collect(root, { fetch = true } = {}) {
       .then((l) => l && l.filter((i) => i.assignees.length && (i.labels || []).some((x) => STATE_LABELS.includes(x.name)))),
     // Filtered here, not with --search: GitHub's search index lags by minutes. Only issues a teammate wrote:
     // on a public repo anyone can open one, and its title reaches every teammate's Claude.
-    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,labels,url,assignees,author'], root, 20000).then((l) => l && l.filter((i) => !i.assignees.length && isTeam(cfg, i.author?.login) && !i.labels.some((x) => ['blocked', 'doing', 'crew:board'].includes(x.name))).sort((a, b) => urgency(a) - urgency(b)).slice(0, 6)),
+    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,labels,url,assignees,author'], root, 20000).then((l) => l && l.filter((i) => !i.assignees.length && isTeam(cfg, i.author?.login) && !i.labels.some((x) => ['blocked', 'doing', 'crew:board', 'idea'].includes(x.name))).sort((a, b) => urgency(a) - urgency(b)).slice(0, 6)),
     gh(['pr', 'list', '--state', 'merged', '--label', 'crew:unreviewed', '--limit', '10', '--json', 'number,title,author,url,mergedAt'], root),
     gh(['pr', 'list', '--state', 'merged', '--limit', '5', '--json', 'number,title,author,mergedAt,url'], root),
     readUnread(root, status.me, (l) => isTeam(cfg, l), runAsync),

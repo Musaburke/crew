@@ -102,6 +102,12 @@ const commands = {
     let carried = false;
     const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root) || fail(`Could not read issue #${n}.`);
     if (issue.state !== 'OPEN') fail(`#${n} is ${issue.state.toLowerCase()}.`);
+    // An idea isn't a task yet: a lead decides. A lead starting one makes it a task (the idea label goes).
+    if ((issue.labels || []).some((l) => (l.name || l) === 'idea')) {
+      if (!isLead(root)) fail(`#${n} is still an idea, not a task. A lead turns it into a task first (Ideas in the dashboard, "Make it a task"). Back it there with a 👍 meanwhile.`);
+      sh('gh', ['issue', 'edit', String(n), '--remove-label', 'idea'], root);
+      say(`- #${n} was an idea: it is a task now.`);
+    }
     // Who holds it: the owner of its open PR (crew opens one at the start), else the assignees.
     const openPrs = ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author', '--limit', '100'], root) || [];
     const pr0 = openPrs.find((p) => issueOfPr(p) === n);

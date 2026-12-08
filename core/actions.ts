@@ -1,6 +1,6 @@
 // Every change a person can make in the dashboard, by name. The page runs it on what it shows (instant answer,
 // confirm boxes); the server runs the same one again on fresh GitHub data before writing anything.
-import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setLevel, LEVELS, type Level, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, setSettings, CHECK_RULES, goLive, type Release, type Settings, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
+import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setLevel, LEVELS, type Level, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, setSettings, CHECK_RULES, goLive, addIdea, backIdea, makeTask, dropIdea, type Idea, type Release, type Settings, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
 
 export type ActionInput =
   | { name: 'assign'; n: number; to: string | null }
@@ -29,10 +29,15 @@ export type ActionInput =
   /** Team settings in crew.json; a lead only. base: the settings the page showed. */
   | { name: 'setSettings'; settings: Settings; base?: Settings }
   /** crew's own repo only: a lead puts a new crew version live (or first opens the PR that sets it). */
-  | { name: 'goLive'; version: string };
+  | { name: 'goLive'; version: string }
+  /** Ideas: anyone on the team adds and backs one; a lead makes it a task (the same issue) or closes it. */
+  | { name: 'addIdea'; title: string; body?: string }
+  | { name: 'backIdea'; n: number; on: boolean }
+  | { name: 'makeTask'; n: number; title: string; assignee: string | null; due: string | null; phase: number; body?: string }
+  | { name: 'dropIdea'; n: number; reason?: string };
 export type ActionName = ActionInput['name'];
 
-export interface Board { tasks: Task[]; notes: Note[]; phases: Phase[]; planDoc?: string; settings?: Settings; release?: Release }
+export interface Board { tasks: Task[]; notes: Note[]; phases: Phase[]; ideas?: Idea[]; planDoc?: string; settings?: Settings; release?: Release }
 export type Result = Change<Board>;
 
 const onTasks = (b: Board, r: Change<Task[]>): Result => (r.ok ? { ...r, value: { ...b, tasks: r.value } } : r);
@@ -81,6 +86,13 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
     case 'setPlan': {
       const r = setPlanDoc(b.planDoc || '', a.text, actor, ctx, a.base);
       return r.ok ? { ...r, value: { ...b, planDoc: r.value } } : r;
+    }
+    case 'addIdea': { const r = addIdea(b.ideas || [], { title: a.title, body: a.body }, actor, ctx); return r.ok ? { ...r, value: { ...b, ideas: r.value } } : r; }
+    case 'backIdea': { const r = backIdea(b.ideas || [], a.n, a.on, actor, ctx); return r.ok ? { ...r, value: { ...b, ideas: r.value } } : r; }
+    case 'dropIdea': { const r = dropIdea(b.ideas || [], a.n, a.reason, actor, ctx); return r.ok ? { ...r, value: { ...b, ideas: r.value } } : r; }
+    case 'makeTask': {
+      const r = makeTask(b.ideas || [], b.tasks, a.n, { title: a.title, assignee: a.assignee, due: a.due, phase: a.phase, body: a.body }, actor, ctx);
+      return r.ok ? { ...r, value: { ...b, ...r.value } } : r;
     }
     case 'goLive': {
       const r = goLive(b.release, a.version, actor, ctx, confirmed);
@@ -135,6 +147,20 @@ export function parseAction(x: unknown): ActionInput | null {
       if (o.base === undefined) return { name: 'setPlan', text };
       const base = str(o.base, 40000);
       return base !== null ? { name: 'setPlan', text, base } : null;
+    }
+    case 'addIdea': {
+      const title = str(o.title, 400), body = o.body === undefined ? undefined : str(o.body, 4000);
+      return title !== null && body !== null ? { name: 'addIdea', title, ...(body ? { body } : {}) } : null;
+    }
+    case 'backIdea': return n !== null && typeof o.on === 'boolean' ? { name: 'backIdea', n, on: o.on } : null;
+    case 'dropIdea': {
+      const reason = o.reason === undefined ? undefined : str(o.reason, 400);
+      return n !== null && reason !== null ? { name: 'dropIdea', n, ...(reason ? { reason } : {}) } : null;
+    }
+    case 'makeTask': {
+      const title = str(o.title, 400), assignee = who(o.assignee), due = date(o.due), phase = num(o.phase), body = o.body === undefined ? undefined : str(o.body, 4000);
+      return n !== null && title !== null && assignee !== undefined && due !== undefined && phase !== null && body !== null
+        ? { name: 'makeTask', n, title, assignee, due, phase, ...(body ? { body } : {}) } : null;
     }
     case 'goLive': return typeof o.version === 'string' && /^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(o.version) ? { name: 'goLive', version: o.version.replace(/^v/, '') } : null;
     case 'setSettings': {
@@ -213,6 +239,7 @@ export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: 
     case 'setHelpers': return t ? { name: 'setHelpers', n: a.n, helpers: t.helpers || [], equal: t.equal || [] } : null;
     case 'markRead': return { name: 'markRead', id: a.id, read: !a.read };
     case 'react': return { name: 'react', id: a.id, on: !a.on };
+    case 'backIdea': return { name: 'backIdea', n: a.n, on: !a.on };
     case 'postNote': return madeId ? { name: 'deleteNote', id: madeId } : null;
     case 'editPhase': { const p = before.phases.find((x) => x.number === a.n); return p ? { name: 'editPhase', n: a.n, title: p.title, due: p.due, goal: p.goal } : null; }
     // The plan goes back to what it was, checked against what was just saved, so a teammate's later save is never lost.

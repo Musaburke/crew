@@ -146,6 +146,7 @@ var levelWord = {
 	normal: "Normal",
 	low: "Low"
 };
+var IDEA_LABEL = "idea";
 var NOTE_MAX = 4e3;
 var STATES = [
 	"todo",
@@ -1114,6 +1115,131 @@ function react(notes, id, on, actor) {
 		activity: on ? "gave a note a 👍" : "took back a 👍"
 	};
 }
+var onTeam = (ctx, login) => ctx.team.some((m) => m.login === login);
+/** Anyone on the team can add an idea: a title, and a few words on why if they like. */
+function addIdea(ideas, input, actor, ctx) {
+	if (!onTeam(ctx, actor.login)) return {
+		ok: false,
+		error: "Only people on the team can add ideas."
+	};
+	const title = cleanTitle(input.title);
+	if (!title) return {
+		ok: false,
+		error: "Give the idea a title."
+	};
+	if (title.length > 120) return {
+		ok: false,
+		error: `Keep the title under 120 characters.`
+	};
+	const body = typeof input.body === "string" ? input.body.replace(/\r\n?/g, "\n").trim() : "";
+	if (body.length > 4e3) return {
+		ok: false,
+		error: `Keep the details under ${NOTE_MAX} characters.`
+	};
+	return {
+		ok: true,
+		value: [{
+			number: ideas.reduce((m, x) => Math.max(m, x.number), 0) + 1,
+			title,
+			body,
+			by: actor.login,
+			when: stamp(ctx),
+			backers: []
+		}, ...ideas],
+		activity: `added the idea “${title}”`
+	};
+}
+/** Back an idea with a 👍, or take yours back. Your own idea can be backed too: it counts like anyone's. */
+function backIdea(ideas, n, on, actor, ctx) {
+	if (!onTeam(ctx, actor.login)) return {
+		ok: false,
+		error: "Only people on the team can back ideas."
+	};
+	const idea = ideas.find((x) => x.number === n);
+	if (!idea) return {
+		ok: false,
+		error: "That idea isn’t there any more."
+	};
+	if (idea.backers.includes(actor.login) === on) return {
+		ok: true,
+		value: ideas,
+		activity: "",
+		unchanged: true
+	};
+	const backers = on ? [...idea.backers, actor.login] : idea.backers.filter((l) => l !== actor.login);
+	return {
+		ok: true,
+		value: ideas.map((x) => x.number === n ? {
+			...x,
+			backers
+		} : x),
+		activity: on ? `backed the idea #${n}` : `took back a 👍 on #${n}`
+	};
+}
+/** A lead turns an idea into a task: the same issue, now with a phase, maybe an owner and a date. The task follows
+* every rule a new task does. */
+function makeTask(ideas, tasks, n, input, actor, ctx) {
+	const idea = ideas.find((x) => x.number === n);
+	if (!idea) return {
+		ok: false,
+		error: "That idea isn’t there any more."
+	};
+	if (actor.role !== "lead") return {
+		ok: false,
+		error: "Only a lead can turn an idea into a task."
+	};
+	const r = createTask(tasks, input, actor, ctx);
+	if (!r.ok) return r;
+	const task = {
+		...r.value.at(-1),
+		number: n,
+		createdBy: idea.by,
+		history: [{
+			when: idea.when,
+			text: "added it as an idea",
+			by: idea.by
+		}, {
+			when: stamp(ctx),
+			text: `made #${n} a task`,
+			by: actor.login
+		}]
+	};
+	return {
+		ok: true,
+		value: {
+			ideas: ideas.filter((x) => x.number !== n),
+			tasks: [...tasks, task]
+		},
+		activity: `made the idea #${n} a task`,
+		warning: r.warning
+	};
+}
+/** Not doing it: a lead, or whoever had the idea, closes it with a reason everyone can read. */
+function dropIdea(ideas, n, reason, actor, ctx) {
+	const idea = ideas.find((x) => x.number === n);
+	if (!idea) return {
+		ok: false,
+		error: "That idea isn’t there any more."
+	};
+	if (actor.role !== "lead" && idea.by !== actor.login) return {
+		ok: false,
+		error: "Only a lead, or whoever had the idea, can close it."
+	};
+	const why = typeof reason === "string" ? reason.replace(/[\u0000-\u001f\u007f]+/g, " ").trim() : "";
+	if (why.length > 280) return {
+		ok: false,
+		error: `Keep the reason under 280 characters.`
+	};
+	if (actor.role === "lead" && idea.by !== actor.login && !why) return {
+		ok: false,
+		error: "Say why, so whoever had the idea knows."
+	};
+	return {
+		ok: true,
+		value: ideas.filter((x) => x.number !== n),
+		activity: `closed the idea #${n}${why ? `: ${why}` : ""}`
+	};
+}
 /** A display name (1–40 characters) and a colour. The GitHub login always shows under the name. */
 function checkProfile(input) {
 	const name = cleanTitle(input.name);
@@ -1692,6 +1818,7 @@ var QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = fa
       assignees(first: 5) { nodes { login } }
       labels(first: 20) { nodes { name } }
       milestone { number }
+      thumbs: reactions(content: THUMBS_UP, first: 50) { nodes { databaseId user { login } } }
       comments(last: 40) { nodes { ${COMMENT} } }
       timelineItems(last: 20, itemTypes: [ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT]) { nodes {
         __typename
@@ -1870,6 +1997,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		config: cfg,
 		reactions: /* @__PURE__ */ new Map(),
 		thumbs: /* @__PURE__ */ new Map(),
+		ideaThumbs: /* @__PURE__ */ new Map(),
 		profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])),
 		admins
 	};
@@ -1880,6 +2008,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	const tasks = [];
 	const activity = [];
 	const notes = [];
+	const ideas = [];
 	const whoIsOn = (assignees, w) => {
 		const owner = w && assignees.find((a) => lower(a) === lower(w.owner)) || assignees[0] || null;
 		const helpers = assignees.filter((a) => a !== owner);
@@ -1903,6 +2032,22 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			state: i.state,
 			title: i.title
 		});
+		if (labels.includes("idea")) {
+			if (i.state !== "OPEN") continue;
+			const thumbs = /* @__PURE__ */ new Map();
+			for (const r of i.thumbs?.nodes || []) if (r.user?.login) thumbs.set(lower(r.user.login), r.databaseId);
+			raw.ideaThumbs.set(i.number, thumbs);
+			ideas.push({
+				number: i.number,
+				title: i.title,
+				body: stripMarkers(i.body || "").trim().slice(0, 4e3),
+				by: canon(i.author?.login) || i.author?.login || "ghost",
+				when: i.createdAt,
+				backers: [...thumbs.keys()].filter((l) => isTeam(l)).map((l) => canon(l)),
+				updatedAt: i.updatedAt
+			});
+			continue;
+		}
 		const pr = prFor(i.number);
 		const state = i.state === "CLOSED" ? "done" : labels.includes("crew:review") || pr && !pr.isDraft ? "review" : labels.includes("doing") ? "doing" : labels.includes("paused") ? "paused" : "todo";
 		if (state === "done" && i.closedAt && now - Date.parse(i.closedAt) > 2592e6) continue;
@@ -2230,6 +2375,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 				team: members,
 				phases
 			}),
+			ideas,
 			notes,
 			phases,
 			prs,
@@ -2427,6 +2573,55 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 				}
 			} : r;
 		}
+		case "addIdea": {
+			const r = addIdea(b.ideas || [], {
+				title: a.title,
+				body: a.body
+			}, actor, ctx);
+			return r.ok ? {
+				...r,
+				value: {
+					...b,
+					ideas: r.value
+				}
+			} : r;
+		}
+		case "backIdea": {
+			const r = backIdea(b.ideas || [], a.n, a.on, actor, ctx);
+			return r.ok ? {
+				...r,
+				value: {
+					...b,
+					ideas: r.value
+				}
+			} : r;
+		}
+		case "dropIdea": {
+			const r = dropIdea(b.ideas || [], a.n, a.reason, actor, ctx);
+			return r.ok ? {
+				...r,
+				value: {
+					...b,
+					ideas: r.value
+				}
+			} : r;
+		}
+		case "makeTask": {
+			const r = makeTask(b.ideas || [], b.tasks, a.n, {
+				title: a.title,
+				assignee: a.assignee,
+				due: a.due,
+				phase: a.phase,
+				body: a.body
+			}, actor, ctx);
+			return r.ok ? {
+				...r,
+				value: {
+					...b,
+					...r.value
+				}
+			} : r;
+		}
 		case "goLive": {
 			const r = goLive(b.release, a.version, actor, ctx, confirmed);
 			return r.ok ? {
@@ -2546,6 +2741,39 @@ function parseAction(x) {
 				name: "setPlan",
 				text,
 				base
+			} : null;
+		}
+		case "addIdea": {
+			const title = str(o.title, 400), body = o.body === void 0 ? void 0 : str(o.body, 4e3);
+			return title !== null && body !== null ? {
+				name: "addIdea",
+				title,
+				...body ? { body } : {}
+			} : null;
+		}
+		case "backIdea": return n !== null && typeof o.on === "boolean" ? {
+			name: "backIdea",
+			n,
+			on: o.on
+		} : null;
+		case "dropIdea": {
+			const reason = o.reason === void 0 ? void 0 : str(o.reason, 400);
+			return n !== null && reason !== null ? {
+				name: "dropIdea",
+				n,
+				...reason ? { reason } : {}
+			} : null;
+		}
+		case "makeTask": {
+			const title = str(o.title, 400), assignee = who(o.assignee), due = date(o.due), phase = num(o.phase), body = o.body === void 0 ? void 0 : str(o.body, 4e3);
+			return n !== null && title !== null && assignee !== void 0 && due !== void 0 && phase !== null && body !== null ? {
+				name: "makeTask",
+				n,
+				title,
+				assignee,
+				due,
+				phase,
+				...body ? { body } : {}
 			} : null;
 		}
 		case "goLive": return typeof o.version === "string" && /^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(o.version) ? {
@@ -2749,6 +2977,11 @@ function reverseOf(a, before, after, madeId) {
 		case "react": return {
 			name: "react",
 			id: a.id,
+			on: !a.on
+		};
+		case "backIdea": return {
+			name: "backIdea",
+			n: a.n,
 			on: !a.on
 		};
 		case "postNote": return madeId ? {
@@ -2982,7 +3215,7 @@ async function perform(gh, repo, a, opts = {}) {
 		const issue = raw.issues.get(n);
 		if (!issue) return {
 			ok: false,
-			error: `#${n} isn’t a task in this repo any more.`
+			error: `#${n} isn’t ${a.name.endsWith("Idea") || a.name === "makeTask" ? "an idea" : "a task"} in this repo any more.`
 		};
 		if (opts.base && opts.base !== issue.updatedAt) return {
 			ok: false,
@@ -2993,6 +3226,7 @@ async function perform(gh, repo, a, opts = {}) {
 		tasks: snap.tasks,
 		notes: snap.notes,
 		phases: snap.phases,
+		ideas: snap.ideas || [],
 		planDoc: snap.planDoc,
 		settings: snap.settings,
 		release: snap.release
@@ -3024,6 +3258,52 @@ async function perform(gh, repo, a, opts = {}) {
 				...done,
 				activity: `added #${made.number} ${made.title}`,
 				number: made.number
+			};
+		}
+		case "addIdea": {
+			const idea = r.value.ideas[0];
+			const made = await gh.rest("POST", "issues", {
+				title: idea.title,
+				body: noMarkers(idea.body),
+				labels: [IDEA_LABEL]
+			});
+			return {
+				...done,
+				activity: `added the idea #${made.number} ${made.title}`,
+				number: made.number
+			};
+		}
+		case "backIdea":
+			if (a.on) await gh.rest("POST", `issues/${a.n}/reactions`, { content: "+1" });
+			else {
+				const mine = raw.ideaThumbs.get(a.n)?.get(snap.me.toLowerCase());
+				if (mine) await gh.rest("DELETE", `issues/${a.n}/reactions/${mine}`);
+			}
+			return done;
+		case "dropIdea": {
+			const why = (a.reason || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+			await gh.rest("POST", `issues/${a.n}/comments`, { body: `Not doing this idea${why ? `: ${safeText(why)}` : "."}` });
+			await gh.rest("PATCH", `issues/${a.n}`, {
+				state: "closed",
+				state_reason: "not_planned"
+			});
+			return done;
+		}
+		case "makeTask": {
+			const t = r.value.tasks.find((x) => x.number === a.n);
+			const issue = raw.issues.get(a.n);
+			const body = writeWith(writeDue(noMarkers(t.body || ""), t.due), t.assignee, [], []);
+			const saved = await gh.rest("PATCH", `issues/${a.n}`, {
+				title: t.title,
+				body,
+				assignees: t.assignee ? [t.assignee] : [],
+				labels: issue.labels.filter((l) => l !== IDEA_LABEL),
+				milestone: t.phase || null
+			});
+			return {
+				...done,
+				number: a.n,
+				...saved?.updated_at ? { updatedAt: saved.updated_at } : {}
 			};
 		}
 		case "setPlan": {

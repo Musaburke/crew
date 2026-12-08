@@ -105,6 +105,12 @@ export const demoUpNext = [
 ];
 
 // Notes and handoffs live as GitHub comments with a hidden crew marker. "ago" is minutes before now.
+/** Ideas: no phase, owner or date yet. Most backed first on the Ideas page. */
+export const demoIdeas: import('../../core/logic').Idea[] = [
+  { number: 31, title: 'Dark map style for night flights', body: 'Saw it in another app: the map goes dark after sunset so it doesn’t glare.', by: 'priya', when: "2026-12-04T09:10:00Z", backers: ['priya', 'jon'] },
+  { number: 32, title: 'Share a search as a link', body: '', by: 'amira', when: "2026-12-03T08:00:00Z", backers: ['jon'] },
+  { number: 33, title: 'Carbon estimate per flight', body: 'Some people pick the greener option if they can see it.', by: 'jon', when: "2026-12-01T07:30:00Z", backers: [] },
+];
 export const demoNotes: Note[] = [
   { id: 'n1', kind: 'note', who: 'jon', to: 'amira', about: '#14', title: 'Pull main before you touch the rows', text: 'I added stops: number to the Flight type in types.ts. Your results rows will need it.', ago: 38 },
   { id: 'r1', kind: 'note', who: 'amira', to: 'jon', about: '#14', title: 'Pulled it. The rows build again, but where does stops come from when a flight is direct?', text: '', ago: 31, replyTo: 'n1' },

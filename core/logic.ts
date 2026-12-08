@@ -35,6 +35,10 @@ export interface Task {
   /** Plain comments left on the GitHub issue (not crew's own notes), oldest first: shown in the task's Talk. ago in minutes. */
   comments?: { id: number; who: string; text: string; ago: number }[];
 }
+/** An idea: an issue with the `idea` label. No phase, no owner, no date yet. Teammates back it with a 👍;
+ * a lead turns it into a task (the same issue), or closes it as "not doing" with a reason. */
+export interface Idea { number: number; title: string; body: string; by: string; when: string; backers: string[]; updatedAt?: string }
+export const IDEA_LABEL = 'idea';
 export interface Phase { number: number; title: string; due: string; goal: string; start?: string }
 export interface Note {
   id: string; kind: 'decision' | 'note' | 'handoff'; who: string; to: string; about?: string; title: string; text: string; ago: number;
@@ -549,6 +553,55 @@ export function react(notes: Note[], id: string, on: boolean, actor: Actor): Cha
   const likedBy = on ? [...(n.likedBy || []), actor.login] : (n.likedBy || []).filter((l) => l !== actor.login);
   return { ok: true, value: notes.map((x) => (x.id === id ? { ...x, likedBy } : x)), activity: on ? 'gave a note a 👍' : 'took back a 👍' };
 }
+
+// ---------- ideas ----------
+const onTeam = (ctx: Ctx, login: string) => ctx.team.some((m) => m.login === login);
+/** Anyone on the team can add an idea: a title, and a few words on why if they like. */
+export function addIdea(ideas: Idea[], input: { title: unknown; body?: unknown }, actor: Actor, ctx: Ctx): Change<Idea[]> {
+  if (!onTeam(ctx, actor.login)) return { ok: false, error: 'Only people on the team can add ideas.' };
+  const title = cleanTitle(input.title);
+  if (!title) return { ok: false, error: 'Give the idea a title.' };
+  if (title.length > TITLE_MAX) return { ok: false, error: `Keep the title under ${TITLE_MAX} characters.` };
+  const body = typeof input.body === 'string' ? input.body.replace(/\r\n?/g, '\n').trim() : '';
+  if (body.length > NOTE_MAX) return { ok: false, error: `Keep the details under ${NOTE_MAX} characters.` };
+  // Sample data only: on GitHub the number comes back from GitHub.
+  const number = ideas.reduce((m, x) => Math.max(m, x.number), 0) + 1;
+  return { ok: true, value: [{ number, title, body, by: actor.login, when: stamp(ctx), backers: [] }, ...ideas], activity: `added the idea “${title}”` };
+}
+/** Back an idea with a 👍, or take yours back. Your own idea can be backed too: it counts like anyone's. */
+export function backIdea(ideas: Idea[], n: number, on: boolean, actor: Actor, ctx: Ctx): Change<Idea[]> {
+  if (!onTeam(ctx, actor.login)) return { ok: false, error: 'Only people on the team can back ideas.' };
+  const idea = ideas.find((x) => x.number === n);
+  if (!idea) return { ok: false, error: 'That idea isn’t there any more.' };
+  const has = idea.backers.includes(actor.login);
+  if (has === on) return { ok: true, value: ideas, activity: '', unchanged: true };
+  const backers = on ? [...idea.backers, actor.login] : idea.backers.filter((l) => l !== actor.login);
+  return { ok: true, value: ideas.map((x) => (x.number === n ? { ...x, backers } : x)), activity: on ? `backed the idea #${n}` : `took back a 👍 on #${n}` };
+}
+/** A lead turns an idea into a task: the same issue, now with a phase, maybe an owner and a date. The task follows
+ * every rule a new task does. */
+export function makeTask(ideas: Idea[], tasks: Task[], n: number, input: { title: unknown; assignee: string | null; due: string | null; phase: number; body?: string }, actor: Actor, ctx: Ctx): Change<{ ideas: Idea[]; tasks: Task[] }> {
+  const idea = ideas.find((x) => x.number === n);
+  if (!idea) return { ok: false, error: 'That idea isn’t there any more.' };
+  if (actor.role !== 'lead') return { ok: false, error: 'Only a lead can turn an idea into a task.' };
+  const r = createTask(tasks, input, actor, ctx);
+  if (!r.ok) return r;
+  const made = r.value.at(-1)!;
+  const task: Task = { ...made, number: n, createdBy: idea.by, history: [{ when: idea.when, text: 'added it as an idea', by: idea.by }, { when: stamp(ctx), text: `made #${n} a task`, by: actor.login }] };
+  return { ok: true, value: { ideas: ideas.filter((x) => x.number !== n), tasks: [...tasks, task] }, activity: `made the idea #${n} a task`, warning: r.warning };
+}
+/** Not doing it: a lead, or whoever had the idea, closes it with a reason everyone can read. */
+export function dropIdea(ideas: Idea[], n: number, reason: unknown, actor: Actor, ctx: Ctx): Change<Idea[]> {
+  const idea = ideas.find((x) => x.number === n);
+  if (!idea) return { ok: false, error: 'That idea isn’t there any more.' };
+  if (actor.role !== 'lead' && idea.by !== actor.login) return { ok: false, error: 'Only a lead, or whoever had the idea, can close it.' };
+  const why = typeof reason === 'string' ? reason.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim() : '';
+  if (why.length > REASON_MAX) return { ok: false, error: `Keep the reason under ${REASON_MAX} characters.` };
+  if (actor.role === 'lead' && idea.by !== actor.login && !why) return { ok: false, error: 'Say why, so whoever had the idea knows.' };
+  return { ok: true, value: ideas.filter((x) => x.number !== n), activity: `closed the idea #${n}${why ? `: ${why}` : ''}` };
+}
+/** Most backed first, then newest. */
+export const byBacking = (a: Idea, b: Idea) => b.backers.length - a.backers.length || b.when.localeCompare(a.when);
 
 /** A display name (1–40 characters) and a colour. The GitHub login always shows under the name. */
 export function checkProfile(input: { name: unknown; colour: unknown }): Change<{ name: string; colour: string | null }> {
