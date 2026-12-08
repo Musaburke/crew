@@ -929,3 +929,29 @@ test('undoing a settings change puts the old ones back, checked against the new'
   const after = { ...before, settings: { staleDays: 5, checks: ON } };
   assert.deepEqual(reverseOf({ name: 'setSettings', settings: after.settings }, before, after), { name: 'setSettings', settings: before.settings, base: after.settings });
 });
+
+test('the local server can start on an open tab\'s address, and records its version', async () => {
+  const { spawn } = await import('node:child_process');
+  const fsm = await import('node:fs'), osm = await import('node:os'), pathm = await import('node:path');
+  const dir = fsm.mkdtempSync(pathm.join(osm.tmpdir(), 'crew-serve-'));
+  const stateFile = pathm.join(dir, 'dashboard.json');
+  // A free port: open one, note it, close it.
+  const http = (await import('node:http')).default;
+  const probe = http.createServer();
+  await new Promise((r) => probe.listen(0, '127.0.0.1', r));
+  const port = probe.address().port;
+  await new Promise((r) => probe.close(r));
+  const key = 'a'.repeat(48);
+  const child = spawn(process.execPath, [(await import('node:url')).fileURLToPath(new URL('../server/serve.mjs', import.meta.url)), 'team/app', stateFile], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, CREW_DASHBOARD_IDLE_MS: '60000' } });
+  child.stdin.end(`tok\n${port} ${key}`);
+  const said = await new Promise((resolve) => { let out = ''; child.stdout.on('data', (c) => { out += c; if (out.includes('\n')) resolve(out); }); setTimeout(() => resolve(out), 5000); });
+  try {
+    assert.match(said, new RegExp(`"port":${port}`));
+    const st = JSON.parse(fsm.readFileSync(stateFile, 'utf8'));
+    assert.equal(st.key, key);
+    assert.equal(st.version, JSON.parse(fsm.readFileSync(new URL('../.claude-plugin/plugin.json', import.meta.url), 'utf8')).version);
+    const v = await fetch(`http://127.0.0.1:${port}/version.json`);
+    assert.equal(v.headers.get('cache-control'), 'no-store');
+    assert.match((await v.json()).build, /^index-[\w-]+\.js$/);
+  } finally { child.kill(); }
+});

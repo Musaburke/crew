@@ -761,6 +761,47 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- a newer crew goes live: the open page moves to it by itself, never while typing ---
+{
+  const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.clock.install();
+  let build = null;
+  await page.route('**/version.json*', async (r) => { if (build) await r.fulfill({ contentType: 'application/json', body: JSON.stringify({ build }) }); else await r.continue(); });
+  await page.goto(`${URL}#tasks`);
+  await page.waitForTimeout(500);
+  let loads = 0;
+  page.on('load', () => { loads++; });
+  // Same build: looking changes nothing.
+  await page.clock.fastForward(61000);
+  await page.evaluate(() => dispatchEvent(new Event('focus')));
+  await page.waitForTimeout(300);
+  check('update: same version, no reload', loads === 0);
+  // A newer build while typing a note: it waits.
+  build = 'index-newer.js';
+  await page.click('button:has-text("New task")').catch(() => {});
+  await page.waitForTimeout(200);
+  const typing = await page.locator('.task-card input').count() > 0;
+  if (typing) await page.locator('.task-card input').first().fill('Half-typed');
+  await page.clock.fastForward(61000);
+  await page.evaluate(() => dispatchEvent(new Event('focus')));
+  await page.clock.fastForward(6000);
+  await page.waitForTimeout(300);
+  check('update: waits while a card is open', typing && loads === 0 && (await page.locator('.task-card input').first().inputValue()) === 'Half-typed');
+  // Done typing (the card closed): it reloads by itself and says so once.
+  await page.keyboard.press('Escape');
+  await page.click('.task-card button:has-text("Discard")').catch(() => {});
+  await page.clock.fastForward(6000);
+  await page.waitForLoadState('load');
+  await page.waitForTimeout(600);
+  check('update: reloads once free', loads === 1, String(loads));
+  check('update: says crew updated', (await toast(page)).includes('crew updated'), await toast(page));
+  check('no page errors (update)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
 // --- phone ---
 {
   const { page, ctx, errors } = await fresh('#tasks', '', 390);
