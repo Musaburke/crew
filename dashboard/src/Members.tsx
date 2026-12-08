@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Task } from './demo';
 import { store } from './store';
 import type { Go } from './pages';
-import { Card, colourOf, firstName, ME, nameOf, PageHead, PanelHead } from './shared';
+import { Card, colourOf, firstName, ME, nameOf, PageHead, PanelHead, FoldBody, useFold } from './shared';
 
 type Edge = { id: string; a: string; b: string; kind: 'file' | 'review' | 'area'; label: string };
 
@@ -85,6 +85,8 @@ export function Members({ main, tasks, go, sub }: { main: string; tasks: Task[];
   const [lit, setLit] = useState<string | null>(null);
   const big = store.snap.team.length > MAP_MAX;
   const [showMap, setShowMap] = useState(!big);
+  const peopleFold = useFold('members:people');
+  const mapFold = useFold('members:map');
   const links = edges();
   const countFor = (login: string) => links.filter((e) => e.a === login || e.b === login).length;
   // An opened card moves to the top of People: bring it into view.
@@ -97,10 +99,10 @@ export function Members({ main, tasks, go, sub }: { main: string; tasks: Task[];
     <>
       <PageHead icon="members" title="Members" desc="Who is on the team, what each person is on, and where their work meets." />
       <section className="panel" aria-labelledby="map-title">
-        <PanelHead id="map-title" title="How the team connects">
+        <PanelHead id="map-title" title="How the team connects" fold={mapFold}>
           {big && <button type="button" className="link-btn" aria-expanded={showMap} onClick={() => setShowMap((v) => !v)}>{showMap ? 'Hide map' : 'Show map'}</button>}
         </PanelHead>
-        {!links.length ? <p className="empty">Nobody shares files or reviews yet.</p>
+        <FoldBody id="map-title" folded={mapFold[0]}>{!links.length ? <p className="empty">Nobody shares files or reviews yet.</p>
           : showMap ? <TeamMap main={main} go={go} />
           : (
             <ul className="link-counts">
@@ -110,16 +112,16 @@ export function Members({ main, tasks, go, sub }: { main: string; tasks: Task[];
                 </button></li>
               ))}
             </ul>
-          )}
+          )}</FoldBody>
       </section>
       <section aria-labelledby="people-title" className="people">
-        <PanelHead id="people-title" title="People" count={store.snap.team.length} />
-        <div className="team">
+        <PanelHead id="people-title" title="People" count={store.snap.team.length} fold={peopleFold} />
+        <FoldBody id="people-title" folded={peopleFold[0]}><div className="team">
           {store.snap.team.map((p, i) => (
             <Card key={p.login} p={p} index={i} main={main} tasks={tasks} open={sub === p.login}
               onOpen={() => go(`members/${p.login}`)} onClose={() => go('members')} lit={lit} onLight={setLit} />
           ))}
-        </div>
+        </div></FoldBody>
       </section>
     </>
   );

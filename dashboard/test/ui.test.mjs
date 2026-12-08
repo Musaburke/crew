@@ -72,7 +72,7 @@ const section = (page, name) => page.locator('section.panel', { has: page.locato
   await page.waitForTimeout(300);
   await page.click('a[href="#mine"]');
   await page.waitForTimeout(300);
-  check('request: shows in Priya’s My tasks', (await page.locator('section.panel:has(h2:text-is("Asked to take")) #task-14').count()) === 1);
+  check('request: shows in Priya’s My tasks', (await page.locator('section.panel:has(h2 .fold-btn:has-text("Asked to take")) #task-14').count()) === 1);
   await page.click('#task-14 .offer-ask button:has-text("Accept")');
   check('accept: toast', (await toast(page)).includes('took over #14 from Amira'), await toast(page));
   await page.click('a[href="#tasks"]');
@@ -275,7 +275,7 @@ for (const w of [1440, 390, 700]) {
   check('danger: removing a phase is red', (await page.locator('.confirm.danger .btn.danger').count()) === 1);
   await page.click('.confirm button:has-text("Remove phase")');
   await page.waitForTimeout(300);
-  check('phases: removed, its tasks wait under No phase', (await page.locator('h2:text-is("Launch beta")').count()) === 0 && (await page.locator('h2:text-is("Not in a phase yet")').count()) === 1);
+  check('phases: removed, its tasks wait under No phase', (await page.locator('h2:text-is("Launch beta")').count()) === 0 && (await page.locator('h2:has-text("Not in a phase yet")').count()) === 1);
   check('phases: the no-phase list sits under the phases, open tasks only', (await page.locator('.phase-cols .unphased').count()) === 0 && (await page.locator('.unphased .mini-card').count()) === 4);
   check('roadmap: one step per phase, one marked You are here', (await page.locator('.step').count()) === 2 && (await page.locator('.step.here').count()) === 1);
   await page.evaluate(() => { location.hash = "prs/history"; }); await page.waitForTimeout(300);
@@ -888,6 +888,26 @@ for (const w of [1440, 390, 700]) {
   check('fold: Done folds', await page.locator('#t-done-body').isHidden());
   await page.goto(`${URL}#prs`); await page.waitForTimeout(400);
   check('fold: pull request groups fold too', await page.locator('.panel-head .fold-btn').count() >= 4);
+  await page.goto(`${URL}#mine`); await page.waitForTimeout(400);
+  const mineDone = page.locator('section.panel', { has: page.locator('.fold-btn:has-text("Done")') }).locator('.fold-btn');
+  await mineDone.click();
+  check('fold: Done on My tasks folds', (await mineDone.getAttribute('aria-expanded')) === 'false');
+  check('fold: every My tasks group folds', (await page.locator('section.panel .panel-head .fold-btn').count()) === (await page.locator('section.panel .panel-head').count()));
+  await page.goto(`${URL}#history`); await page.waitForTimeout(400);
+  check('fold: History days fold', (await page.locator('.panel-head .fold-btn').count()) >= 1);
+  await page.goto(`${URL}#prs/history`); await page.waitForTimeout(400);
+  check('fold: PR history folds', (await page.locator('#pr-history .fold-btn').count()) === 1);
+  await page.goto(`${URL}#overview`); await page.waitForTimeout(400);
+  await page.locator('#act-title .fold-btn').click();
+  check('fold: Team activity folds', await page.locator('#act-title-body').isHidden());
+  check('fold: Needs you folds', (await page.locator('#needs-title .fold-btn').count()) === 1);
+  await page.goto(`${URL}#plan`); await page.waitForTimeout(400);
+  await page.locator('#road-title .fold-btn').click();
+  check('fold: Roadmap folds', await page.locator('#road-title-body').isHidden());
+  await page.goto(`${URL}#members`); await page.waitForTimeout(400);
+  await page.locator('#people-title .fold-btn').click();
+  check('fold: People folds', await page.locator('#people-title-body').isHidden());
+  check('fold: team map folds', (await page.locator('#map-title .fold-btn').count()) === 1);
   check('no page errors (fold)', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }
