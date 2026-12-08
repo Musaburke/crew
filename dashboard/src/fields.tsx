@@ -161,8 +161,9 @@ const shiftMonth = (iso: string, n: number) => {
 const weekday = (iso: string) => (new Date(iso + 'T00:00:00Z').getUTCDay() + 6) % 7; // Monday = 0
 const longDate = (iso: string) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 
-export function DatePicker({ value, onChange, today, label, display, mark }: {
-  value: string | null; onChange: (v: string | null) => void; today: string; label: string; display: (v: string | null) => string; mark?: { date: string; label: string };
+/** required: a date must be picked (a phase's deadline), so there is no "No deadline". invalid: outlined in red. */
+export function DatePicker({ value, onChange, today, label, display, mark, required = false, invalid = false }: {
+  value: string | null; onChange: (v: string | null) => void; today: string; label: string; display: (v: string | null) => string; mark?: { date: string; label: string }; required?: boolean; invalid?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [focus, setFocus] = useState(value || today);
@@ -200,7 +201,7 @@ export function DatePicker({ value, onChange, today, label, display, mark }: {
 
   return (
     <span className="field">
-      <button ref={btn} type="button" className={`field-btn date${value ? '' : ' empty'}`} aria-haspopup="dialog" aria-expanded={open} aria-label={`${label}: ${value ? longDate(value) : 'no deadline'}`}
+      <button ref={btn} type="button" className={`field-btn date${value ? '' : ' empty'}`} aria-haspopup="dialog" aria-expanded={open} aria-invalid={invalid || undefined} aria-required={required || undefined} aria-label={`${label}: ${value ? longDate(value) : required ? 'not picked yet' : 'no deadline'}`}
         onClick={() => (open ? setOpen(false) : show())} onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); show(); } }}>
         <svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12v11H4zM4 9h12M8 3v4M12 3v4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
         <span className="field-value">{display(value)}</span>
@@ -227,7 +228,7 @@ export function DatePicker({ value, onChange, today, label, display, mark }: {
           {mark && <p className="cal-key"><i />{mark.label}</p>}
           <div className="cal-quick">
             {quick.map(([l, v]) => <button key={l} type="button" onClick={() => choose(v)}>{l}</button>)}
-            <button type="button" className="clear" aria-pressed={!value} onClick={() => choose(null)}>No deadline</button>
+            {!required && <button type="button" className="clear" aria-pressed={!value} onClick={() => choose(null)}>No deadline</button>}
           </div>
         </div>,
         document.body,

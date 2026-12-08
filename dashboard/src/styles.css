@@ -514,6 +514,8 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .text-field::placeholder { color: #7c7e84; }
 .text-field:focus-visible { outline: 2px solid var(--main); outline-offset: 1px; }
 .text-field[aria-invalid='true'] { box-shadow: inset 0 0 0 1.5px var(--bad); }
+.field-btn[aria-invalid='true'] { box-shadow: inset 0 0 0 1.5px var(--bad); color: var(--bad); }
+.field-error { display: block; margin-top: 6px; color: var(--bad); font-size: var(--step-small); font-weight: 500; }
 .labelled { display: grid; gap: 6px; align-content: start; color: var(--muted); font-size: 0.875rem; }
 .form-error { margin: 10px 0 0; color: var(--bad); font-size: var(--step-small); }
 .count.over { color: var(--bad); }

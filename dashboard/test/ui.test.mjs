@@ -826,6 +826,29 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- a phase always has a deadline: no "No deadline", and a missing one is marked red at the field ---
+{
+  const { page, ctx, errors } = await fresh('#plan');
+  await page.click('.view-as');
+  await page.click('.listbox li:has-text("Jon")');
+  await page.waitForTimeout(300);
+  await page.click('button:has-text("Add a phase")');
+  await page.locator('form.task-card input').first().fill('Polish');
+  await page.click('form.task-card button:has-text("Add phase")');
+  check('phase deadline: missing one is marked at the field', (await page.locator('form.task-card .field-btn.date[aria-invalid="true"]').count()) === 1);
+  check('phase deadline: says why, in red', (await page.locator('form.task-card .field-error').textContent())?.includes('needs a deadline'));
+  await page.click('form.task-card .field-btn.date');
+  check('phase deadline: no "No deadline" button', (await page.locator('.cal button.clear, [role="dialog"] button:has-text("No deadline")').count()) === 0);
+  check('no page errors (phase deadline)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+{
+  const { page, ctx } = await fresh('#tasks');
+  await page.click('#task-14 .field-btn.date');
+  check('task due date: still has "No deadline"', (await page.locator('button:has-text("No deadline")').count()) === 1);
+  await ctx.close();
+}
+
 // --- phone ---
 {
   const { page, ctx, errors } = await fresh('#tasks', '', 390);
