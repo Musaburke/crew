@@ -1,6 +1,6 @@
 // Every change a person can make in the dashboard, by name. The page runs it on what it shows (instant answer,
 // confirm boxes); the server runs the same one again on fresh GitHub data before writing anything.
-import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setLevel, LEVELS, type Level, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, setSettings, CHECK_RULES, type Settings, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
+import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setLevel, LEVELS, type Level, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, setSettings, CHECK_RULES, goLive, type Release, type Settings, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
 
 export type ActionInput =
   | { name: 'assign'; n: number; to: string | null }
@@ -27,10 +27,12 @@ export type ActionInput =
   /** base: the plan as it was when the edit started, so a teammate's change in between is never overwritten. */
   | { name: 'setPlan'; text: string; base?: string }
   /** Team settings in crew.json; a lead only. base: the settings the page showed. */
-  | { name: 'setSettings'; settings: Settings; base?: Settings };
+  | { name: 'setSettings'; settings: Settings; base?: Settings }
+  /** crew's own repo only: a lead puts a new crew version live (or first opens the PR that sets it). */
+  | { name: 'goLive'; version: string };
 export type ActionName = ActionInput['name'];
 
-export interface Board { tasks: Task[]; notes: Note[]; phases: Phase[]; planDoc?: string; settings?: Settings }
+export interface Board { tasks: Task[]; notes: Note[]; phases: Phase[]; planDoc?: string; settings?: Settings; release?: Release }
 export type Result = Change<Board>;
 
 const onTasks = (b: Board, r: Change<Task[]>): Result => (r.ok ? { ...r, value: { ...b, tasks: r.value } } : r);
@@ -79,6 +81,10 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
     case 'setPlan': {
       const r = setPlanDoc(b.planDoc || '', a.text, actor, ctx, a.base);
       return r.ok ? { ...r, value: { ...b, planDoc: r.value } } : r;
+    }
+    case 'goLive': {
+      const r = goLive(b.release, a.version, actor, ctx, confirmed);
+      return r.ok ? { ...r, value: b } : r;
     }
     case 'setSettings': {
       if (!b.settings) return { ok: false, error: 'This repo has no crew.json yet, so there are no team settings to change.' };
@@ -130,6 +136,7 @@ export function parseAction(x: unknown): ActionInput | null {
       const base = str(o.base, 40000);
       return base !== null ? { name: 'setPlan', text, base } : null;
     }
+    case 'goLive': return typeof o.version === 'string' && /^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(o.version) ? { name: 'goLive', version: o.version.replace(/^v/, '') } : null;
     case 'setSettings': {
       const settings = settingsShape(o.settings);
       if (!settings) return null;

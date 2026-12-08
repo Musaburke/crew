@@ -2,6 +2,16 @@
 
 Newest first. One entry per decision: date, who, what, why. Claude adds to this when finishing a task.
 
+## 2026-12-08: Go live publishes crew; the dashboard deploys on release
+- **Who:** Musa (with Claude)
+- **What:** Releasing crew and deploying the hosted dashboard are one step, Go live (#75). It is only on crew's own repo and only for a lead. Claude does it when told "go live"; there is also a Go live button on the dashboard's Overview. It suggests the next version (1.6.1 for fixes only, 1.7.0 for anything new; editable) and shows what changed. It always asks first, in red. If main isn't on that version yet, it opens a `crew-release-*` PR that changes only the version lines. Once that is merged and main's checks pass (Mac included), Go live publishes the `vX.Y.Z` release. The hosted dashboard deploys from the release, not on every merge. A lead's session briefing says how many changes are waiting. Open dashboards and the local dashboard move to the new version by themselves (#76). There is no auto-publish setting.
+- **Why:** Teams get crew from tags, so a version only reaches anyone once someone deliberately publishes it. A button that publishes too early can't be taken back, so a lead always confirms. "go live" in Claude is the quick path. The server checks the repo, the lead, the version and main's checks on fresh GitHub data. The GitHub layer refuses releases and version files on any other repo.
+
+## 2026-12-08: Team settings live in crew.json, changed by leads in the dashboard
+- **Who:** Musa (with Claude)
+- **What:** The Settings page (#74) changes `staleDays` and `checks` in crew.json, nothing else. A lead is checked in the page, on the server, and again against crew.json as GitHub has it at that moment. Each save is a commit, or a `crew-settings-*` PR when main is protected. The "delete branch once merged" setting is shown with a link to GitHub; crew never asks for admin access.
+- **Why:** Settings that everyone's Claude and crew check read belong in the repo, where every change is visible and reviewable.
+
 ## 2026-12-07: A task's level is a priority label
 - **Who:** Musa (with Claude)
 - **What:** A task can be Urgent, High, Normal or Low (#33). It is stored as one GitHub label: `priority:urgent`, `priority:high` or `priority:low`. Normal means no label. The owner, an equal helper or a lead can change it, the same people who can change the date. Anything but Normal shows as a tag beside the title. Free tasks and `crew status`'s Up next list the most urgent first.

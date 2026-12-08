@@ -1,5 +1,5 @@
 // The shapes the dashboard shows. Filled from sample data in /demo, and from GitHub by snapshot.ts.
-import type { Note, Phase, Role, Settings, Task } from './logic';
+import type { Note, Phase, Release, Role, Settings, Task } from './logic';
 
 export type State = 'working' | 'paused' | 'stale' | 'idle';
 export type Checks = 'passing' | 'running' | 'failing';
@@ -53,4 +53,6 @@ export interface Snapshot {
   settings?: Settings;
   /** GitHub's "Automatically delete head branches" setting, read in the same request. Only a repo admin can change it. */
   deleteBranchOnMerge?: boolean;
+  /** Go live: only on crew's own repo. */
+  release?: Release;
 }

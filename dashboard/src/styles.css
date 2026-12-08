@@ -1220,3 +1220,21 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .btn-quiet.danger { color: var(--danger); background: rgba(238, 138, 124, 0.12); }
 .form-actions.discard.danger { padding: 12px 14px; border-radius: 14px; background: rgba(238, 138, 124, 0.1); box-shadow: inset 0 0 0 1px rgba(238, 138, 124, 0.4); }
 .form-actions.discard.danger p { display: flex; align-items: center; gap: 8px; color: var(--danger); }
+
+/* ---- Go live (crew's own repo, leads only) ---- */
+.golive-band { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; padding: 14px 18px; border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 0 0 1px rgba(238, 138, 124, 0.35); }
+.golive-words { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.golive-words span { color: var(--muted); font-size: var(--step-small); }
+.golive-version { display: grid; gap: 6px; max-width: 200px; }
+.golive-version span { font-size: var(--step-small); color: var(--muted); }
+.golive-sub { margin: 0 0 6px; font-weight: 500; }
+.golive-changes { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: var(--step-small); max-height: 220px; overflow-y: auto; }
+.golive-changes a { color: var(--main); }
+.golive-checks { margin: 0; font-size: var(--step-small); }
+.golive-checks.passing { color: var(--ok); }
+.golive-checks.failing, .golive-checks.none { color: var(--danger); }
+.golive-checks.running { color: var(--muted); }
+.golive-warn { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 14px; color: var(--danger); background: rgba(238, 138, 124, 0.1); box-shadow: inset 0 0 0 1px rgba(238, 138, 124, 0.4); font-size: var(--step-small); line-height: 1.5; }
+.golive-warn svg { flex: none; margin-top: 2px; }
+.btn.danger:disabled { opacity: 0.5; cursor: not-allowed; }
+@media (max-width: 640px) { .golive-band { flex-direction: column; align-items: flex-start; } }

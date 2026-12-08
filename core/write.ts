@@ -1,7 +1,7 @@
 // Doing one dashboard action for real. Read GitHub fresh, check the version the person saw, run the same rule the
 // page ran, then make the smallest GitHub change that matches. Nothing is written if any check fails.
 import { runAction, taskOf, type ActionInput } from './actions';
-import { recipients, settingsOf, type Ctx, type Settings, type Task, type TaskState } from './logic';
+import { goLive, recipients, settingsOf, type Ctx, type Settings, type Task, type TaskState } from './logic';
 import { marker, writeContent, writeDue, writeTick, writeWith } from './markers';
 import { BOARD_LABEL, membersOf, parseConfig, readSnapshot, type Raw } from './snapshot';
 import type { Snapshot } from './types';
@@ -45,6 +45,28 @@ async function saveFile(gh: GitHub, main: string, f: { path: 'docs/plan.md' | 'c
   return { pr: pr.number };
 }
 
+/** The version PR: a crew-release-vX-Y-Z branch from main where plugin.json and package.json say the new version.
+ * Only their "version" line changes; the result must still parse with that version, or nothing is opened. */
+async function openVersionPr(gh: GitHub, main: string, sha: string, v: string): Promise<{ pr: number }> {
+  const branch = `crew-release-v${v.replace(/\./g, '-')}`;
+  try { await gh.rest('POST', 'git/refs', { ref: `refs/heads/${branch}`, sha }); } catch (e) {
+    if (e instanceof GitHubError && e.status === 422) throw new GitHubError(`A pull request for v${v} is already being made (branch ${branch}). Merge or close it first.`, 422);
+    throw e;
+  }
+  for (const file of ['plugin/.claude-plugin/plugin.json', 'package.json']) {
+    const got = await gh.rest('GET', `contents/${file}?ref=${branch}`);
+    const text = unb64(String(got?.content || ''));
+    const next = text.replace(/("version"\s*:\s*")[^"]*(")/, `$1${v}$2`);
+    let ok = false;
+    try { ok = JSON.parse(next).version === v; } catch { /* checked below */ }
+    if (!ok) throw new GitHubError(`${file} doesn’t have a version crew can change. Nothing was opened.`);
+    await gh.rest('PUT', `contents/${file}`, { message: `Release v${v}`, content: b64(next), branch, sha: got.sha });
+  }
+  const pr = await gh.rest('POST', 'pulls', { title: `Release v${v}`, head: branch, base: main, body: `Sets crew's version to ${v}. Opened by Go live in the crew dashboard. Once this is merged and main's checks pass, Go live publishes v${v}.` });
+  try { await gh.rest('PATCH', `issues/${pr.number}`, { labels: ['release'] }); } catch { /* the label only spares the linked-issue check */ }
+  return { pr: pr.number };
+}
+
 const unb64 = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s+/g, '')), (c) => c.charCodeAt(0)));
 /** Team settings, written into crew.json as GitHub has it right now. Only staleDays and checks change; every other
  * line of the file stays as it is. The lead check runs again on this fresh copy, so a stale page can't slip past it. */
@@ -66,7 +88,8 @@ async function saveSettings(gh: GitHub, main: string, next: Settings, seen: Sett
 
 export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { base?: string; confirmed?: boolean; now?: number; cached?: Cached | null } = {}): Promise<Outcome> {
   const t0 = opts.now ?? Date.now();
-  const recent = opts.cached && t0 - opts.cached.at < 10000 ? opts.cached : null;
+  // Going live always reads GitHub fresh: the version, the last release and main's checks must be right now.
+  const recent = opts.cached && t0 - opts.cached.at < 10000 && a.name !== 'goLive' ? opts.cached : null;
   let { snap, raw } = recent || (await readSnapshot(gh, repo, opts.now));
   const n = taskOf(a);
   // The issue exactly as GitHub has it now. With a recent snapshot, one small read says whether it is still current.
@@ -90,7 +113,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
     if (opts.base && opts.base !== issue.updatedAt) return { ok: false, error: `#${n} changed on GitHub since you opened it. Showing the latest now.` };
   }
 
-  const r = runAction(a, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases, planDoc: snap.planDoc, settings: snap.settings }, actor, ctx, opts.confirmed);
+  const r = runAction(a, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases, planDoc: snap.planDoc, settings: snap.settings, release: snap.release }, actor, ctx, opts.confirmed);
   if (!r.ok) return { ok: false, error: r.error || r.confirm || 'That change isn’t allowed.' };
   if (r.unchanged) return { ok: true, activity: '' };
   const done = { ok: true as const, activity: r.activity, ...(r.warning ? { warning: r.warning } : {}) };
@@ -107,6 +130,18 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       const main = raw.config.mainBranch || 'main';
       const out = await savePlan(gh, main, r.value.planDoc || '', snap.me);
       return out.pr ? { ...done, activity: `proposed a plan change in PR #${out.pr}`, warning: `${main} is protected, so the change is a pull request (#${out.pr}). It shows here once it is merged.` } : done;
+    }
+    case 'goLive': {
+      const rel = snap.release!;
+      const step = goLive(rel, a.version, actor, ctx, true);
+      if (!step.ok) return { ok: false, error: step.error || 'That isn’t allowed.' };
+      const v = step.value.version;
+      if (step.value.step === 'publish') {
+        await gh.rest('POST', 'releases', { tag_name: `v${v}`, target_commitish: rel.mainSha, name: `v${v}`, generate_release_notes: true });
+        return { ...done, warning: `Every team’s crew updates within the hour; the hosted dashboard deploys from the release.` };
+      }
+      const out = await openVersionPr(gh, raw.config.mainBranch || 'main', rel.mainSha, v);
+      return { ...done, activity: `opened PR #${out.pr} to set crew’s version to ${v}`, warning: `Merge PR #${out.pr} once its checks pass, then press Go live again to publish v${v}.` };
     }
     case 'setSettings': {
       const main = raw.config.mainBranch || 'main';
