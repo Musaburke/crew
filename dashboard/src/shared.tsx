@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { Icon } from './Icons';
 import { PAIRS, type Note, type Person, type Task } from './demo';
 import { repoUrl, store } from './store';
@@ -101,13 +101,38 @@ export function PageHead({ icon, title, desc, children }: { icon: string; title:
     </header>
   );
 }
-export function PanelHead({ id, title, count, tone, children }: { id: string; title: string; count?: number; tone?: 'accent' | 'main'; children?: ReactNode }) {
+// ---- Folded groups: a tap on a group's header hides its list; remembered on this device ----
+const FOLD_KEY = 'crew:folded';
+const foldSubs = new Set<() => void>();
+let folded: string[] = (() => { try { const v = JSON.parse(localStorage.getItem(FOLD_KEY) || '[]'); return Array.isArray(v) ? v.filter((k) => typeof k === 'string') : []; } catch { return []; } })();
+const setFolded = (next: string[]) => { folded = next; try { localStorage.setItem(FOLD_KEY, JSON.stringify(next)); } catch { /* private mode: fold for this visit only */ } foldSubs.forEach((f) => f()); };
+/** Whether a group is folded, and a toggle. Keys look like "tasks:person:ana"; folding one never touches another. */
+export function useFold(key: string): [boolean, () => void] {
+  const list = useSyncExternalStore((f) => { foldSubs.add(f); return () => { foldSubs.delete(f); }; }, () => folded);
+  const isFolded = list.includes(key);
+  return [isFolded, () => setFolded(isFolded ? folded.filter((k) => k !== key) : [...folded, key])];
+}
+const Chev = () => <svg className="fold-chev" width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+
+/** A panel's header. With `fold`, the title is a button that folds the panel's body (`#<id>-body`). */
+export function PanelHead({ id, title, count, tone, fold, children }: { id: string; title: string; count?: number; tone?: 'accent' | 'main'; fold?: [boolean, () => void]; children?: ReactNode }) {
+  const pill = count !== undefined && <span className={`pill${tone && count ? ' ' + tone : ''}`}>{count}</span>;
   return (
-    <div className="panel-head">
-      <h2 id={id}>{title}{count !== undefined && <span className={`pill${tone && count ? ' ' + tone : ''}`}>{count}</span>}</h2>
+    <div className={`panel-head${fold?.[0] ? ' folded' : ''}`}>
+      {fold ? (
+        <h2 id={id}><button type="button" className="fold-btn" aria-expanded={!fold[0]} aria-controls={`${id}-body`} onClick={fold[1]}>{title}{pill}<Chev /></button></h2>
+      ) : <h2 id={id}>{title}{pill}</h2>}
       {children}
     </div>
   );
+}
+/** The part of a foldable group that hides. */
+export function FoldBody({ id, folded: hide, children }: { id: string; folded: boolean; children: ReactNode }) {
+  return <div id={`${id}-body`} hidden={hide}>{children}</div>;
+}
+/** A small foldable sub-group heading (Free tasks by phase). */
+export function FoldHead({ id, fold, children }: { id: string; fold: [boolean, () => void]; children: ReactNode }) {
+  return <h3><button type="button" className="fold-btn" aria-expanded={!fold[0]} aria-controls={`${id}-body`} onClick={fold[1]}>{children}<Chev /></button></h3>;
 }
 
 // ---- Colours: curated pairs, or a custom pair softened so it stays calm on the dark glass ----
