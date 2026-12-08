@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { globToRegex, matchesAny, areaOf, issueFromBranch, branchFor, addCollaborators, isTeam } from '../scripts/lib.mjs';
 import { decide } from '../scripts/guard.mjs';
 import { checkState, issueOfPr, plannedFiles, findClashes, line } from '../scripts/status.mjs';
-import { findSecrets, otherReviewers, blockedByReview, ruleFrom, reviewDeadlock, needsIssue } from '../scripts/crew.mjs';
+import { findSecrets, otherReviewers, blockedByReview, ruleFrom, reviewDeadlock, needsIssue, dependentWarning } from '../scripts/crew.mjs';
 
 const cfg = {
   mainBranch: 'main',
@@ -411,4 +411,15 @@ test('failing checks on main reach the briefing; the rollup reads check runs', a
   assert.match(items[0].text, /Checks are failing on main/);
   assert.equal(items[0].key, 'mainfail:abc1234');
   assert.equal(urgentItems({ me: 'musa', main: 'main', mainChecks: 'passing' }).length, 0);
+});
+
+test('crew merge names whose PR builds on the branch it would delete', () => {
+  const cfg = { people: [{ name: 'Sam', github: 'sam' }] };
+  const one = dependentWarning(cfg, { headRefName: 'a/1-x' }, [{ number: 9, title: 'Next bit', author: { login: 'sam' } }]);
+  assert.match(one, /PR #9 Next bit \(Sam\) builds on your branch a\/1-x/);
+  assert.match(one, /crew merge --keep-branch/);
+  assert.match(one, /talk to Sam first/);
+  const two = dependentWarning(cfg, { headRefName: 'b' }, [{ number: 1, title: 'A', author: { login: 'sam' } }, { number: 2, title: 'B', author: { login: 'sam' } }]);
+  assert.match(two, /build on your branch/);
+  assert.match(two, /talk to Sam first/);
 });
