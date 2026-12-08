@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { globToRegex, matchesAny, areaOf, issueFromBranch, branchFor, addCollaborators, isTeam } from '../scripts/lib.mjs';
 import { decide } from '../scripts/guard.mjs';
 import { checkState, issueOfPr, plannedFiles, findClashes, line } from '../scripts/status.mjs';
-import { findSecrets, otherReviewers, blockedByReview, ruleFrom, reviewDeadlock } from '../scripts/crew.mjs';
+import { findSecrets, otherReviewers, blockedByReview, ruleFrom, reviewDeadlock, needsIssue } from '../scripts/crew.mjs';
 
 const cfg = {
   mainBranch: 'main',
@@ -389,4 +389,13 @@ test('hello: without the crew App the dashboard waits, says why, and opens by it
   } finally {
     for (const [k, v] of Object.entries(keep)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
+});
+
+test('a release or docs-only PR needs no linked issue; everything else does', () => {
+  assert.equal(needsIssue([], ['plugin/scripts/crew.mjs']), true);
+  assert.equal(needsIssue(['release'], ['plugin/.claude-plugin/plugin.json', 'package.json']), false);
+  assert.equal(needsIssue(['Docs'], ['README.md']), false);
+  assert.equal(needsIssue([], ['docs/plan.md']), false, 'only docs/ files');
+  assert.equal(needsIssue([], ['docs/plan.md', 'core/logic.ts']), true);
+  assert.equal(needsIssue([], []), true);
 });

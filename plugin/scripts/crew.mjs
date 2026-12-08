@@ -770,7 +770,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const labels = pr.labels.map((l) => l.name);
     const files = pr.files.map((f) => f.path);
     if (!pr.isDraft) {
-      if (checks.issue && !issueOfPr(pr)) problems.push('Link the issue: put "Closes #<number>" in the PR description.');
+      if (checks.issue && !issueOfPr(pr) && needsIssue(labels, files)) problems.push('Link the issue: put "Closes #<number>" in the PR description. (A release or a docs-only change needs none: label it release or docs.)');
       if (checks.area && !labels.some((l) => l.startsWith('area:'))) problems.push('Add an area label (area:<name>) so the team sees what this touches.');
       if (checks.shared) {
         const shared = files.filter((f) => matchesAny(f, cfg.shared));
@@ -924,6 +924,13 @@ export function isLead(r = root, { login = myLogin(r), permission } = {}) {
   const onMain = parseJson(git(['show', `origin/${main}:crew.json`], { cwd: r })) || parseJson(git(['show', `${main}:crew.json`], { cwd: r })) || {};
   return leadIn(onMain, login, permission ?? (() => run('gh', ['repo', 'view', '--json', 'viewerPermission', '-q', '.viewerPermission'], { cwd: r, timeout: 10000 })));
 }
+/** Does a PR need a linked issue? Not a release or docs change (labelled release or docs), or one that only
+ * touches docs/: there is no task behind those. */
+export function needsIssue(labels, files) {
+  if (labels.some((l) => ['release', 'docs'].includes(String(l).toLowerCase()))) return false;
+  return !(files.length && files.every((f) => /^docs\//.test(f)));
+}
+
 /** Everyone in crew.json "people" but me: the ones who could approve my pull requests. */
 export function otherReviewers(cfg, me) {
   const mine = String(me || '').toLowerCase();
@@ -1036,7 +1043,7 @@ export function newer(a, b) {
 }
 
 function makeLabels(cfg) {
-  const labels = [['doing', '8fb8e8', 'Someone is working on this'], ['paused', 'a3a5ab', 'Work started, paused for now'], ['blocked', 'e8907a', 'Waiting on something else'], ['area:shared', 'e8b36a', 'Changes a shared file'], ['crew:unreviewed', 'e8b36a', 'Merged without review: needs a look'], ['crew:review', 'e8b36a', 'Waiting for review'], ['crew:board', '7fd3d6', 'The crew dashboard notes board: keep it open'], ['priority:urgent', 'e8907a', 'Urgent: do this first'], ['priority:high', 'e8b36a', 'High priority'], ['priority:low', 'c9ccd1', 'Low priority: when there is time']];
+  const labels = [['doing', '8fb8e8', 'Someone is working on this'], ['paused', 'a3a5ab', 'Work started, paused for now'], ['blocked', 'e8907a', 'Waiting on something else'], ['area:shared', 'e8b36a', 'Changes a shared file'], ['crew:unreviewed', 'e8b36a', 'Merged without review: needs a look'], ['crew:review', 'e8b36a', 'Waiting for review'], ['crew:board', '7fd3d6', 'The crew dashboard notes board: keep it open'], ['priority:urgent', 'e8907a', 'Urgent: do this first'], ['priority:high', 'e8b36a', 'High priority'], ['priority:low', 'c9ccd1', 'Low priority: when there is time'], ['release', '7fd3d6', 'A new crew version: needs no linked issue'], ['docs', 'c9ccd1', 'Only docs: needs no linked issue']];
   for (const name of Object.keys(cfg.areas || {})) labels.push([`area:${name}`, '9fd0b4', `Work in the ${name} area`]);
   const made = labels.filter(([n, c, d]) => sh('gh', ['label', 'create', n, '--color', c, '--description', d, '--force'], root).ok).length;
   return { made, total: labels.length };
