@@ -1010,16 +1010,35 @@ function PlanDoc({ c }: { c: Ctx }) {
           </>}>
           <label className="sr-only" htmlFor="plan-text">Project plan</label>
           {restored && <p className="task-card-note">Picked up your unsaved draft from last time.</p>}
-          <textarea id="plan-text" className="text-field plan-text" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }} rows={18} autoFocus placeholder={'What you are building, for whom, and by when.\n\n## Goals\n- …'} />
+          <textarea id="plan-text" className="text-field plan-text" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }} rows={18} autoFocus placeholder={PLAN_OUTLINE} />
           <p className="task-card-note">Markdown works: # for headings, - for lists. Saving updates docs/plan.md for the whole team.</p>
           {error && <p className="form-error" role="alert">{error}</p>}
         </ModalCard>
       )}
-      {c.data.planDoc ? <Markdown text={c.data.planDoc} /> : <p className="panel-note">{lead ? 'No written plan yet. Write what you are building and by when, or tell Claude and it will draft one.' : 'No written plan yet.'}</p>}
+      {c.data.planDoc?.trim() ? <Markdown text={c.data.planDoc} /> : (
+        <div className="plan-empty">
+          <p className="panel-note">{lead ? 'No written plan yet. Write it here, or tell Claude and it will draft one with you.' : 'No written plan yet. A lead writes it; you can suggest what goes in with a note.'}</p>
+          <div className="plan-hint">
+            <p>A good plan says:</p>
+            <ul>{PLAN_PARTS.map(([h, d]) => <li key={h}><b>{h}</b>: {d}</li>)}</ul>
+          </div>
+        </div>
+      )}
       {history && <PlanHistory live={c.live} main={c.main} lead={lead} current={c.data.planDoc} onRestore={(text) => c.act({ name: 'setPlan', text, base: c.data.planDoc })} onClose={() => setHistory(false)} />}
     </section>
   );
 }
+
+/** What a good written plan covers: shown in italics while there is none, and as the editor's outline. */
+const PLAN_PARTS: [string, string][] = [
+  ['The goal', 'what you are building, for whom, and why it matters'],
+  ['What’s in and what’s out', 'so nobody builds the wrong thing'],
+  ['Phases and deadlines', 'the big steps, each with a date'],
+  ['Who does what', 'each person’s part or area'],
+  ['Risks and open questions', 'what could go wrong, what is still undecided'],
+  ['Done means', 'how you’ll know it worked'],
+];
+const PLAN_OUTLINE = ['# Our plan', '', '## Goal', 'What we are building, for whom, and why.', '', '## In and out', '- In: …', '- Out (not now): …', '', '## Phases', '1. … (by …)', '2. … (by …)', '', '## Who does what', '- Name: their part', '', '## Risks and open questions', '- …', '', '## Done means', '- …'].join('\n');
 
 /** One task as a small card on the Plan page. */
 function MiniCard({ c, t }: { c: Ctx; t: Task }) {
