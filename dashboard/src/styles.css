@@ -1180,6 +1180,17 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .phase-group + .phase-group { margin-top: 18px; }
 .phase-group h3 { margin: 14px 0 6px; font-size: var(--step-small); font-weight: 600; color: var(--ink); }
 .phase-group h3 span { color: var(--muted); font-weight: 500; }
+/* Folding groups: the whole heading is the button; the chevron turns when folded. */
+.fold-btn { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 10px; cursor: pointer; border-radius: 8px; min-height: 32px; -webkit-tap-highlight-color: transparent; }
+.fold-btn:focus-visible { outline: 2px solid var(--main); outline-offset: 3px; }
+.fold-chev { flex: none; color: var(--muted); transition: transform 0.2s var(--ease); }
+.fold-btn[aria-expanded='false'] .fold-chev { transform: rotate(-90deg); }
+@media (hover: hover) { .fold-btn:hover .fold-chev { color: var(--ink); } }
+.panel-head.folded { margin-bottom: 0; }
+.panel:has(> .panel-head.folded) { padding-bottom: 22px; }
+.phase-group h3 .fold-btn { gap: 8px; min-height: 28px; }
+.phase-group h3 .pill { margin-left: 2px; }
+@media (prefers-reduced-motion: reduce) { .fold-chev { transition: none; } }
 
 /* A way back to anything hidden (Get set up), in the shortcuts list and the profile. */
 .keys-hidden, .profile-hidden { margin: 12px 0 0; font-size: 0.875rem; color: var(--muted, inherit); }
