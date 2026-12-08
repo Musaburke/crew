@@ -131,6 +131,7 @@ Areas are optional: without them crew still spots clashes from files alone. [Ful
 - The plugin reads and writes through your own `git` and either `gh` or crew's own GitHub sign-in (kept in `~/.config/crew/auth.json`, readable only by you). The only other call is asking the hosted dashboard whether the crew App is installed on this repo (it sends the repo's name, never a token).
 - In a repo without `crew.json`, crew makes no network calls and writes nothing; the only thing it does is ask once. Your "no" is kept on your computer only (`~/.claude/crew/declined.json`).
 - The guard covers Claude's edits and git commands. It cannot stop someone pushing to `main` from outside Claude: turn on branch protection in GitHub for that (public repos, or private repos on a paid plan).
+- It reads git commands and the common ways a shell writes files (redirects, `cp`, `mv`, `sed -i` and the like). It does not see a script that writes files itself, or `gh api` calls that change the repo on GitHub. It's a guard rail for Claude, not enforcement: branch protection is what holds.
 - Without a review rule on the branch, crew reads approvals from each reviewer's latest review.
 
 Screens:
