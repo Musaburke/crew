@@ -198,9 +198,18 @@ export function shellWrite(cmd, root, cwd) {
     }
     if (!words.length) continue;
     const c = words.join(' ');
-    const args = words.slice(1).filter((w) => !w.startsWith('-') && w !== '""');
+    // A path built from a variable ($TMP/x, ${D}/y) can't be known here, so it isn't taken for a file in the repo.
+    const args = words.slice(1).filter((w) => !w.startsWith('-') && w !== '""' && !/^\$/.test(w));
     if (/^(?:sed|perl)\b.*\s-[a-z]*i/.test(c) || WRITERS.test(c) || /^git\s+(apply|am)\b/.test(c)) {
-      const target = args.find((a) => !/^s[/|#]/.test(a) && inRepo(a));
+      // cp, ln and install only write their destination: the last argument, or the folder after -t.
+      const tool = (/^(?:sudo\s+)?(\S+)/.exec(c) || [])[1];
+      let looked = args;
+      if (['cp', 'ln', 'install'].includes(tool)) {
+        const t = words.findIndex((w) => w === '-t' || w.startsWith('--target-directory'));
+        const dest = t >= 0 ? (words[t].includes('=') ? words[t].split('=')[1] : words[t + 1]) : words.slice(1).filter((w) => !w.startsWith('-') && w !== '""').at(-1);
+        looked = dest && !/^\$/.test(dest) ? [dest] : [];
+      }
+      const target = looked.find((a) => !/^s[/|#]/.test(a) && inRepo(a));
       if (target) return target;
     }
   }

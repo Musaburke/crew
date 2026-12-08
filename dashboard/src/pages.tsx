@@ -928,10 +928,12 @@ function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => 
   const [due, setDueV] = useState<string | null>(phase?.due || null);
   const [goal, setGoal] = useState(phase?.goal || '');
   const [error, setError] = useState('');
+  const [missing, setMissing] = useState<'' | 'title' | 'due'>('');
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) { setError('Give the phase a name.'); return; }
-    if (!due) { setError('Pick a deadline.'); return; }
+    // A missing field is marked where it is, in red, not only in a line at the bottom.
+    if (!title.trim()) { setMissing('title'); setError(''); return; }
+    if (!due) { setMissing('due'); setError(''); return; }
     const err = phase
       ? c.act({ name: 'editPhase', n: phase.number, title, due, goal }, undefined, { quiet: true })
       : c.act({ name: 'createPhase', title, due, goal }, undefined, { quiet: true });
@@ -946,8 +948,10 @@ function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => 
         <button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button>
         <button className="btn small" type="submit">{phase ? 'Save' : 'Add phase'}</button>
       </>}>
-      <label className="labelled"><span>Name <Req /></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="For example: First working version" autoFocus required aria-required="true" /></label>
-      <div className="labelled"><span>Deadline <Req /></span><DatePicker label="Deadline" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v).replace('Due', 'Deadline') : 'Pick a date')} onChange={(v) => { setDueV(v); setError(''); }} /></div>
+      <label className="labelled"><span>Name <Req /></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); if (missing === 'title') setMissing(''); }} maxLength={TITLE_MAX} placeholder="For example: First working version" autoFocus required aria-required="true" aria-invalid={missing === 'title' || undefined} aria-describedby={missing === 'title' ? 'phase-title-missing' : undefined} />
+        {missing === 'title' && <span className="field-error" id="phase-title-missing" role="alert">Give the phase a name.</span>}</label>
+      <div className="labelled"><span>Deadline <Req /></span><DatePicker required invalid={missing === 'due'} label="Deadline" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v).replace('Due', 'Deadline') : 'Pick a date')} onChange={(v) => { setDueV(v); setError(''); if (missing === 'due') setMissing(''); }} />
+        {missing === 'due' && <span className="field-error" role="alert">Every phase needs a deadline: it's when the phase's goal should be done.</span>}</div>
       <label className="labelled"><span>Goal <Opt /></span><textarea className="text-field" rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} maxLength={GOAL_MAX} placeholder="What is true when this phase is done?" /></label>
       <p className="task-card-note">Phases run one after another. Each one starts when the one before it ends.</p>
       {error && <p className="form-error" role="alert">{error}</p>}
