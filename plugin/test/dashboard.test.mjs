@@ -794,3 +794,12 @@ test('Windows: Node comes from crew\'s own installer (no admin), and its zip unp
   execFileSync('bash', ['-c', `tar() { return 1; }\n${fn}\nunzip_win "$1/node.zip" "$1"`, 'x', tmp]);
   assert.ok(fs.existsSync(path.join(tmp, 'node-v22-win-x64', 'node.exe')));
 });
+
+test('snapshot: main\'s check state comes from the same request', () => {
+  const at = (state) => { const d = fixture(); d.repository.defaultBranchRef.target.statusCheckRollup = state ? { state } : null; return buildSnapshot(d, repo, NOW).snap.mainChecks; };
+  assert.equal(at('SUCCESS'), 'passing');
+  assert.equal(at('PENDING'), 'running');
+  assert.equal(at('FAILURE'), 'failing');
+  assert.equal(at('ERROR'), 'failing');
+  assert.equal(at(null), undefined, 'no checks, no field');
+});

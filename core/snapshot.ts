@@ -37,7 +37,7 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!) {
     viewerPermission
     collaborators(first: 50) { edges { permission node { login } } }
     board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } } }
-    defaultBranchRef { name target { ... on Commit { history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
+    defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
     crew: object(expression: "HEAD:crew.json") { ... on Blob { text } }
     plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
     refs(refPrefix: "refs/heads/", first: 100) { nodes { name } }
@@ -377,8 +377,14 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   const snap: Snapshot = {
     repo, me: canon(me) || me, today, team: [...people.values()], tasks: voidOffers(tasks, { today, team: members, phases }), notes, phases, prs, donePrs, clashes, detail,
     activity: activity.slice(0, 40), planDoc: r.plan?.text || '', branches: (r.refs?.nodes || []).map((b: any) => b.name), board: boardIssue?.number ?? null, problems,
+    ...(mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state) ? { mainChecks: mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state)! } : {}),
   };
   return { snap, raw };
+}
+
+/** main's latest commit, from GitHub's rollup of its checks: passing, running or failing (none when it has no checks). */
+export function mainChecks(state: unknown): 'passing' | 'running' | 'failing' | null {
+  return state === 'SUCCESS' ? 'passing' : state === 'PENDING' || state === 'EXPECTED' ? 'running' : state === 'FAILURE' || state === 'ERROR' ? 'failing' : null;
 }
 
 /** A handoff's three parts, from lines that start "Done:", "Next:" and "Watch out:". Changed and Uncommitted lines

@@ -47,4 +47,6 @@ export interface Snapshot {
   board: number | null;
   /** Problems worth one calm line at the top (crew.json missing, list cut short). */
   problems: string[];
+  /** main's latest checks, read in the same request as the rest (no extra GitHub call). */
+  mainChecks?: 'passing' | 'running' | 'failing';
 }

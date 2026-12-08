@@ -119,6 +119,26 @@ export async function refreshCollaborators(root, repo, cfg) {
   if (logins) addCollaborators(cfg, { logins, whole: list.length < 100 });
 }
 
+/** main's latest checks: one REST call per new main commit (cached in main-checks.json; re-read every 10 minutes
+ * while they are still running). Returns passing, running, failing or null. */
+export async function mainChecksFor(root, repo, main) {
+  const sha = git(['rev-parse', `origin/${main}`], { cwd: root });
+  if (!sha) return null;
+  const cached = readCache(root, 'main-checks.json');
+  if (cached?.sha === sha && (cached.state !== 'running' || Date.now() - cached.at < 600000)) return cached.state;
+  const runs = await gh(['api', `repos/${repo}/commits/${sha}/check-runs?per_page=100`, '--jq', '[.check_runs[] | {status, conclusion}]'], root);
+  const state = rollup(runs);
+  writeCache(root, 'main-checks.json', { at: Date.now(), sha, state });
+  return state;
+}
+/** passing, running or failing from check runs; null when there are none (or they couldn't be read). */
+export function rollup(runs) {
+  if (!Array.isArray(runs) || !runs.length) return null;
+  if (runs.some((r) => r.status === 'completed' && ['failure', 'timed_out', 'action_required', 'startup_failure'].includes(r.conclusion))) return 'failing';
+  if (runs.some((r) => r.status !== 'completed')) return 'running';
+  return 'passing';
+}
+
 /** Gather everything. Never throws: problems end up in status.problems. */
 export async function collect(root, { fetch = true } = {}) {
   const cfg = loadConfig(root);
@@ -150,6 +170,8 @@ export async function collect(root, { fetch = true } = {}) {
     gh(['pr', 'list', '--state', 'merged', '--limit', '5', '--json', 'number,title,author,mergedAt,url'], root),
     readUnread(root, status.me, (l) => isTeam(cfg, l), runAsync),
   ]);
+  status.mainChecks = await mainChecksFor(root, status.repo, main);
+  status.mainSha = git(['rev-parse', '--short', `origin/${main}`], { cwd: root }) || '';
   status.unread = (unread || []).map((u) => ({ ...u, from: nameOf(cfg, u.from) }));
   if (!prs) status.problems.push('Could not read pull requests from GitHub (offline, or no access).');
   if ((prs || []).length >= LIMIT) status.problems.push(`Showing the ${LIMIT} most recent open pull requests only.`);
@@ -289,6 +311,7 @@ export function urgentItems(s) {
     if (c.kind === 'files') out.push({ key: `clash:${c.a}:${c.b}:${c.files.join(',')}`, text: `**Clash:** ${pair} both change ${code(c.files)}. Talk first.` });
     else out.push({ key: `area:${c.a}:${c.b}:${c.area}`, text: `${pair} are both working in the ${c.area} area.` });
   }
+  if (s.mainChecks === 'failing') out.push({ key: `mainfail:${s.mainSha || ''}`, text: `**Checks are failing on ${main}.** Tell the user in one line and offer to look at why (crew gh pr checks, or the Actions tab). Nothing should go live until they pass.` });
   if (s.mainChanged?.length) out.push({ key: `main:${s.mainChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**${main} changed files you are editing:** ${changed(s.mainChanged)}. Merge origin/${main} into your branch now, before building on the old version.` });
   if (s.sharedChanged?.length) out.push({ key: `shared:${s.sharedChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**Shared file changed on ${main}:** ${changed(s.sharedChanged)}. Read the change before building against it, and merge origin/${main} to get it.` });
   for (const r of s.reviewsForMe || []) out.push({ key: `review:${r.number}`, text: `**Review for you:** PR #${r.number} ${t(r.title)}, by ${clean(r.by, 40)}. Tell the user in one line and offer to review it (the crew review skill).` });
