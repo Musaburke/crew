@@ -826,6 +826,46 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- ideas: their own list; anyone adds and backs one, a lead makes it a task ---
+{
+  const { page, ctx, errors } = await fresh('#ideas');
+  check('ideas: most backed first', (await page.locator('li.idea b').first().textContent()).includes('Dark map style'));
+  check('ideas: a member can’t make one a task', (await page.locator('button:has-text("Make it a task")').count()) === 0);
+  check('ideas: a member can close only their own', (await page.locator('button:has-text("Not doing")').count()) === 1 && (await page.locator('#idea-32 button:has-text("Not doing")').count()) === 1);
+  await page.locator('#idea-33 .like').click();
+  check('ideas: a 👍 backs it and the row stays put', (await page.locator('#idea-33 .like').getAttribute('aria-pressed')) === 'true' && (await page.locator('li.idea').nth(2).getAttribute('id')) === 'idea-33');
+  await page.click('button:has-text("New idea")');
+  await page.click('.task-card button[type=submit]');
+  check('ideas: a title is needed', (await page.locator('.task-card .form-error').textContent()).includes('title'));
+  await page.fill('.task-card input', 'Price history chart');
+  await page.click('.task-card button[type=submit]');
+  check('ideas: a new idea shows at the top', (await page.locator('li.idea b').first().textContent()).includes('Price history chart'));
+  await page.goto(`${URL}#tasks`); await page.waitForTimeout(300);
+  check('ideas: never on Tasks', (await page.locator('#task-31, #task-32, #task-33').count()) === 0);
+  await ctx.close();
+  check('no page errors (ideas, member)', errors.length === 0, errors.join(' | '));
+}
+{
+  const { page, ctx, errors } = await fresh('#ideas');
+  await page.evaluate(() => localStorage.setItem('crew:viewAs', 'jon')); await page.reload(); await page.waitForTimeout(500);
+  check('ideas: a lead sees Make it a task on each', (await page.locator('button:has-text("Make it a task")').count()) === 3);
+  await page.locator('#idea-31 button:has-text("Make it a task")').click();
+  check('ideas: the task form opens filled in', (await page.locator('.task-card h2').textContent()) === 'Make it a task' && (await page.locator('.task-card input').first().inputValue()).includes('Dark map style'));
+  await page.locator('.task-card button[type=submit]').click(); await page.waitForTimeout(300);
+  check('ideas: it leaves Ideas', (await page.locator('#idea-31').count()) === 0);
+  await page.evaluate(() => { location.hash = '#tasks/unassigned'; }); await page.waitForTimeout(300);
+  check('ideas: and is a task, the same number', (await page.locator('#task-31').count()) === 1);
+  await page.evaluate(() => { location.hash = '#ideas'; }); await page.waitForTimeout(300);
+  await page.locator('#idea-32 button:has-text("Not doing")').click();
+  await page.locator('#idea-32 button:has-text("Close idea")').click();
+  check('ideas: closing someone else’s asks why', (await page.locator('#idea-32 .field-error').textContent()).includes('Say why'));
+  await page.fill('#idea-32 input', 'Out of scope');
+  await page.locator('#idea-32 button:has-text("Close idea")').click(); await page.waitForTimeout(200);
+  check('ideas: then it is closed', (await page.locator('#idea-32').count()) === 0);
+  check('no page errors (ideas, lead)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
 // --- groups fold with a tap on their header, and stay folded after a reload ---
 {
   const { page, ctx, errors } = await fresh('#tasks');

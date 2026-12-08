@@ -1257,3 +1257,14 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .plan-hint p { margin: 0 0 6px; }
 .plan-hint ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
 .plan-hint b { color: var(--ink); font-weight: 500; }
+
+/* Ideas: who had it and why, then 👍, Make it a task, Not doing. */
+.rows.ideas li.idea { align-items: flex-start; }
+.idea .row-main { min-width: 0; }
+.idea-body { margin: 6px 0 0; color: var(--muted); font-size: var(--step-small); white-space: pre-line; overflow-wrap: anywhere; }
+.idea-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.idea .decline-box { margin-top: 10px; }
+@media (max-width: 640px) {
+  .rows.ideas li.idea { flex-wrap: wrap; }
+  .idea-actions { width: 100%; justify-content: flex-start; padding-left: 38px; }
+}

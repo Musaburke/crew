@@ -1,5 +1,5 @@
 // The shapes the dashboard shows. Filled from sample data in /demo, and from GitHub by snapshot.ts.
-import type { Note, Phase, Release, Role, Settings, Task } from './logic';
+import type { Idea, Note, Phase, Release, Role, Settings, Task } from './logic';
 
 export type State = 'working' | 'paused' | 'stale' | 'idle';
 export type Checks = 'passing' | 'running' | 'failing';
@@ -35,6 +35,8 @@ export interface Snapshot {
   tasks: Task[];
   notes: Note[];
   phases: Phase[];
+  /** Open ideas (issues labelled idea): their own list, never tasks. */
+  ideas?: Idea[];
   prs: PR[];
   /** The last 20 merged or closed pull requests, newest first. */
   donePrs?: DonePR[];

@@ -2,7 +2,7 @@ import type React from 'react';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { andList, can, heirOf, LEVELS, levelRank, levelWord, type Level, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Release, type Settings, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import { andList, can, heirOf, LEVELS, levelRank, levelWord, type Level, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Release, type Settings, type Ctx as LCtx, type Idea, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
 import { type Activity, type Clash, type DonePR, type Note, type Person, type PR, type Task } from './demo';
 import { createPortal } from 'react-dom';
@@ -618,15 +618,15 @@ function EditTask({ c, t, onDone }: { c: Ctx; t: Task; onDone: () => void }) {
 }
 
 /** Add a task: a big card in the middle, the page behind blurred. Required fields carry a *, the rest say optional. */
-export function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
+export function NewTask({ c, onDone, from }: { c: Ctx; onDone: () => void; from?: Idea }) {
   const lead = c.actor.role === 'lead';
   const hasPhases = c.data.phases.length > 0;
-  const [title, setTitle] = useState('');
+  const [title, setTitle] = useState(from?.title || '');
   const [who, setWho] = useState('');
   const [helpers, setHelpers] = useState('');
   const [due, setDueV] = useState<string | null>(null);
   const [phase, setPhaseV] = useState(planPhases(c.data.phases).find((p) => p.due && daysUntil(p.due) >= 0)?.number || c.data.phases[0]?.number || 0);
-  const [body, setBody] = useState('');
+  const [body, setBody] = useState(from?.body || '');
   const [checks, setChecks] = useState('');
   const [error, setError] = useState('');
   const submit = (e: FormEvent) => {
@@ -634,14 +634,15 @@ export function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
     const helperList = who ? helpers.split(',').filter(Boolean).filter((h) => h !== who) : [];
     const checklist = checks.split('\n').map((x) => x.trim()).filter(Boolean);
     // The error shows once, here in the card, not in a toast as well.
-    const err = c.act({ name: 'createTask', title, assignee: who || null, due, phase, body: body.trim() || undefined, checklist: checklist.length ? checklist : undefined, helpers: helperList.length ? helperList : undefined }, undefined, { quiet: true });
+    const err = from ? c.act({ name: 'makeTask', n: from.number, title, assignee: who || null, due, phase, body: body.trim() || undefined }, undefined, { quiet: true }) : c.act({ name: 'createTask', title, assignee: who || null, due, phase, body: body.trim() || undefined, checklist: checklist.length ? checklist : undefined, helpers: helperList.length ? helperList : undefined }, undefined, { quiet: true });
     if (err) setError(err);
     else onDone();
   };
   const ph = phaseOf(c.data, phase);
   return (
-    <ModalCard id="new-title" title="New task" onClose={onDone} onSubmit={submit}
-      actions={<><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">Add task</button></>}>
+    <ModalCard id="new-title" title={from ? 'Make it a task' : 'New task'} onClose={onDone} onSubmit={submit}
+      actions={<><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">{from ? 'Make it a task' : 'Add task'}</button></>}>
+        {from && <p className="panel-note">#{from.number} stays the same issue: it leaves Ideas and shows on Tasks and the Plan. {firstName(from.by)} is kept as who had it.</p>}
         <label className="labelled"><span>Title <Req /> <small className="count" aria-live="polite">{title.length > TITLE_MAX - 30 ? `${title.length} / ${TITLE_MAX}` : ''}</small></span>
           <input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="What needs doing?" autoFocus required aria-required="true" aria-invalid={!!error && !title.trim()} /></label>
         <div className="task-card-row">
@@ -652,14 +653,14 @@ export function NewTask({ c, onDone }: { c: Ctx; onDone: () => void }) {
         </div>
         <div className="task-card-row">
           <div className="labelled"><span>Owner <Opt /></span><Select label="Owner" value={who} options={personOptions(c.data.team, true, c.main, lead ? undefined : [c.actor.login])} onChange={(v) => { setWho(v); if (!v) setHelpers(''); }} /></div>
-          <div className="labelled"><span>Helpers <Opt /></span>
+          {!from && <div className="labelled"><span>Helpers <Opt /></span>
             {who
               ? <Select multi none="" label="Helpers" value={helpers.split(',').filter((h) => h && h !== who).join(',')} placeholder="Nobody" options={personOptions(c.data.team.filter((p) => p.login !== who), false, c.main)} onChange={(v) => setHelpers(String(v))} />
               : <p className="task-card-note">Pick an owner first.</p>}
-          </div>
+          </div>}
         </div>
         <label className="labelled"><span>Description <Opt /></span><textarea className="text-field" rows={3} value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} placeholder="What it is, and how you'll know it's done" /></label>
-        <label className="labelled"><span>Checklist <Opt /></span><textarea className="text-field" rows={3} value={checks} onChange={(e) => setChecks(e.target.value)} placeholder={'One step per line'} /></label>
+        {!from && <label className="labelled"><span>Checklist <Opt /></span><textarea className="text-field" rows={3} value={checks} onChange={(e) => setChecks(e.target.value)} placeholder={'One step per line'} /></label>}
         {!lead && <p className="panel-note">As a member you can own a task yourself or leave it free. A lead can give it to someone else.</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
     </ModalCard>
@@ -809,6 +810,99 @@ export function Tasks(c: Ctx) {
       )}
       {!c.live && <p className="demo-note">Sample data: changes stay in this tab.</p>}
     </>
+  );
+}
+
+// ---------------- Ideas ----------------
+/** Anything the team might do later. Not a task yet: no phase, no owner, no date. A 👍 backs it; a lead makes the
+ * best ones tasks (the same issue) or closes one as not doing, with a reason. */
+export function Ideas(c: Ctx & { ideas: Idea[] }) {
+  const lead = c.actor.role === 'lead';
+  const [adding, setAdding] = useState(false);
+  const [making, setMaking] = useState<Idea | null>(null);
+  // Most backed first when the page opens; a 👍 while you're here never moves a row out from under your finger.
+  const order = useRef<number[] | null>(null);
+  if (!order.current) order.current = c.ideas.map((i) => i.number);
+  const known = new Map(order.current.map((n, k) => [n, k]));
+  const list = [...c.ideas].sort((a, b) => (known.get(a.number) ?? -1) - (known.get(b.number) ?? -1));
+  return (
+    <>
+      <PageHead icon="ideas" title="Ideas" desc={lead ? 'Things the team might do later. Back the ones you want with a 👍. Turn the best ones into tasks.' : 'Things the team might do later. Back the ones you want with a 👍; a lead turns the best ones into tasks.'}>
+        <button type="button" className="btn small" onClick={() => setAdding((v) => !v)} aria-expanded={adding}><Icon name="plus" size={16} />New idea</button>
+      </PageHead>
+      {adding && <IdeaForm c={c} onDone={() => setAdding(false)} />}
+      {making && <NewTask c={c} from={making} onDone={() => setMaking(null)} />}
+      <section className="panel" aria-labelledby="ideas-list">
+        <PanelHead id="ideas-list" title="Most backed first" count={c.ideas.length} />
+        <p className="panel-note">An idea has no phase, owner or date. It stays off Tasks, the Plan and Up next until a lead makes it a task.</p>
+        {c.ideas.length
+          ? <ul className="rows ideas">{list.map((i) => <IdeaItem key={i.number} i={i} c={c} onMake={() => setMaking(i)} />)}</ul>
+          : <p className="empty">No ideas yet. Add one: a title is enough.</p>}
+      </section>
+      {!c.live && <p className="demo-note">Sample data: changes stay in this tab.</p>}
+    </>
+  );
+}
+
+function IdeaForm({ c, onDone }: { c: Ctx; onDone: () => void }) {
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [error, setError] = useState('');
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const err = c.act({ name: 'addIdea', title, ...(body.trim() ? { body: body.trim() } : {}) }, undefined, { quiet: true });
+    if (err) setError(err); else onDone();
+  };
+  return (
+    <ModalCard id="idea-title" title="New idea" onClose={onDone} onSubmit={submit}
+      actions={<><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">Add idea</button></>}>
+      <label className="labelled"><span>Idea <Req /></span>
+        <input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="What could the team do?" autoFocus required aria-required="true" aria-invalid={!!error && !title.trim()} /></label>
+      <label className="labelled"><span>Why it matters <Opt /></span><textarea className="text-field" rows={3} value={body} onChange={(e) => setBody(e.target.value)} maxLength={4000} placeholder="Who it helps, or where you saw it" /></label>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </ModalCard>
+  );
+}
+
+function IdeaItem({ i, c, onMake }: { i: Idea; c: Ctx; onMake: () => void }) {
+  const lead = c.actor.role === 'lead';
+  const mine = i.backers.includes(ME);
+  const pending = i.number < 0;
+  const [closing, setClosing] = useState(false);
+  const [why, setWhy] = useState('');
+  const [error, setError] = useState('');
+  const canClose = lead || i.by === ME;
+  const who = i.backers.map((l) => (l === ME ? 'you' : firstName(l)));
+  const ago = Math.max(0, Math.round((Date.now() - Date.parse(i.when)) / 60000));
+  return (
+    <li id={`idea-${i.number}`} className="idea">
+      <Avatar login={i.by} main={c.main} size={26} />
+      <div className="row-main">
+        <b>{pending ? 'New' : `#${i.number}`} {i.title}</b>
+        <span>{i.by === ME ? 'Your idea' : `${nameOf(i.by)}’s idea`} · {Number.isFinite(ago) ? agoWord(ago) : ''}</span>
+        {i.body && <p className="idea-body">{i.body.length > 220 ? `${i.body.slice(0, 220).trimEnd()}…` : i.body}</p>}
+        {closing && (
+          <form className="decline-box" onSubmit={(e) => { e.preventDefault(); const err = c.act({ name: 'dropIdea', n: i.number, ...(why.trim() ? { reason: why.trim() } : {}) }, undefined, { quiet: true }); if (err) setError(err); }}>
+            <label className="labelled grow"><span>{lead && i.by !== ME ? `Why not? (${firstName(i.by)} sees this)` : 'Why? (optional)'}</span>
+              <input className="text-field" value={why} maxLength={REASON_MAX} onChange={(e) => { setWhy(e.target.value); setError(''); }} placeholder="For example: out of scope for this year" autoFocus aria-invalid={!!error} /></label>
+            <button type="submit" className="btn small">Close idea</button>
+            <button type="button" className="btn-quiet small" onClick={() => { setClosing(false); setError(''); }}>Back</button>
+            {error && <span className="field-error" role="alert">{error}</span>}
+          </form>
+        )}
+      </div>
+      {!closing && (
+        <div className="idea-actions">
+          <button type="button" className={`like${mine ? ' on' : ''}`} aria-pressed={mine} disabled={pending} title={who.length ? `👍 from ${andList(who)}` : 'Back this idea'}
+            aria-label={`${mine ? 'Take back your 👍' : 'Back this idea'}${i.backers.length ? `, ${i.backers.length} so far` : ''}`}
+            onClick={() => c.act({ name: 'backIdea', n: i.number, on: !mine })}>
+            <span aria-hidden="true">👍</span>{i.backers.length > 0 && <span>{i.backers.length}</span>}
+          </button>
+          {lead && !pending && <button type="button" className="btn small" onClick={onMake}>Make it a task</button>}
+          {canClose && !pending && <button type="button" className="btn-quiet small" onClick={() => setClosing(true)}>Not doing</button>}
+        </div>
+      )}
+    </li>
   );
 }
 
