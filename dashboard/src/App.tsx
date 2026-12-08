@@ -133,7 +133,7 @@ export function App() {
   const settingsRef = useRef(settings);
   const setSettings = (next: typeof settings) => { settingsRef.current = next; setSettingsState(next); };
   // Everything the pages show comes from here: sample data in /demo, GitHub's snapshot in the real dashboard.
-  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, donePrs: snap.donePrs || [], clashes: snap.clashes, phases, planDoc, mainChecks: snap.mainChecks, settings, deleteBranchOnMerge: snap.deleteBranchOnMerge };
+  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, donePrs: snap.donePrs || [], clashes: snap.clashes, phases, planDoc, mainChecks: snap.mainChecks, settings, deleteBranchOnMerge: snap.deleteBranchOnMerge, release: snap.release };
   const LCTX: LCtx = { today: snap.today, team: snap.team.map((p) => ({ login: p.login, name: p.name, role: p.role })), phases, branches: live ? snap.branches : undefined };
 
   const [tasks, setTasksState] = useState<Task[]>(() => voidOffers(snap.tasks, LCTX));
@@ -340,13 +340,13 @@ export function App() {
       else say({ text: 'Profile saved.' });
       return null;
     }
-    if (a.name === 'setPlan' || a.name === 'setSettings' || a.name === 'createPhase' || a.name === 'editPhase' || a.name === 'removePhase') return runBoard(a, opts);
+    if (a.name === 'setPlan' || a.name === 'setSettings' || a.name === 'goLive' || a.name === 'createPhase' || a.name === 'editPhase' || a.name === 'removePhase') return runBoard(a, opts);
     return runTasks((ts, ok) => { const r = runAction(a, board(ts), actor, lctx(), ok); return r.ok ? { ...r, value: r.value.tasks } : r; }, n, opts, a);
   };
 
   /** Changes to the plan itself: the written plan and the phases. Asks first when the rule says so, offers Undo. */
   const runBoard = (a: ActionInput, opts: ActOpts): string | null => {
-    const before: Board = { tasks: tasksRef.current, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current, settings: settingsRef.current };
+    const before: Board = { tasks: tasksRef.current, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current, settings: settingsRef.current, release: store.snap.release };
     const r = runAction(a, before, actor, lctx(), Boolean(opts.confirmed));
     if (!r.ok) {
       if (r.confirm) { setConfirm({ title: r.confirmTitle || 'Are you sure?', message: r.confirm, yes: r.confirmYes || 'Yes', danger: r.danger, onYes: () => runBoard(a, { ...opts, confirmed: true }) }); return null; }

@@ -100,6 +100,7 @@ async function main() {
   let ready = '';
   try { const r = (await import('./crew.mjs')).readiness(); if (!r.ok) ready = `crew needs setting up on this computer. Tell the user in one line, then run the "run" fixes yourself; "the user types" ones need them:\n${r.problems.map((p) => `- ${p.text}${p.run ? ` run: ${p.run}` : ''}${p.manual ? ` the user types: ${p.manual}` : ''}`).join('\n')}\n\n`; } catch {}
   try { const u = (await import('./crew.mjs')).updateNote(); if (u) ready += `${u}\n\n`; } catch {}
+  try { const g = (await import('./crew.mjs')).goLiveNote(root); if (g) ready += `${g}\n\n`; } catch {}
   // crew was updated and the local dashboard still runs the old one: swap it in place, so an open tab moves on by itself.
   try { await (await import('./crew.mjs')).renewDashboard(root); } catch {}
   const s = await refresh(root);

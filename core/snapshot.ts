@@ -1,7 +1,7 @@
 // Reads one repo from GitHub in a single GraphQL call and turns it into what the dashboard shows.
 // GitHub is the only store: issues are tasks, milestones are phases, comments with crew markers are notes and
 // requests. Who did something is always the GitHub author, never what a marker claims.
-import { andList, voidOffers, settingsOf, LEVELS, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
+import { andList, voidOffers, settingsOf, isCrewRepo, LEVELS, type Release, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
 import { login as bare, readChecklist, readDue, readMarker, readWith, stripChecklist, stripMarkers } from './markers';
 import type { Activity, Checks, Clash, Detail, DonePR, Person, PR, Snapshot } from './types';
 import type { GitHub, Repo } from './gh';
@@ -31,7 +31,7 @@ export interface Raw {
   admins: Set<string>;
 }
 
-export const QUERY = `query Snapshot($owner: String!, $name: String!) {
+export const QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = false) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     viewerPermission
@@ -41,6 +41,11 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!) {
     defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
     crew: object(expression: "HEAD:crew.json") { ... on Blob { text } }
     plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
+    pluginJson: object(expression: "HEAD:plugin/.claude-plugin/plugin.json") @include(if: $crew) { ... on Blob { text } }
+    tags: refs(refPrefix: "refs/tags/", first: 1, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) @include(if: $crew) { nodes {
+      name compare(headRef: "main") { aheadBy }
+      target { ... on Commit { committedDate } ... on Tag { target { ... on Commit { committedDate } } } }
+    } }
     refs(refPrefix: "refs/heads/", first: 100) { nodes { name } }
     milestones(first: 50, states: [OPEN, CLOSED]) { nodes { number title description dueOn state createdAt } }
     issues(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
@@ -149,7 +154,8 @@ export function adminsOf(r: any, me: string): Set<string> {
 
 // ---------- the snapshot ----------
 export async function readSnapshot(gh: GitHub, repo: Repo, now = Date.now()): Promise<{ snap: Snapshot; raw: Raw }> {
-  const data = await gh.graphql(QUERY, { owner: repo.owner, name: repo.name });
+  // crew's own repo also reads what Go live needs (its version and last release); every other repo skips it.
+  const data = await gh.graphql(QUERY, { owner: repo.owner, name: repo.name, crew: isCrewRepo(repo.owner, repo.name) });
   return buildSnapshot(data, repo, now);
 }
 
@@ -379,10 +385,27 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     repo, me: canon(me) || me, today, team: [...people.values()], tasks: voidOffers(tasks, { today, team: members, phases }), notes, phases, prs, donePrs, clashes, detail,
     activity: activity.slice(0, 40), planDoc: r.plan?.text || '', branches: (r.refs?.nodes || []).map((b: any) => b.name), board: boardIssue?.number ?? null, problems,
     ...(cfg ? { settings: settingsOf(jsonOf(r.crew?.text)) } : {}),
+    ...(isCrewRepo(repo.owner, repo.name) && r.pluginJson ? { release: releaseOf(r, donePrs) } : {}),
     ...(typeof r.deleteBranchOnMerge === 'boolean' ? { deleteBranchOnMerge: r.deleteBranchOnMerge } : {}),
     ...(mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state) ? { mainChecks: mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state)! } : {}),
   };
   return { snap, raw };
+}
+
+/** Go live's facts, from the same request: main's version, the last release tag, and what merged since. */
+export function releaseOf(r: any, donePrs: DonePR[]): Release {
+  const tag = r.tags?.nodes?.[0];
+  const since = tag ? String(tag.target?.committedDate || tag.target?.target?.committedDate || '') : '';
+  const version = jsonOf(r.pluginJson?.text)?.version;
+  const checks = mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state);
+  return {
+    lastTag: tag?.name || null,
+    mainVersion: typeof version === 'string' ? version : '0.0.0',
+    waiting: tag ? Number(tag.compare?.aheadBy) || 0 : Number(r.defaultBranchRef?.target?.history?.nodes?.length) || 0,
+    changes: donePrs.filter((p) => p.merged && (!since || p.when > since)).map((p) => ({ number: p.number, title: p.title })),
+    mainSha: String(r.defaultBranchRef?.target?.oid || ''),
+    mainChecks: checks || 'none',
+  };
 }
 
 const jsonOf = (t: unknown) => { try { return JSON.parse(String(t)); } catch { return null; } };

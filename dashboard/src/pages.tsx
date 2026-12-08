@@ -2,11 +2,12 @@ import type React from 'react';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { andList, can, heirOf, LEVELS, levelRank, levelWord, type Level, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Settings, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import { andList, can, heirOf, LEVELS, levelRank, levelWord, type Level, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Release, type Settings, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
 import { type Activity, type Clash, type DonePR, type Note, type Person, type PR, type Task } from './demo';
 import { createPortal } from 'react-dom';
 import { PlanHistory } from './PlanHistory';
+import { GoLive } from './GoLive';
 import { Markdown } from './Markdown';
 import { useModal } from './useModal';
 import { store } from './store';
@@ -14,7 +15,7 @@ import { agoWord, Avatar, checkWord, isNew, taskNo, colourOf, daysUntil, dueTone
 
 export type Go = (route: string, opts?: { replace?: boolean }) => void;
 /** The repo's data. Sample data in /demo; GitHub's in the real dashboard. Pages never read the demo file directly. */
-export type Data = { team: Person[]; prs: PR[]; donePrs: DonePR[]; clashes: Clash[]; phases: Phase[]; planDoc: string; mainChecks?: 'passing' | 'running' | 'failing'; settings?: Settings; deleteBranchOnMerge?: boolean };
+export type Data = { team: Person[]; prs: PR[]; donePrs: DonePR[]; clashes: Clash[]; phases: Phase[]; planDoc: string; mainChecks?: 'passing' | 'running' | 'failing'; settings?: Settings; deleteBranchOnMerge?: boolean; release?: Release };
 export type Ctx = {
   main: string; tasks: Task[]; notes: Note[]; activity: Activity[]; go: Go; sub?: string;
   actor: Actor; lctx: LCtx; flash: number | null; data: Data;
@@ -490,6 +491,7 @@ export function Overview(c: Ctx) {
         {away && <p className="today-away">{away}</p>}
         {blocks.tiles}
       </section>
+      {c.data.release && <GoLive c={c} release={c.data.release} />}
       {c.setup}
       <div className="split">{blocks.needs}{blocks.activity}</div>
       {blocks.phase}
@@ -531,7 +533,7 @@ export function Mine(c: Ctx) {
 // ---------------- Tasks ----------------
 /** The big card in the middle of the screen, the page behind blurred: for adding and changing things.
  * Escape closes an open menu or calendar first, then the card. */
-function ModalCard({ id, title, onClose, onSubmit, children, actions, wide = false, required = true, className = '' }: { id: string; title: string; onClose: () => void; onSubmit: (e: FormEvent) => void; children: ReactNode; actions: ReactNode; wide?: boolean; required?: boolean; className?: string }) {
+export function ModalCard({ id, title, onClose, onSubmit, children, actions, wide = false, required = true, className = '' }: { id: string; title: string; onClose: () => void; onSubmit: (e: FormEvent) => void; children: ReactNode; actions: ReactNode; wide?: boolean; required?: boolean; className?: string }) {
   const ref = useModal<HTMLFormElement>(true);
   // Typed something? A stray click outside or Escape asks before throwing it away. Cancel and Save stay direct.
   const [dirty, setDirty] = useState(false);

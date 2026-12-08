@@ -730,6 +730,14 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- Go live is crew's own: a sample team (or any team) never sees it, not even its lead ---
+{
+  const { page, ctx } = await fresh('#overview');
+  await page.click('.view-as'); await page.click('.listbox li:has-text("Jon")'); await page.waitForTimeout(300);
+  check('go live: no band for other teams, even a lead', (await page.locator('.golive-band').count()) === 0);
+  await ctx.close();
+}
+
 // --- settings: members see them locked; a lead saves, and turning a check off asks first ---
 {
   const { page, ctx, errors } = await fresh('#settings');

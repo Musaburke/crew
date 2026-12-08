@@ -1,12 +1,11 @@
 name: deploy
-# Puts the hosted dashboard (crew-dashboard.muburke07.workers.dev) live after every merge to main, once the tests
-# pass on that commit. Needs the CLOUDFLARE_API_TOKEN secret ("Edit Cloudflare Workers" token); without it the
-# deploy is skipped, not failed. CLOUDFLARE_ACCOUNT_ID is only needed if the token can see more than one account.
+# Puts the hosted dashboard (crew-dashboard.muburke07.workers.dev) live when a crew version goes live (a release is
+# published, by Go live), from that release's commit: teams get the dashboard and the plugin of the same version.
+# Needs the CLOUDFLARE_API_TOKEN secret ("Edit Cloudflare Workers" token); without it the deploy is skipped, not failed.
+# CLOUDFLARE_ACCOUNT_ID is only needed if the token can see more than one account.
 on:
-  workflow_run:
-    workflows: [tests]
-    types: [completed]
-    branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
 concurrency:
   group: deploy
@@ -15,7 +14,6 @@ permissions:
   contents: read
 jobs:
   worker:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -28,8 +26,8 @@ jobs:
       - uses: actions/checkout@v4
         if: steps.token.outputs.ok == 'true'
         with:
-          # The commit the tests passed on, not whatever main is by now.
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # The release's own tag (Go live only publishes when main's checks pass), or main when run by hand.
+          ref: ${{ github.event.release.tag_name || github.sha }}
       - uses: actions/setup-node@v4
         if: steps.token.outputs.ok == 'true'
         with:

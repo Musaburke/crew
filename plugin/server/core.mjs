@@ -15,15 +15,33 @@ var ROUTES = [
 	["PUT", /^contents\/docs\/plan\.md$/],
 	["GET", /^contents\/crew\.json(\?ref=[\w./-]+)?$/],
 	["PUT", /^contents\/crew\.json$/],
+	["GET", /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json\?ref=crew-release-v\d+-\d+-\d+$/],
+	["PUT", /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json$/],
+	["POST", /^releases$/],
 	["GET", /^git\/ref\/heads\/[\w./-]+$/],
 	["POST", /^git\/refs$/],
 	["POST", /^pulls$/]
 ];
-/** A new branch or pull request is only ever crew's own crew-plan-* or crew-settings-* branch. */
-var PLAN_BRANCH = /^crew-(plan|settings)-[a-z0-9-]{1,60}$/;
-var bodyOk = (method, path, body) => method === "POST" && path === "git/refs" ? typeof body?.ref === "string" && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, "")) && body.ref.startsWith("refs/heads/") : method === "POST" && path === "pulls" ? typeof body?.head === "string" && PLAN_BRANCH.test(body.head) : true;
+/** A new branch or pull request is only ever crew's own crew-plan-*, crew-settings-* or crew-release-* branch. */
+var PLAN_BRANCH = /^crew-(plan|settings|release)-[a-z0-9-]{1,60}$/;
+var RELEASE_BRANCH = /^crew-release-v\d+-\d+-\d+$/;
+var VERSION_FILE = /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json$/;
+var RELEASE_KEYS = [
+	"tag_name",
+	"target_commitish",
+	"name",
+	"generate_release_notes"
+];
+var bodyOk = (method, path, body) => method === "POST" && path === "git/refs" ? typeof body?.ref === "string" && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, "")) && body.ref.startsWith("refs/heads/") : method === "POST" && path === "pulls" ? typeof body?.head === "string" && PLAN_BRANCH.test(body.head) : method === "PUT" && VERSION_FILE.test(path) ? typeof body?.branch === "string" && RELEASE_BRANCH.test(body.branch) : method === "POST" && path === "releases" ? Boolean(body) && Object.keys(body).every((k) => RELEASE_KEYS.includes(k)) && /^v\d+\.\d+\.\d+$/.test(body.tag_name) && body.name === body.tag_name && /^[0-9a-f]{40}$/.test(body.target_commitish) && body.generate_release_notes === true : true;
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
 var allowed = (method, path, body) => ROUTES.some(([m, re]) => m === method && re.test(path)) && bodyOk(method, path, body);
+/** Going live touches crew's own releases: never any other repo, whatever a page or a bug asks for. */
+var releaseRoute = (path, body) => path === "releases" || VERSION_FILE.test(path.replace(/\?.*$/, "")) || path === "git/refs" && /^refs\/heads\/crew-release-/.test(String(body?.ref)) || path === "pulls" && /^crew-release-/.test(String(body?.head));
+var CREW_REPO$1 = {
+	owner: "Musaburke",
+	name: "crew"
+};
+var crewRepo = (r) => r.owner.toLowerCase() === CREW_REPO$1.owner.toLowerCase() && r.name.toLowerCase() === CREW_REPO$1.name.toLowerCase();
 /** GraphQL: reads, plus the one mutation that pins the crew board. */
 var allowedQuery = (q) => /^\s*query\b/.test(q) || /^\s*mutation PinBoard\(\$id: ID!\) \{ pinIssue\(input: \{issueId: \$id\}\) \{ issue \{ number \} \} \}\s*$/.test(q);
 /** An ETag sent back by the page: only the shape GitHub gives, so nothing else reaches a request header. */
@@ -86,7 +104,7 @@ function github(token, repo, f = fetch, api = "https://api.github.com") {
 			return out.data;
 		},
 		async rest(method, path, body) {
-			if (!allowed(method, path, body)) throw new GitHubError("crew blocked a GitHub call it does not allow.");
+			if (!allowed(method, path, body) || releaseRoute(path, body) && !crewRepo(repo)) throw new GitHubError("crew blocked a GitHub call it does not allow.");
 			return call(method, `${api}/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/${path}`, body);
 		},
 		async changed(etag) {
@@ -1362,6 +1380,107 @@ function setSettings(current, next, actor, ctx, base, confirmed = false) {
 		activity: `changed team settings: ${said.join(", ")}`
 	};
 }
+/** The one repo whose releases are crew itself. Go live exists nowhere else. */
+var CREW_REPO = "Musaburke/crew";
+var isCrewRepo = (owner, name) => `${owner}/${name}`.toLowerCase() === CREW_REPO.toLowerCase();
+var SEMVER = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})$/;
+var parseVersion = (v) => {
+	const m = SEMVER.exec(String(v).replace(/^v/, ""));
+	return m ? [
+		Number(m[1]),
+		Number(m[2]),
+		Number(m[3])
+	] : null;
+};
+function newer(a, b) {
+	const x = parseVersion(a), y = b ? parseVersion(b) : [
+		0,
+		0,
+		0
+	];
+	if (!x || !y) return false;
+	for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+	return false;
+}
+/** A fix only: 1.6.1. Anything new: 1.7.0. Read from the merged pull requests' titles; the lead can change it. */
+function suggestVersion(r) {
+	const base = parseVersion(r.lastTag || "") || parseVersion(r.mainVersion) || [
+		0,
+		0,
+		0
+	];
+	const next = r.changes.length > 0 && r.changes.every((c) => /^(fix|fixes|fixed|repair|correct|tidy|typo|docs?)\b/i.test(c.title.trim())) ? `${base[0]}.${base[1]}.${base[2] + 1}` : `${base[0]}.${base[1] + 1}.0`;
+	return newer(r.mainVersion, r.lastTag) && !newer(next, r.mainVersion) ? r.mainVersion : next;
+}
+/** A lead puts a new crew version live. Two steps: when main isn't on that version yet, a pull request that sets it
+* ("bump"); once that is merged and main's checks pass, the release itself ("publish"). Always asks first, in red. */
+function goLive(release, version, actor, ctx, confirmed = false) {
+	if (!release) return {
+		ok: false,
+		error: "Go live is only for crew’s own repo."
+	};
+	if (!inTeam(ctx, actor.login) || actor.role !== "lead") return {
+		ok: false,
+		error: "Only a lead can put a new crew live."
+	};
+	const v = typeof version === "string" ? version.replace(/^v/, "").trim() : "";
+	if (!parseVersion(v)) return {
+		ok: false,
+		error: "Write the version as three numbers, like 1.7.0."
+	};
+	if (!newer(v, release.lastTag)) return {
+		ok: false,
+		error: `Pick a version newer than the last release (${release.lastTag}).`
+	};
+	if (!release.waiting && release.lastTag) return {
+		ok: false,
+		error: `Nothing has changed since ${release.lastTag}.`
+	};
+	if (v !== release.mainVersion) {
+		if (newer(release.mainVersion, release.lastTag) && newer(v, release.mainVersion) === false) return {
+			ok: false,
+			error: `main is already on ${release.mainVersion}. Go live with that, or pick a newer one.`
+		};
+		if (!confirmed) return {
+			ok: false,
+			danger: true,
+			confirmTitle: `Get v${v} ready?`,
+			confirmYes: "Open the version PR",
+			confirm: `This opens a pull request that sets crew’s version to ${v}. Nothing goes live yet: once it is merged and the checks pass, press Go live again to publish.`
+		};
+		return {
+			ok: true,
+			value: {
+				step: "bump",
+				version: v
+			},
+			activity: `opened the pull request for crew v${v}`
+		};
+	}
+	if (release.mainChecks === "running") return {
+		ok: false,
+		error: "main’s checks are still running (Mac included). Go live once they pass."
+	};
+	if (release.mainChecks !== "passing") return {
+		ok: false,
+		error: "main’s checks aren’t passing, so this can’t go live. Fix them first."
+	};
+	if (!confirmed) return {
+		ok: false,
+		danger: true,
+		confirmTitle: `Put crew v${v} live?`,
+		confirmYes: `Go live with v${v}`,
+		confirm: `Every team’s crew in Claude Code updates to v${v} within the hour, and the hosted dashboard redeploys. A release can’t be taken back: a mistake needs a newer version.`
+	};
+	return {
+		ok: true,
+		value: {
+			step: "publish",
+			version: v
+		},
+		activity: `put crew v${v} live`
+	};
+}
 // ../core/markers.ts
 var ONE = /<!--\s*crew:([a-z][a-z-]*)((?:\s+[^\s>]+)*)\s*-->/;
 var ALL = new RegExp(ONE.source, "g");
@@ -1550,7 +1669,7 @@ var STATE_LABELS = [
 	"crew:review"
 ];
 var COMMENT = `databaseId body createdAt author { login } editor { login } reactions(content: EYES, first: 20) { nodes { databaseId user { login } } } thumbs: reactions(content: THUMBS_UP, first: 30) { nodes { databaseId user { login } } }`;
-var QUERY = `query Snapshot($owner: String!, $name: String!) {
+var QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = false) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     viewerPermission
@@ -1560,6 +1679,11 @@ var QUERY = `query Snapshot($owner: String!, $name: String!) {
     defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
     crew: object(expression: "HEAD:crew.json") { ... on Blob { text } }
     plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
+    pluginJson: object(expression: "HEAD:plugin/.claude-plugin/plugin.json") @include(if: $crew) { ... on Blob { text } }
+    tags: refs(refPrefix: "refs/tags/", first: 1, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) @include(if: $crew) { nodes {
+      name compare(headRef: "main") { aheadBy }
+      target { ... on Commit { committedDate } ... on Tag { target { ... on Commit { committedDate } } } }
+    } }
     refs(refPrefix: "refs/heads/", first: 100) { nodes { name } }
     milestones(first: 50, states: [OPEN, CLOSED]) { nodes { number title description dueOn state createdAt } }
     issues(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
@@ -1697,7 +1821,8 @@ function adminsOf(r, me) {
 async function readSnapshot(gh, repo, now = Date.now()) {
 	return buildSnapshot(await gh.graphql(QUERY, {
 		owner: repo.owner,
-		name: repo.name
+		name: repo.name,
+		crew: isCrewRepo(repo.owner, repo.name)
 	}), repo, now);
 }
 function buildSnapshot(data, repo, now = Date.now()) {
@@ -2117,10 +2242,29 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			board: boardIssue?.number ?? null,
 			problems,
 			...cfg ? { settings: settingsOf(jsonOf(r.crew?.text)) } : {},
+			...isCrewRepo(repo.owner, repo.name) && r.pluginJson ? { release: releaseOf(r, donePrs) } : {},
 			...typeof r.deleteBranchOnMerge === "boolean" ? { deleteBranchOnMerge: r.deleteBranchOnMerge } : {},
 			...mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state) ? { mainChecks: mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state) } : {}
 		},
 		raw
+	};
+}
+/** Go live's facts, from the same request: main's version, the last release tag, and what merged since. */
+function releaseOf(r, donePrs) {
+	const tag = r.tags?.nodes?.[0];
+	const since = tag ? String(tag.target?.committedDate || tag.target?.target?.committedDate || "") : "";
+	const version = jsonOf(r.pluginJson?.text)?.version;
+	const checks = mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state);
+	return {
+		lastTag: tag?.name || null,
+		mainVersion: typeof version === "string" ? version : "0.0.0",
+		waiting: tag ? Number(tag.compare?.aheadBy) || 0 : Number(r.defaultBranchRef?.target?.history?.nodes?.length) || 0,
+		changes: donePrs.filter((p) => p.merged && (!since || p.when > since)).map((p) => ({
+			number: p.number,
+			title: p.title
+		})),
+		mainSha: String(r.defaultBranchRef?.target?.oid || ""),
+		mainChecks: checks || "none"
 	};
 }
 var jsonOf = (t) => {
@@ -2272,6 +2416,13 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 				}
 			} : r;
 		}
+		case "goLive": {
+			const r = goLive(b.release, a.version, actor, ctx, confirmed);
+			return r.ok ? {
+				...r,
+				value: b
+			} : r;
+		}
 		case "setSettings": {
 			if (!b.settings) return {
 				ok: false,
@@ -2386,6 +2537,10 @@ function parseAction(x) {
 				base
 			} : null;
 		}
+		case "goLive": return typeof o.version === "string" && /^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(o.version) ? {
+			name: "goLive",
+			version: o.version.replace(/^v/, "")
+		} : null;
 		case "setSettings": {
 			const settings = settingsShape(o.settings);
 			if (!settings) return null;
@@ -2690,6 +2845,45 @@ async function saveFile(gh, main, f, me, now = Date.now()) {
 		body: "Changed in the crew dashboard. Main is protected, so this waits for a review."
 	})).number };
 }
+/** The version PR: a crew-release-vX-Y-Z branch from main where plugin.json and package.json say the new version.
+* Only their "version" line changes; the result must still parse with that version, or nothing is opened. */
+async function openVersionPr(gh, main, sha, v) {
+	const branch = `crew-release-v${v.replace(/\./g, "-")}`;
+	try {
+		await gh.rest("POST", "git/refs", {
+			ref: `refs/heads/${branch}`,
+			sha
+		});
+	} catch (e) {
+		if (e instanceof GitHubError && e.status === 422) throw new GitHubError(`A pull request for v${v} is already being made (branch ${branch}). Merge or close it first.`, 422);
+		throw e;
+	}
+	for (const file of ["plugin/.claude-plugin/plugin.json", "package.json"]) {
+		const got = await gh.rest("GET", `contents/${file}?ref=${branch}`);
+		const next = unb64(String(got?.content || "")).replace(/("version"\s*:\s*")[^"]*(")/, `$1${v}$2`);
+		let ok = false;
+		try {
+			ok = JSON.parse(next).version === v;
+		} catch {}
+		if (!ok) throw new GitHubError(`${file} doesn’t have a version crew can change. Nothing was opened.`);
+		await gh.rest("PUT", `contents/${file}`, {
+			message: `Release v${v}`,
+			content: b64(next),
+			branch,
+			sha: got.sha
+		});
+	}
+	const pr = await gh.rest("POST", "pulls", {
+		title: `Release v${v}`,
+		head: branch,
+		base: main,
+		body: `Sets crew's version to ${v}. Opened by Go live in the crew dashboard. Once this is merged and main's checks pass, Go live publishes v${v}.`
+	});
+	try {
+		await gh.rest("PATCH", `issues/${pr.number}`, { labels: ["release"] });
+	} catch {}
+	return { pr: pr.number };
+}
 var unb64 = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s+/g, "")), (c) => c.charCodeAt(0)));
 /** Team settings, written into crew.json as GitHub has it right now. Only staleDays and checks change; every other
 * line of the file stays as it is. The lead check runs again on this fresh copy, so a stale page can't slip past it. */
@@ -2722,7 +2916,7 @@ async function saveSettings(gh, main, next, seen, raw, team, me, message) {
 }
 async function perform(gh, repo, a, opts = {}) {
 	const t0 = opts.now ?? Date.now();
-	const recent = opts.cached && t0 - opts.cached.at < 1e4 ? opts.cached : null;
+	const recent = opts.cached && t0 - opts.cached.at < 1e4 && a.name !== "goLive" ? opts.cached : null;
 	let { snap, raw } = recent || await readSnapshot(gh, repo, opts.now);
 	const n = taskOf(a);
 	let fresh = null;
@@ -2777,7 +2971,8 @@ async function perform(gh, repo, a, opts = {}) {
 		notes: snap.notes,
 		phases: snap.phases,
 		planDoc: snap.planDoc,
-		settings: snap.settings
+		settings: snap.settings,
+		release: snap.release
 	}, actor, ctx, opts.confirmed);
 	if (!r.ok) return {
 		ok: false,
@@ -2816,6 +3011,33 @@ async function perform(gh, repo, a, opts = {}) {
 				activity: `proposed a plan change in PR #${out.pr}`,
 				warning: `${main} is protected, so the change is a pull request (#${out.pr}). It shows here once it is merged.`
 			} : done;
+		}
+		case "goLive": {
+			const rel = snap.release;
+			const step = goLive(rel, a.version, actor, ctx, true);
+			if (!step.ok) return {
+				ok: false,
+				error: step.error || "That isn’t allowed."
+			};
+			const v = step.value.version;
+			if (step.value.step === "publish") {
+				await gh.rest("POST", "releases", {
+					tag_name: `v${v}`,
+					target_commitish: rel.mainSha,
+					name: `v${v}`,
+					generate_release_notes: true
+				});
+				return {
+					...done,
+					warning: `Every team’s crew updates within the hour; the hosted dashboard deploys from the release.`
+				};
+			}
+			const out = await openVersionPr(gh, raw.config.mainBranch || "main", rel.mainSha, v);
+			return {
+				...done,
+				activity: `opened PR #${out.pr} to set crew’s version to ${v}`,
+				warning: `Merge PR #${out.pr} once its checks pass, then press Go live again to publish v${v}.`
+			};
 		}
 		case "setSettings": {
 			const main = raw.config.mainBranch || "main";
@@ -3128,4 +3350,4 @@ async function planAt(gh, sha) {
 		throw e;
 	}
 }
-export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, cleanTag, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, setSettings, settingsOf, stripMarkers, withCollaborators, writeDue, writeTick };
+export { CREW_REPO, GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, cleanTag, github, goLive, isCrewRepo, issuePatch, marker, membersOf, newer, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, setSettings, settingsOf, stripMarkers, suggestVersion, withCollaborators, writeDue, writeTick };

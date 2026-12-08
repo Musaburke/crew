@@ -1,7 +1,7 @@
 // The dashboard's shared core (bundled into plugin/server/core.mjs) and the local server's safety checks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSnapshot, withCollaborators, parseConfig, issuePatch, savePlan, GitHubError, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff, settingsOf } from '../server/core.mjs';
+import { buildSnapshot, withCollaborators, parseConfig, issuePatch, savePlan, GitHubError, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff, settingsOf, goLive, suggestVersion, newer } from '../server/core.mjs';
 import { buildHandoff, readScratch, unreadFrom, flush, queue, readOutbox } from '../scripts/notes.mjs';
 import { start } from '../server/serve.mjs';
 import { opener, readiness, hostedFor, appOn, appMissing } from '../scripts/crew.mjs';
@@ -954,4 +954,140 @@ test('the local server can start on an open tab\'s address, and records its vers
     assert.equal(v.headers.get('cache-control'), 'no-store');
     assert.match((await v.json()).build, /^index-[\w-]+\.js$/);
   } finally { child.kill(); }
+});
+
+// ---- Go live (crew's own repo only) ----
+const crewRepo = { owner: 'Musaburke', name: 'crew' };
+const REL = { lastTag: 'v1.6.0', mainVersion: '1.6.0', waiting: 3, changes: [{ number: 80, title: 'Lighter Mac checks' }], mainSha: 'a'.repeat(40), mainChecks: 'passing' };
+const leadCtx = { today: '2026-12-08', team: [{ login: 'ana', name: 'Ana', role: 'lead' }, { login: 'ben', name: 'Ben', role: 'member' }], phases: [] };
+const ANA = { login: 'ana', role: 'lead' }, BEN = { login: 'ben', role: 'member' };
+
+test('go live: a fix only suggests 1.6.1, anything new 1.7.0; a bumped main is the one to publish', () => {
+  assert.equal(suggestVersion({ ...REL, changes: [{ number: 1, title: 'Fix the toast' }] }), '1.6.1');
+  assert.equal(suggestVersion(REL), '1.7.0');
+  assert.equal(suggestVersion({ ...REL, mainVersion: '1.6.1', changes: [{ number: 1, title: 'Fix x' }] }), '1.6.1');
+  assert.ok(newer('1.10.0', 'v1.9.9'));
+  assert.ok(!newer('1.6.0', 'v1.6.0'));
+});
+
+test('go live: refused off crew, for members, for old versions and while checks are not green', () => {
+  assert.match(goLive(undefined, '1.7.0', ANA, leadCtx).error, /only for crew’s own repo/);
+  assert.match(goLive(REL, '1.7.0', BEN, leadCtx).error, /Only a lead/);
+  assert.match(goLive(REL, '1.6.0', ANA, leadCtx).error, /newer than the last release/);
+  assert.match(goLive(REL, '1.5.9', ANA, leadCtx).error, /newer/);
+  assert.match(goLive(REL, 'one', ANA, leadCtx).error, /three numbers/);
+  assert.match(goLive({ ...REL, waiting: 0 }, '1.7.0', ANA, leadCtx).error, /Nothing has changed/);
+  const ready = { ...REL, mainVersion: '1.7.0' };
+  assert.match(goLive({ ...ready, mainChecks: 'running' }, '1.7.0', ANA, leadCtx, true).error, /still running/);
+  assert.match(goLive({ ...ready, mainChecks: 'failing' }, '1.7.0', ANA, leadCtx, true).error, /aren’t passing/);
+  assert.match(goLive({ ...ready, mainChecks: 'none' }, '1.7.0', ANA, leadCtx, true).error, /aren’t passing/);
+  assert.match(goLive(ready, '1.6.5', ANA, leadCtx, true).error, /already on 1.7.0/);
+});
+
+test('go live: two steps, each asking first in red', () => {
+  const bump = goLive(REL, '1.7.0', ANA, leadCtx);
+  assert.equal(bump.danger, true);
+  assert.match(bump.confirm, /Nothing goes live yet/);
+  assert.deepEqual(goLive(REL, '1.7.0', ANA, leadCtx, true).value, { step: 'bump', version: '1.7.0' });
+  const ready = { ...REL, mainVersion: '1.7.0' };
+  const pub = goLive(ready, '1.7.0', ANA, leadCtx);
+  assert.equal(pub.danger, true);
+  assert.match(pub.confirm, /Every team’s crew/);
+  assert.deepEqual(goLive(ready, 'v1.7.0', ANA, leadCtx, true).value, { step: 'publish', version: '1.7.0' });
+});
+
+test('go live: releases and version files are reachable on crew\'s own repo only, in one exact shape', async () => {
+  const rel = { tag_name: 'v1.7.0', target_commitish: 'a'.repeat(40), name: 'v1.7.0', generate_release_notes: true };
+  assert.ok(allowed('POST', 'releases', rel));
+  for (const bad of [{ ...rel, draft: true }, { ...rel, prerelease: true }, { ...rel, tag_name: 'latest', name: 'latest' }, { ...rel, target_commitish: 'main' }, { ...rel, name: 'x' }]) assert.equal(allowed('POST', 'releases', bad), false, JSON.stringify(bad));
+  assert.ok(allowed('PUT', 'contents/package.json', { branch: 'crew-release-v1-7-0' }));
+  assert.equal(allowed('PUT', 'contents/package.json', { branch: 'main' }), false, 'never straight on main');
+  assert.equal(allowed('PUT', 'contents/plugin/.claude-plugin/plugin.json', { branch: 'crew-plan-x' }), false);
+  assert.equal(allowed('GET', 'contents/package.json?ref=main'), false);
+  assert.equal(allowed('DELETE', 'releases/1'), false);
+  // The lowest layer refuses any other repo, whatever the page sends.
+  const calls = [];
+  const f = async (url) => { calls.push(url); return { ok: true, status: 201, text: async () => '{}', headers: new Map() }; };
+  await assert.rejects(github('t', repo, f).rest('POST', 'releases', rel), /blocked/);
+  await assert.rejects(github('t', repo, f).rest('POST', 'git/refs', { ref: 'refs/heads/crew-release-v1-7-0', sha: 'x' }), /blocked/);
+  await assert.rejects(github('t', repo, f).rest('PUT', 'contents/package.json', { branch: 'crew-release-v1-7-0' }), /blocked/);
+  assert.equal(calls.length, 0);
+  await github('t', crewRepo, f).rest('POST', 'releases', rel);
+  assert.match(calls[0], /repos\/Musaburke\/crew\/releases$/);
+});
+
+/** crew's own repo, read by a lead (ana), with Go live's extra fields. */
+function crewGitHub({ version = '1.6.0', rollup = 'SUCCESS', viewer = 'ana' } = {}) {
+  const data = fixture();
+  data.viewer.login = viewer;
+  data.repository.defaultBranchRef.target.oid = 'b'.repeat(40);
+  data.repository.defaultBranchRef.target.statusCheckRollup = { state: rollup };
+  data.repository.pluginJson = { text: JSON.stringify({ name: 'crew', version }) };
+  data.repository.tags = { nodes: [{ name: 'v1.6.0', compare: { aheadBy: 4 }, target: { committedDate: '2026-12-01T00:00:00Z' } }] };
+  const writes = [], vars = [];
+  const files = { 'plugin/.claude-plugin/plugin.json': `{\n  "name": "crew",\n  "version": "${version}",\n  "description": "x"\n}\n`, 'package.json': `{\n  "name": "crew",\n  "version": "${version}"\n}\n` };
+  return {
+    writes, vars,
+    gh: {
+      graphql: async (_q, v) => { vars.push(v); return data; },
+      rest: async (method, path, body) => {
+        if (method === 'GET' && path.startsWith('contents/')) { const f = path.slice(9).replace(/\?.*$/, ''); return { sha: 's-' + f, content: Buffer.from(files[f]).toString('base64') }; }
+        writes.push([method, path, body]);
+        return { number: 90 };
+      },
+    },
+  };
+}
+
+test('go live: only crew\'s own repo reads its release facts', async () => {
+  let { gh, vars } = crewGitHub();
+  const { readSnapshot } = await import('../server/core.mjs');
+  const { snap } = await readSnapshot(gh, crewRepo, NOW);
+  assert.equal(vars[0].crew, true);
+  assert.deepEqual({ ...snap.release, changes: undefined }, { lastTag: 'v1.6.0', mainVersion: '1.6.0', waiting: 4, changes: undefined, mainSha: 'b'.repeat(40), mainChecks: 'passing' });
+  ({ gh, vars } = crewGitHub());
+  const other = (await readSnapshot(gh, repo, NOW)).snap;
+  assert.equal(vars[0].crew, false);
+  assert.equal(other.release, undefined, 'other teams never see it');
+});
+
+test('go live: the version PR changes only the version lines, on its own branch', async () => {
+  const { gh, writes } = crewGitHub();
+  const out = await perform(gh, crewRepo, { name: 'goLive', version: '1.7.0' }, { confirmed: true });
+  assert.equal(out.ok, true, out.error);
+  assert.match(out.warning, /Merge PR #90/);
+  assert.deepEqual(writes[0], ['POST', 'git/refs', { ref: 'refs/heads/crew-release-v1-7-0', sha: 'b'.repeat(40) }]);
+  const puts = writes.filter((w) => w[0] === 'PUT');
+  assert.deepEqual(puts.map((w) => [w[1], w[2].branch]), [['contents/plugin/.claude-plugin/plugin.json', 'crew-release-v1-7-0'], ['contents/package.json', 'crew-release-v1-7-0']]);
+  assert.equal(Buffer.from(puts[0][2].content, 'base64').toString(), '{\n  "name": "crew",\n  "version": "1.7.0",\n  "description": "x"\n}\n');
+  assert.equal(writes.find((w) => w[1] === 'pulls')[2].title, 'Release v1.7.0');
+  assert.ok(!writes.some((w) => w[1] === 'releases'), 'nothing is published in step 1');
+});
+
+test('go live: publishes once main is on the version and green; never for a member or unconfirmed', async () => {
+  let { gh, writes } = crewGitHub({ version: '1.7.0' });
+  let out = await perform(gh, crewRepo, { name: 'goLive', version: '1.7.0' });
+  assert.equal(out.ok, false, 'asks first');
+  assert.equal(writes.length, 0);
+  out = await perform(gh, crewRepo, { name: 'goLive', version: '1.7.0' }, { confirmed: true });
+  assert.equal(out.ok, true, out.error);
+  assert.deepEqual(writes, [['POST', 'releases', { tag_name: 'v1.7.0', target_commitish: 'b'.repeat(40), name: 'v1.7.0', generate_release_notes: true }]]);
+
+  ({ gh, writes } = crewGitHub({ version: '1.7.0', rollup: 'PENDING' }));
+  out = await perform(gh, crewRepo, { name: 'goLive', version: '1.7.0' }, { confirmed: true });
+  assert.match(out.error, /still running/);
+  ({ gh, writes } = crewGitHub({ version: '1.7.0', viewer: 'ben' }));
+  out = await perform(gh, crewRepo, { name: 'goLive', version: '1.7.0' }, { confirmed: true });
+  assert.match(out.error, /Only a lead/);
+  assert.equal(writes.length, 0);
+  ({ gh, writes } = crewGitHub({ version: '1.7.0' }));
+  out = await perform(gh, repo, { name: 'goLive', version: '1.7.0' }, { confirmed: true });
+  assert.match(out.error, /only for crew’s own repo/);
+  assert.equal(writes.length, 0);
+});
+
+test('go live: parseAction takes a version and nothing else', () => {
+  assert.deepEqual(parseAction({ name: 'goLive', version: 'v1.7.0' }), { name: 'goLive', version: '1.7.0' });
+  assert.equal(parseAction({ name: 'goLive', version: '1.7' }), null);
+  assert.equal(parseAction({ name: 'goLive', version: '1.7.0; rm' }), null);
 });

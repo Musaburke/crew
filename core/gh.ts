@@ -1,7 +1,8 @@
 // The only way crew talks to GitHub. Writes are limited to a short list of routes on one repo: issues, comments,
 // milestones, pinning the crew board, your own 👀 reaction on a note, the written plan (docs/plan.md, by a lead) and
 // the team settings in crew.json (by a lead; write.ts changes only those keys). Never code, merges or repo settings.
-// The only branches it makes are crew-plan-* and crew-settings-*, when main is locked.
+// The only branches it makes are crew-plan-* and crew-settings-*, when main is locked. On crew's own repo only, a lead
+// can also put a new crew live: a crew-release-* branch that sets the version, and a release (a vX.Y.Z tag).
 // The only deletes are taking back your own 👀 (write.ts only ever sends the id of the signed-in person's reaction)
 // and a lead removing a phase (its milestone; the issues stay).
 
@@ -31,18 +32,34 @@ const ROUTES: [string, RegExp][] = [
   // The team settings: crew.json, read and saved the same way as the plan.
   ['GET', /^contents\/crew\.json(\?ref=[\w./-]+)?$/],
   ['PUT', /^contents\/crew\.json$/],
+  // Go live, crew's own repo only (checked in github() below): the version files, on the release branch only.
+  ['GET', /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json\?ref=crew-release-v\d+-\d+-\d+$/],
+  ['PUT', /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json$/],
+  ['POST', /^releases$/],
   ['GET', /^git\/ref\/heads\/[\w./-]+$/],
   ['POST', /^git\/refs$/],
   ['POST', /^pulls$/],
 ];
-/** A new branch or pull request is only ever crew's own crew-plan-* or crew-settings-* branch. */
-const PLAN_BRANCH = /^crew-(plan|settings)-[a-z0-9-]{1,60}$/;
+/** A new branch or pull request is only ever crew's own crew-plan-*, crew-settings-* or crew-release-* branch. */
+const PLAN_BRANCH = /^crew-(plan|settings|release)-[a-z0-9-]{1,60}$/;
+const RELEASE_BRANCH = /^crew-release-v\d+-\d+-\d+$/;
+const VERSION_FILE = /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json$/;
+const RELEASE_KEYS = ['tag_name', 'target_commitish', 'name', 'generate_release_notes'];
 const bodyOk = (method: string, path: string, body: any) =>
   method === 'POST' && path === 'git/refs' ? typeof body?.ref === 'string' && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, '')) && body.ref.startsWith('refs/heads/')
     : method === 'POST' && path === 'pulls' ? typeof body?.head === 'string' && PLAN_BRANCH.test(body.head)
-      : true;
+      // The version files change only on a crew-release-* branch, never straight on main.
+      : method === 'PUT' && VERSION_FILE.test(path) ? typeof body?.branch === 'string' && RELEASE_BRANCH.test(body.branch)
+        // A release is a plain vX.Y.Z on an exact commit: no drafts, no pre-releases, nothing else.
+        : method === 'POST' && path === 'releases' ? Boolean(body) && Object.keys(body).every((k) => RELEASE_KEYS.includes(k)) && /^v\d+\.\d+\.\d+$/.test(body.tag_name) && body.name === body.tag_name && /^[0-9a-f]{40}$/.test(body.target_commitish) && body.generate_release_notes === true
+          : true;
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
 export const allowed = (method: string, path: string, body?: unknown) => ROUTES.some(([m, re]) => m === method && re.test(path)) && bodyOk(method, path, body);
+/** Going live touches crew's own releases: never any other repo, whatever a page or a bug asks for. */
+export const releaseRoute = (path: string, body?: any) => path === 'releases' || VERSION_FILE.test(path.replace(/\?.*$/, ''))
+  || (path === 'git/refs' && /^refs\/heads\/crew-release-/.test(String(body?.ref))) || (path === 'pulls' && /^crew-release-/.test(String(body?.head)));
+export const CREW_REPO = { owner: 'Musaburke', name: 'crew' };
+const crewRepo = (r: Repo) => r.owner.toLowerCase() === CREW_REPO.owner.toLowerCase() && r.name.toLowerCase() === CREW_REPO.name.toLowerCase();
 /** GraphQL: reads, plus the one mutation that pins the crew board. */
 export const allowedQuery = (q: string) => /^\s*query\b/.test(q) || /^\s*mutation PinBoard\(\$id: ID!\) \{ pinIssue\(input: \{issueId: \$id\}\) \{ issue \{ number \} \} \}\s*$/.test(q);
 
@@ -82,7 +99,7 @@ export function github(token: string, repo: Repo, f: typeof fetch = fetch, api =
       return out.data;
     },
     async rest(method, path, body) {
-      if (!allowed(method, path, body)) throw new GitHubError('crew blocked a GitHub call it does not allow.');
+      if (!allowed(method, path, body) || (releaseRoute(path, body) && !crewRepo(repo))) throw new GitHubError('crew blocked a GitHub call it does not allow.');
       return call(method, `${api}/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/${path}`, body);
     },
     // The cheap "anything changed?" question. The most recently updated issue or PR: any new or edited issue, PR,

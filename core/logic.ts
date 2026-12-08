@@ -721,3 +721,57 @@ export function setSettings(current: Settings, next: Settings, actor: Actor, ctx
   for (const k of CHECK_RULES) if (next.checks[k] !== current.checks[k]) said.push(`crew check ${next.checks[k] ? 'now asks for' : 'no longer asks for'} ${CHECK_WORDS[k]}`);
   return { ok: true, value: { staleDays: next.staleDays, checks: { ...next.checks } }, activity: `changed team settings: ${said.join(', ')}` };
 }
+
+// ---------- going live (crew's own repo only) ----------
+/** The one repo whose releases are crew itself. Go live exists nowhere else. */
+export const CREW_REPO = 'Musaburke/crew';
+export const isCrewRepo = (owner: string, name: string) => `${owner}/${name}`.toLowerCase() === CREW_REPO.toLowerCase();
+/** What a lead needs to put a new crew live: read with the board, only on crew's own repo. */
+export interface Release {
+  /** The newest release tag, e.g. "v1.6.0" (none before the first). */
+  lastTag: string | null;
+  /** The version in plugin.json on main. */
+  mainVersion: string;
+  /** Commits on main since the last release. */
+  waiting: number;
+  /** Pull requests merged since the last release, newest first. */
+  changes: { number: number; title: string }[];
+  /** main's latest commit, and whether its checks (every OS) passed. */
+  mainSha: string;
+  mainChecks: 'passing' | 'running' | 'failing' | 'none';
+}
+const SEMVER = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})$/;
+export const parseVersion = (v: string) => { const m = SEMVER.exec(String(v).replace(/^v/, '')); return m ? [Number(m[1]), Number(m[2]), Number(m[3])] as const : null; };
+export function newer(a: string, b: string | null): boolean {
+  const x = parseVersion(a), y = b ? parseVersion(b) : [0, 0, 0] as const;
+  if (!x || !y) return false;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
+}
+/** A fix only: 1.6.1. Anything new: 1.7.0. Read from the merged pull requests' titles; the lead can change it. */
+export function suggestVersion(r: Pick<Release, 'lastTag' | 'mainVersion' | 'changes'>): string {
+  const base = parseVersion(r.lastTag || '') || parseVersion(r.mainVersion) || [0, 0, 0];
+  const fixesOnly = r.changes.length > 0 && r.changes.every((c) => /^(fix|fixes|fixed|repair|correct|tidy|typo|docs?)\b/i.test(c.title.trim()));
+  const next = fixesOnly ? `${base[0]}.${base[1]}.${base[2] + 1}` : `${base[0]}.${base[1] + 1}.0`;
+  // main may already carry a newer version (a version PR merged): that is the one to publish.
+  return newer(r.mainVersion, r.lastTag) && !newer(next, r.mainVersion) ? r.mainVersion : next;
+}
+/** A lead puts a new crew version live. Two steps: when main isn't on that version yet, a pull request that sets it
+ * ("bump"); once that is merged and main's checks pass, the release itself ("publish"). Always asks first, in red. */
+export function goLive(release: Release | undefined, version: unknown, actor: Actor, ctx: Ctx, confirmed = false): Change<{ step: 'bump' | 'publish'; version: string }> {
+  if (!release) return { ok: false, error: 'Go live is only for crew’s own repo.' };
+  if (!inTeam(ctx, actor.login) || actor.role !== 'lead') return { ok: false, error: 'Only a lead can put a new crew live.' };
+  const v = typeof version === 'string' ? version.replace(/^v/, '').trim() : '';
+  if (!parseVersion(v)) return { ok: false, error: 'Write the version as three numbers, like 1.7.0.' };
+  if (!newer(v, release.lastTag)) return { ok: false, error: `Pick a version newer than the last release (${release.lastTag}).` };
+  if (!release.waiting && release.lastTag) return { ok: false, error: `Nothing has changed since ${release.lastTag}.` };
+  if (v !== release.mainVersion) {
+    if (newer(release.mainVersion, release.lastTag) && newer(v, release.mainVersion) === false) return { ok: false, error: `main is already on ${release.mainVersion}. Go live with that, or pick a newer one.` };
+    if (!confirmed) return { ok: false, danger: true, confirmTitle: `Get v${v} ready?`, confirmYes: 'Open the version PR', confirm: `This opens a pull request that sets crew’s version to ${v}. Nothing goes live yet: once it is merged and the checks pass, press Go live again to publish.` };
+    return { ok: true, value: { step: 'bump', version: v }, activity: `opened the pull request for crew v${v}` };
+  }
+  if (release.mainChecks === 'running') return { ok: false, error: 'main’s checks are still running (Mac included). Go live once they pass.' };
+  if (release.mainChecks !== 'passing') return { ok: false, error: 'main’s checks aren’t passing, so this can’t go live. Fix them first.' };
+  if (!confirmed) return { ok: false, danger: true, confirmTitle: `Put crew v${v} live?`, confirmYes: `Go live with v${v}`, confirm: `Every team’s crew in Claude Code updates to v${v} within the hour, and the hosted dashboard redeploys. A release can’t be taken back: a mistake needs a newer version.` };
+  return { ok: true, value: { step: 'publish', version: v }, activity: `put crew v${v} live` };
+}

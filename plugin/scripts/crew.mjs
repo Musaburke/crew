@@ -751,6 +751,53 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     return say(installStatusline());
   },
 
+  /** Go live (crew's own repo, a lead): put a new crew version live for every team. Without --yes it only reports
+   * (suggested version, what changed, main's checks) so Claude can ask; with --yes --version X it opens the version
+   * PR, or, once main is on X and its checks pass, publishes the release. Same rule as the dashboard's button. */
+  async golive() {
+    const cfg = need(root);
+    const core = await import('../server/core.mjs');
+    const repo = repoName(root);
+    if (!repo || !core.isCrewRepo(...repo.split('/'))) fail(`Go live is only for crew's own repo (${core.CREW_REPO}).`);
+    const r = goLiveFacts(root, repo, cfg.mainBranch);
+    const me = myLogin(root);
+    const lead = isLead(root);
+    const actor = { login: me, role: lead ? 'lead' : 'member' };
+    const ctx = { today: new Date().toISOString().slice(0, 10), team: [{ login: me, name: me, role: actor.role }], phases: [] };
+    const version = String(opt('version') || core.suggestVersion(r)).replace(/^v/, '');
+    if (!flag('yes')) {
+      const step = core.goLive(r, version, actor, ctx, false);
+      if (step.ok === false && !step.confirm) fail(`Can't go live: ${step.error}
+${report(r, version)}`);
+      return say(`${report(r, version)}
+
+${step.confirmTitle}
+${step.confirm}
+Ask the user to confirm in red-flag words (this reaches every team), then run: crew golive --version ${version} --yes`);
+    }
+    const step = core.goLive(r, version, actor, ctx, true);
+    if (!step.ok) fail(`Not done: ${step.error}`);
+    if (step.value.step === 'publish') {
+      const out = run('gh', ['release', 'create', `v${version}`, '--target', r.mainSha, '--title', `v${version}`, '--generate-notes'], { cwd: root, timeout: 60000 });
+      if (!out) fail(`GitHub didn't create the release v${version}. Nothing went live. Check crew doctor, then try again.`);
+      return say(`crew v${version} is live: ${out.trim()}
+Every team's crew updates within the hour, and the hosted dashboard deploys from the release.`);
+    }
+    // Step 1: the version PR, made through the API so the person's own branch and files are never touched.
+    const branch = `crew-release-v${version.replace(/\./g, '-')}`;
+    if (!ghJson(['api', '-X', 'POST', `repos/${repo}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${r.mainSha}`], root)) fail(`Couldn't make the branch ${branch}. A version PR for v${version} may already exist: merge or close it first.`);
+    for (const file of ['plugin/.claude-plugin/plugin.json', 'package.json']) {
+      const got = ghJson(['api', `repos/${repo}/contents/${file}?ref=${branch}`], root) || fail(`Couldn't read ${file}.`);
+      const text = Buffer.from(String(got.content || ''), 'base64').toString('utf8');
+      const next = text.replace(/("version"\s*:\s*")[^"]*(")/, `$1${version}$2`);
+      if (parseJson(next)?.version !== version) fail(`${file} doesn't have a version crew can change. The branch ${branch} was made; delete it on GitHub.`);
+      if (!ghJson(['api', '-X', 'PUT', `repos/${repo}/contents/${file}`, '-f', `message=Release v${version}`, '-f', `content=${Buffer.from(next).toString('base64')}`, '-f', `branch=${branch}`, '-f', `sha=${got.sha}`], root)) fail(`Couldn't save ${file} on ${branch}.`);
+    }
+    const pr = ghJson(['api', '-X', 'POST', `repos/${repo}/pulls`, '-f', `title=Release v${version}`, '-f', `head=${branch}`, '-f', `base=${cfg.mainBranch}`, '-f', `body=Sets crew's version to ${version}. Opened by Go live. Once this is merged and main's checks pass, Go live publishes v${version}.`], root) || fail('Couldn\'t open the pull request.');
+    ghJson(['api', '-X', 'POST', `repos/${repo}/issues/${pr.number}/labels`, '-f', 'labels[]=release'], root);
+    say(`Opened PR #${pr.number} Release v${version} (${pr.html_url}). Nothing is live yet: merge it once its checks pass, then go live again to publish v${version}.`);
+  },
+
   /** The PR check (GitHub Action). Reads the event, fails with a plain reason for each rule broken. */
   async 'check-pr'() {
     need(root);
@@ -817,6 +864,7 @@ Commands:
   finish            catch up with main, run checks, mark PR ready, ask for review
                     (asks before running new or changed crew.json commands: --trust-commands)
   merge [--urgent] [--keep-branch]  squash-merge your approved, green PR
+  golive [--version X --yes]  crew's own repo, a lead: put a new crew version live
   guard [mode]      ask | warn | off, for edits outside your area
   note "<text>" --to <login[,login]|all> [--about #N] [--reply <id>]
                     leave a note on the crew board (one person gets a GitHub ping)
@@ -924,6 +972,46 @@ export function isLead(r = root, { login = myLogin(r), permission } = {}) {
 export function needsIssue(labels, files) {
   if (labels.some((l) => ['release', 'docs'].includes(String(l).toLowerCase()))) return false;
   return !(files.length && files.every((f) => /^docs\//.test(f)));
+}
+
+/** Go live's facts from git and one REST call: the last release tag, main's version, what merged since, main's checks.
+ * Always fresh (Go live must be right now): fetches main and its tags first. */
+function goLiveFacts(r, repo, main) {
+  git(['fetch', '-q', '--tags', 'origin', main], { cwd: r, timeout: 30000 });
+  const tags = (git(['tag', '-l', 'v*', '--sort=-v:refname'], { cwd: r }) || '').split('\n').filter((t) => /^v\d+\.\d+\.\d+$/.test(t));
+  const lastTag = tags[0] || null;
+  const range = lastTag ? `${lastTag}..origin/${main}` : `origin/${main}`;
+  const subjects = (git(['log', '--format=%s', range], { cwd: r }) || '').split('\n').filter(Boolean);
+  const mainSha = (git(['rev-parse', `origin/${main}`], { cwd: r }) || '').trim();
+  const mainVersion = parseJson(git(['show', `origin/${main}:plugin/.claude-plugin/plugin.json`], { cwd: r }))?.version || '0.0.0';
+  const runs = ghJson(['api', `repos/${repo}/commits/${mainSha}/check-runs?per_page=100`], r)?.check_runs;
+  return {
+    lastTag, mainVersion, mainSha, waiting: subjects.length,
+    changes: subjects.map((s) => /^(.*) \(#(\d+)\)$/.exec(s)).filter(Boolean).map((m) => ({ number: Number(m[2]), title: m[1] })),
+    mainChecks: rollupRuns(runs) || 'none',
+  };
+}
+const GOOD = ['success', 'neutral', 'skipped'];
+const rollupRuns = (runs) => (!Array.isArray(runs) || !runs.length ? null
+  : runs.some((x) => x.status === 'completed' && !GOOD.includes(x.conclusion)) ? 'failing'
+    : runs.some((x) => x.status !== 'completed') ? 'running' : 'passing');
+function report(r, version) {
+  const list = r.changes.slice(0, 15).map((c) => `- #${c.number} ${c.title}`).join('\n');
+  const checks = { passing: 'passing (every OS)', running: 'still running', failing: 'FAILING', none: 'none found' }[r.mainChecks];
+  return `Go live report\nLast release: ${r.lastTag || 'none'}; main is on ${r.mainVersion}; ${r.waiting} commit${r.waiting === 1 ? '' : 's'} since.\nSuggested version: ${version} (a fix only bumps the last number, anything new the middle one; the user can pick another).\nmain's checks: ${checks}.${list ? `\nWhat changed:\n${list}` : ''}`;
+}
+
+/** On crew's own repo, for a lead: one briefing line when main has changes no release carries yet. No network. */
+export function goLiveNote(r = root) {
+  try {
+    const repo = repoName(r);
+    if (repo?.toLowerCase() !== 'musaburke/crew' || !isLead(r)) return '';
+    const main = loadConfig(r)?.mainBranch || 'main';
+    const tag = (git(['tag', '-l', 'v*', '--sort=-v:refname'], { cwd: r }) || '').split('\n').find((t) => /^v\d+\.\d+\.\d+$/.test(t));
+    if (!tag) return '';
+    const n = Number(git(['rev-list', '--count', `${tag}..origin/${main}`], { cwd: r }));
+    return n > 0 ? `crew (dev repo): ${n} change${n === 1 ? '' : 's'} on ${main} waiting to go live (everyone is on ${tag}). Mention it in one line; when the user says "go live", use the golive skill.` : '';
+  } catch { return ''; }
 }
 
 /** What crew merge says when open PRs build on the branch it would delete. */
