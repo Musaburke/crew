@@ -1,6 +1,6 @@
 {
   "name": "crew",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "For teams who each build with Claude Code in one GitHub repo: see who is working on what, catch clashes before they happen, and keep everyone's Claude off main.",
   "author": {
     "name": "Musa Burke"

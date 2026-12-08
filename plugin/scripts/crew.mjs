@@ -1020,7 +1020,7 @@ function latestVersion() {
 export function updateNote() {
   const file = path.join(os.homedir(), '.claude', 'crew', 'update.json');
   let seen = parseJson(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : 'null');
-  if (!seen || Date.now() - seen.at > 12 * 3600000) {
+  if (!seen || Date.now() - seen.at > 3600000) { // one git ls-remote at most an hour: a release reaches everyone the same day
     seen = { at: Date.now(), latest: latestVersion() };
     try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(seen)); } catch {}
   }
