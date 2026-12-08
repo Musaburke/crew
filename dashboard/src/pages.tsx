@@ -444,18 +444,16 @@ export function Overview(c: Ctx) {
       </div>
     ),
     needs: (
-      <section className="panel" aria-labelledby="needs-title">
-        <PanelHead id="needs-title" title="Needs you" count={items.length} tone="accent" />
+      <FoldPanel k="overview:needs" id="needs-title" title="Needs you" count={items.length} tone="accent">
         {items.length ? (
           <ul className="needs-list">
             {items.map((i) => <li key={i.key} className={`tone-${i.tone}`}><i /><span>{i.text}</span><button type="button" className="link-btn" onClick={() => go(i.to)}>View</button></li>)}
           </ul>
         ) : <p className="empty">Nothing is waiting on you.</p>}
-      </section>
+      </FoldPanel>
     ),
     activity: (
-      <section className="panel" aria-labelledby="act-title">
-        <PanelHead id="act-title" title="Team activity" />
+      <FoldPanel k="overview:activity" id="act-title" title="Team activity">
         {!activity.length && <p className="empty">Quiet so far. Commits, pull requests and notes show up here as the team works.</p>}
         <ul className="activity">
           {activity.slice(0, 8).map((a, i) => (
@@ -466,17 +464,15 @@ export function Overview(c: Ctx) {
             </li>
           ))}
         </ul>
-      </section>
+      </FoldPanel>
     ),
     phase: current ? (
-      <section className="panel phase-card" aria-labelledby="phase-title">
-        <PanelHead id="phase-title" title={`Current phase: ${current.title}`}>
-          <button type="button" className="link-btn" onClick={() => go('plan')}>Open plan</button>
-        </PanelHead>
+      <FoldPanel k="overview:phase" className="phase-card" id="phase-title" title={`Current phase: ${current.title}`}
+        head={<button type="button" className="link-btn" onClick={() => go('plan')}>Open plan</button>}>
         <p className="panel-note"><span className={`status ${STATUS_TONE[status]}`}>{status}</span> {current.goal} {dueWord(current.due).replace('Due', 'Deadline')}.</p>
         <div className={`bar ${STATUS_TONE[status]}`} role="img" aria-label={`${done} of ${inPhase.length} tasks done`}><span style={{ width: `${(done / Math.max(1, inPhase.length)) * 100}%` }} /></div>
         <p className="bar-words">{done} of {inPhase.length} tasks done</p>
-      </section>
+      </FoldPanel>
     ) : null,
   };
   return (
@@ -518,12 +514,11 @@ export function Mine(c: Ctx) {
     <>
       <PageHead icon="mine" title="My tasks" desc="Everything assigned to you, soonest first. Open one to see the details." />
       {groups.filter(([, l]) => l.length).map(([title, list, tone], i) => (
-        <section key={title} className="panel" aria-labelledby={`mine-${i}`}>
-          <PanelHead id={`mine-${i}`} title={title} count={list.length} tone={tone ? 'accent' : undefined} />
+        <FoldPanel key={title} k={`mine:${title}`} id={`mine-${i}`} title={title} count={list.length} tone={tone ? 'accent' : undefined}>
           {title === 'Asked to take' && <p className="panel-note">A teammate wants to hand these to you. Nothing changes until you accept.</p>}
           <ul className="rows tasks">{(title === 'Done' ? list : [...list].sort(byDue)).map((t) => <TaskItem key={t.number} t={t} c={c} showWho={title === 'Asked to take'} controls={open(t)} />)}</ul>
           {title === 'Done' && doneAll.length > doneShown.length && <button type="button" className="link-btn more-btn" onClick={() => setOlder(true)}>Show {doneAll.length - doneShown.length} older</button>}
-        </section>
+        </FoldPanel>
       ))}
       {!mine.some(open) && !c.tasks.some((t) => t.offer?.to === ME) && <p className="empty">{c.tasks.some((t) => open(t) && !t.assignee) ? <>Nothing assigned to you. Pick something from <a href="#tasks/unassigned">Free tasks</a>, or ask Claude “what should I work on?”.</> : <>Nothing assigned to you, and no free tasks yet. Tell Claude what you want to build: it sets up the task for you.</>}</p>}
     </>
@@ -720,10 +715,10 @@ function freeByPhase(free: Task[], phases: Phase[]) {
 }
 
 /** A panel whose list folds away with a tap on its header; remembered per group on this device. */
-function FoldPanel({ k, id, title, count, tone, head, style, children }: { k: string; id: string; title: string; count?: number; tone?: 'accent' | 'main'; head?: ReactNode; style?: CSSProperties; children: ReactNode }) {
+function FoldPanel({ k, id, title, count, tone, head, style, className = '', children }: { k: string; id: string; title: string; count?: number; tone?: 'accent' | 'main'; head?: ReactNode; style?: CSSProperties; className?: string; children: ReactNode }) {
   const fold = useFold(k);
   return (
-    <section className="panel" aria-labelledby={id} style={style}>
+    <section className={`panel${className ? ' ' + className : ''}`} aria-labelledby={id} style={style}>
       <PanelHead id={id} title={title} count={count} tone={tone} fold={fold}>{head}</PanelHead>
       <FoldBody id={id} folded={fold[0]}>{children}</FoldBody>
     </section>
@@ -955,8 +950,7 @@ export function PRs({ main, data, sub }: Ctx) {
 /** Finished pull requests, newest first: who made it, and when it was merged (or closed without merging). */
 function PrHistory({ main, list }: { main: string; list: DonePR[] }) {
   return (
-    <section className="panel" aria-labelledby="pr-history">
-      <PanelHead id="pr-history" title="Merged and closed" />
+    <FoldPanel k="prs:history" id="pr-history" title="Merged and closed">
       {list.length ? (
         <ul className="rows">
           {list.map((pr) => (
@@ -972,7 +966,7 @@ function PrHistory({ main, list }: { main: string; list: DonePR[] }) {
           ))}
         </ul>
       ) : <p className="empty">Nothing merged yet. Finished pull requests show here.</p>}
-    </section>
+    </FoldPanel>
   );
 }
 
@@ -1171,11 +1165,10 @@ function Unphased({ c, list }: { c: Ctx; list: Task[] }) {
   const openOnes = list.filter((t) => t.state !== 'done').sort(byDue);
   if (!openOnes.length) return null;
   return (
-    <section className="panel unphased" aria-labelledby="unphased-title">
-      <PanelHead id="unphased-title" title="Not in a phase yet" count={openOnes.length} />
+    <FoldPanel k="plan:unphased" className="unphased" id="unphased-title" title="Not in a phase yet" count={openOnes.length}>
       <p className="unphased-line">{c.actor.role === 'lead' ? 'Drag a task into a phase, or open it and pick one.' : 'A lead puts these into phases.'}</p>
       <ul className="mini-cards unphased-list">{openOnes.map((t) => <li key={t.number}><MiniCard c={c} t={t} /></li>)}</ul>
-    </section>
+    </FoldPanel>
   );
 }
 
@@ -1203,14 +1196,10 @@ export function Plan(c: Ctx) {
         <a className="btn-quiet small" href={`${repoUrl()}/milestones`}><Icon name="github" size={16} />Milestones</a>
       </PageHead>
       {adding && <PhaseForm c={c} onDone={() => setAdding(false)} />}
-      <section className="panel" aria-labelledby="road-title">
-        <PanelHead id="road-title" title="Roadmap">
-          <ul className="status-key" aria-label="What the colours mean">
-            <li className="done">Done</li><li className="track">On track</li><li className="risk">At risk</li><li className="late">Late</li>
-          </ul>
-        </PanelHead>
+      <FoldPanel k="plan:roadmap" id="road-title" title="Roadmap"
+        head={<ul className="status-key" aria-label="What the colours mean"><li className="done">Done</li><li className="track">On track</li><li className="risk">At risk</li><li className="late">Late</li></ul>}>
         <PhaseSteps tasks={c.tasks} phases={c.data.phases} />
-      </section>
+      </FoldPanel>
       <div className="phase-cols">
         {phases.map((p, i) => {
           const list = c.tasks.filter((t) => t.phase === p.number).sort((a, b) => Number(a.state === 'done') - Number(b.state === 'done') || byDue(a, b));
@@ -1619,8 +1608,7 @@ export function History(c: Ctx) {
       {days.length ? days.map((d) => {
         const list = shown.filter((e) => e.when.slice(0, 10) === d);
         return (
-          <section key={d} className="panel" aria-labelledby={`day-${d}`}>
-            <PanelHead id={`day-${d}`} title={dayWord(d)} count={list.length} />
+          <FoldPanel key={d} k={`history:${d}`} id={`day-${d}`} title={dayWord(d)} count={list.length}>
             <ul className="log">
               {list.map((e) => {
                 const t = e.task ? c.tasks.find((x) => x.number === e.task) : undefined;
@@ -1634,7 +1622,7 @@ export function History(c: Ctx) {
                 );
               })}
             </ul>
-          </section>
+          </FoldPanel>
         );
       }) : <p className="empty">{who || kind !== 'all' ? 'Nothing matches. Try Everyone and Everything.' : 'Nothing has happened yet. Changes to tasks and notes show up here as the team works.'}</p>}
       {allDays.length > days.length && <button type="button" className="btn-quiet small more-btn" onClick={() => setPages((n) => n + 1)}>Show older days</button>}
