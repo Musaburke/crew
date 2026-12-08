@@ -667,7 +667,9 @@ test('round D: crew dashboard opens the hosted page only when the App is install
 test('GitHub routes reach docs/plan.md and nothing else in the repo', () => {
   assert.ok(allowed('GET', 'contents/docs/plan.md'));
   assert.ok(allowed('GET', 'contents/docs/plan.md?ref=crew-plan-jon-abc'));
-  assert.ok(allowed('PUT', 'contents/docs/plan.md'));
+  assert.ok(allowed('PUT', 'contents/docs/plan.md', { branch: 'main' }));
+  assert.ok(allowed('PUT', 'contents/docs/plan.md', { branch: 'crew-plan-jon-abc' }));
+  for (const branch of ['crew-release-v1-7-0', 'crew-settings-x', '../main', 'a b', undefined]) assert.equal(allowed('PUT', 'contents/docs/plan.md', { branch }), false, String(branch));
   assert.ok(allowed('GET', 'commits?path=docs/plan.md&per_page=30'));
   assert.ok(!allowed('GET', 'commits?path=src/secret.ts&per_page=30'));
   for (const p of ['contents/README.md', 'contents/docs/plan.md/../x', 'contents/.github/workflows/ci.yml', 'contents/docs/other.md']) assert.equal(allowed('PUT', p), false, p);
@@ -807,20 +809,22 @@ test('snapshot: main\'s check state comes from the same request', () => {
 // ---- team settings (crew.json) ----
 const ON = { issue: true, area: false, shared: true, secrets: true, tests: true };
 /** A GitHub with crew.json on main: `file` is what the contents API gives, `put` what a save answers. */
-function settingsGitHub(viewer, { file = crew, put = null, mutate } = {}) {
+function settingsGitHub(viewer, { file = crew, put = null, mutate, moved = false } = {}) {
   const data = fixture();
   data.viewer.login = viewer;
   if (mutate) mutate(data);
   const writes = [];
+  let failed = false;
   return {
     writes,
     gh: {
       graphql: async () => data,
       rest: async (method, path, body) => {
-        if (method === 'GET' && path.startsWith('contents/crew.json')) return { sha: 'abc', content: Buffer.from(file).toString('base64') };
+        // moved: a teammate's save landed just before ours, so after GitHub refuses, main has a new version.
+        if (method === 'GET' && path.startsWith('contents/crew.json')) return { sha: moved && failed ? 'def' : 'abc', content: Buffer.from(file).toString('base64') };
         if (method === 'GET' && path.startsWith('git/ref/heads/')) return { object: { sha: 'head1' } };
         writes.push([method, path, body]);
-        if (put && method === 'PUT') throw put;
+        if (put && method === 'PUT') { failed = true; throw put; }
         return { number: 55 };
       },
     },
@@ -830,8 +834,10 @@ const sent = (w) => JSON.parse(Buffer.from(w[2].content, 'base64').toString());
 
 test('crew.json is reachable for reading and saving, and no other repo file is', () => {
   assert.ok(allowed('GET', 'contents/crew.json?ref=main'));
-  assert.ok(allowed('PUT', 'contents/crew.json'));
-  for (const p of ['contents/crew.json.bak', 'contents/x/crew.json', 'contents/crew.json/../package.json']) assert.equal(allowed('PUT', p), false, p);
+  assert.ok(allowed('PUT', 'contents/crew.json', { branch: 'main' }));
+  assert.ok(allowed('PUT', 'contents/crew.json', { branch: 'crew-settings-ana-x' }));
+  assert.equal(allowed('PUT', 'contents/crew.json', { branch: 'crew-plan-x' }), false);
+  for (const p of ['contents/crew.json.bak', 'contents/x/crew.json', 'contents/crew.json/../package.json']) assert.equal(allowed('PUT', p, { branch: 'main' }), false, p);
   assert.equal(allowed('DELETE', 'contents/crew.json'), false);
   assert.ok(allowed('POST', 'git/refs', { ref: 'refs/heads/crew-settings-ana-abc', sha: 'x' }));
   assert.equal(allowed('POST', 'git/refs', { ref: 'refs/heads/main', sha: 'x' }), false);
@@ -908,7 +914,7 @@ test('turning a check off asks first; a protected main gets a pull request inste
   assert.match(out.error, /no longer be checked for no secrets/);
   assert.equal(writes.length, 0);
 
-  ({ gh, writes } = settingsGitHub('ana', { put: new GitHubError('protected', 409) }));
+  ({ gh, writes } = settingsGitHub('ana', { put: new GitHubError('conflict', 409), moved: true }));
   await assert.rejects(perform(gh, repo, { name: 'setSettings', settings: off }, { confirmed: true }), /changed crew.json/, 'a conflicting save on main is refused, not retried on a branch');
   assert.equal(writes.filter((w) => w[1] === 'git/refs').length, 0);
 
@@ -1090,4 +1096,35 @@ test('go live: parseAction takes a version and nothing else', () => {
   assert.deepEqual(parseAction({ name: 'goLive', version: 'v1.7.0' }), { name: 'goLive', version: '1.7.0' });
   assert.equal(parseAction({ name: 'goLive', version: '1.7' }), null);
   assert.equal(parseAction({ name: 'goLive', version: '1.7.0; rm' }), null);
+});
+
+test('a plan save never overwrites a teammate\'s: checked before, and after GitHub refuses', async () => {
+  const mk = ({ onMain = '# Theirs\n', putFails = null, movesOnFail = false } = {}) => {
+    const calls = [];
+    let failed = false;
+    return { calls, gh: { async graphql() {}, async rest(method, path, body) {
+      calls.push([method, path, body]);
+      if (!allowed(method, path, body)) throw new GitHubError('blocked', 0);
+      if (method === 'GET' && path.startsWith('contents/')) return { sha: movesOnFail && failed ? 'new' : 'old', content: Buffer.from(onMain).toString('base64') };
+      if (method === 'PUT' && putFails && body.branch === 'main') { failed = true; throw putFails; }
+      if (method === 'GET' && path.startsWith('git/ref/')) return { object: { sha: 'head' } };
+      if (method === 'POST' && path === 'pulls') return { number: 31 };
+      return {};
+    } } };
+  };
+  // main changed since the editor opened: refused, nothing written.
+  let { gh, calls } = mk();
+  await assert.rejects(savePlan(gh, 'main', '# Mine\n', 'jon', 1, '# Before\n'), /Someone changed the plan/);
+  assert.equal(calls.filter(([m]) => m !== 'GET').length, 0);
+  // Same as expected: saved with the version it read.
+  ({ gh, calls } = mk({ onMain: '# Before\n' }));
+  await savePlan(gh, 'main', '# Mine\n', 'jon', 1, '# Before\n');
+  assert.equal(calls.find(([m]) => m === 'PUT')[2].sha, 'old');
+  // A save lands between our read and our write: GitHub refuses (409), main moved, so no PR that would undo theirs.
+  ({ gh, calls } = mk({ onMain: '# Before\n', putFails: new GitHubError('conflict', 409), movesOnFail: true }));
+  await assert.rejects(savePlan(gh, 'main', '# Mine\n', 'jon', 1, '# Before\n'), /Someone changed the plan/);
+  assert.equal(calls.some(([, p]) => p === 'pulls' || p === 'git/refs'), false);
+  // Protected main (refused, but main didn't move): a pull request, as before.
+  ({ gh, calls } = mk({ onMain: '# Before\n', putFails: new GitHubError('protected', 409) }));
+  assert.deepEqual(await savePlan(gh, 'main', '# Mine\n', 'jon', 1, '# Before\n'), { pr: 31 });
 });
