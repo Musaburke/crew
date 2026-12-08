@@ -8,7 +8,7 @@ import { appJwt } from './jwt';
 import { snapCache, remember } from './cache';
 import { Live, Refresher } from './live';
 import { MAX_SESSION, UA, refreshSession, tokenFrom } from './auth';
-import { memo, readState, tokenKey } from './refresh';
+import { readState, tokenKey } from './refresh';
 import { signed, repoOf, readCapped } from './webhook';
 
 export { Live, Refresher };
@@ -85,16 +85,16 @@ async function session(req: Request, env: Env): Promise<{ s: Session; set?: stri
   if (!s || now - s.s > MAX_SESSION) return null;
   if (s.e - now > 300) return { s };
   if (!s.r || s.re < now) return null;
-  // One refresh per refresh token, shared by every tab asking at once (refresh.ts): the token is single use.
-  const key = await tokenKey(s.r);
-  const sealed = await refreshing(key, async () => {
-    if (env.REFRESH) { try { return await env.REFRESH.get(env.REFRESH.idFromName(key)).refresh(readCookie(req, COOKIE)); } catch { /* fall back below */ } }
-    return refreshSession(env, s);
-  });
+  // One refresh per refresh token, shared by every tab asking at once: the token is single use. The Refresher Durable
+  // Object (one per token, refresh.ts) does the sharing. Never a promise shared between this Worker's requests:
+  // Cloudflare ties I/O to the request that started it (docs/notes.md), so a second tab could hang or be signed out.
+  let sealed: string | null = null;
+  let viaObject = false;
+  if (env.REFRESH) { try { sealed = await env.REFRESH.get(env.REFRESH.idFromName(await tokenKey(s.r))).refresh(readCookie(req, COOKIE)); viaObject = true; } catch { /* done in place below */ } }
+  if (!viaObject) sealed = await refreshSession(env, s);
   const next = sealed ? await unseal(env.SESSION_KEY, sealed) : null;
   return next ? { s: next, set: cookie(COOKIE, sealed!, MAX_SESSION) } : null;
 }
-const refreshing = memo<string | null>();
 
 // Finished snapshots only: see cache.ts for why an unfinished read is never shared between requests.
 const snaps = snapCache<any>();
