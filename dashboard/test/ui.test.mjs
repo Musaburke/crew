@@ -730,6 +730,22 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- an empty written plan says what a good one covers ---
+{
+  const { page, ctx, errors } = await fresh('#plan');
+  await page.click('.view-as'); await page.click('.listbox li:has-text("Jon")'); await page.waitForTimeout(300);
+  await page.click('.plan-doc-links button:has-text("Edit")');
+  await page.fill('#plan-text', '');
+  check('plan: the editor outline names who does what', ((await page.locator('#plan-text').getAttribute('placeholder')) || '').includes('## Who does what'));
+  await page.click('form.task-card button:has-text("Save plan")');
+  await page.waitForTimeout(300);
+  const hint = (await page.locator('.plan-hint').textContent().catch(() => '')) || '';
+  check('plan: empty plan suggests goals, who does what, deadlines', hint.includes('The goal') && hint.includes('Who does what') && hint.includes('Phases and deadlines'), hint);
+  check('plan: the hint is in italics', (await page.locator('.plan-hint').evaluate((e) => getComputedStyle(e).fontStyle)) === 'italic');
+  check('no page errors (empty plan)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
 // --- Go live is crew's own: a sample team (or any team) never sees it, not even its lead ---
 {
   const { page, ctx } = await fresh('#overview');

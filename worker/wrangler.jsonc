@@ -23,7 +23,8 @@
     { "name": "API_LIMIT", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } }
   ],
   // Live updates (src/live.ts): one room per repo. Secret: WEBHOOK_SECRET, the same one set on the GitHub App.
-  "durable_objects": { "bindings": [{ "name": "LIVE", "class_name": "Live" }] },
-  "migrations": [{ "tag": "live-v1", "new_sqlite_classes": ["Live"] }],
+  // Refresh (src/refresh.ts): one per GitHub refresh token, so two tabs never spend the same single-use token.
+  "durable_objects": { "bindings": [{ "name": "LIVE", "class_name": "Live" }, { "name": "REFRESH", "class_name": "Refresher" }] },
+  "migrations": [{ "tag": "live-v1", "new_sqlite_classes": ["Live"] }, { "tag": "refresh-v1", "new_sqlite_classes": ["Refresher"] }],
   "observability": { "enabled": true, "head_sampling_rate": 0.1 }
 }

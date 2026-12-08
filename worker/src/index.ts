@@ -5,11 +5,13 @@
 import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt, cleanTag } from '../../core/server';
 import { seal, unseal, type Session } from './session';
 import { appJwt } from './jwt';
-import { snapCache } from './cache';
-import { Live } from './live';
-import { signed, repoOf } from './webhook';
+import { snapCache, remember } from './cache';
+import { Live, Refresher } from './live';
+import { MAX_SESSION, UA, refreshSession, tokenFrom } from './auth';
+import { memo, readState, tokenKey } from './refresh';
+import { signed, repoOf, readCapped } from './webhook';
 
-export { Live };
+export { Live, Refresher };
 
 export interface Env {
   ASSETS: Fetcher;
@@ -23,9 +25,14 @@ export interface Env {
   SESSION_KEY: string;
   /** Live updates (live.ts): one room per repo, and the secret GitHub signs its webhooks with. */
   LIVE?: DurableObjectNamespace<Live>;
+  /** One refresh per GitHub refresh token, across every Worker instance (refresh.ts). */
+  REFRESH?: DurableObjectNamespace<Refresher>;
   WEBHOOK_SECRET?: string;
 }
 
+// Styles allow 'unsafe-inline': React sets style={} on elements (bar widths, colours), which CSP counts as inline style.
+// Scripts don't: script-src falls back to default-src 'self', so injected script can't run. Inline style alone can
+// restyle the page but not read or send anything (connect-src and form-action stay locked).
 const CSP = "default-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const SECURITY: Record<string, string> = {
   'content-security-policy': CSP,
@@ -39,9 +46,6 @@ const SECURITY: Record<string, string> = {
 const COOKIE = '__Host-crew';
 const STATE = '__Host-crew-state';
 const REPO_RE = /^([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})$/;
-const UA = 'crew-dashboard';
-// Hosted: a 30-day cap on a sign-in, however often GitHub refreshes the token underneath.
-const MAX_SESSION = 30 * 86400;
 
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...SECURITY, ...extra } });
@@ -59,6 +63,8 @@ function readCookie(req: Request, name: string): string {
   return '';
 }
 const ip = (req: Request) => req.headers.get('cf-connecting-ip') || 'unknown';
+// Fails open on purpose: if Cloudflare's rate limiter is missing or errors, requests go through rather than everyone
+// being locked out. It only slows abuse down; GitHub's own limits and the person's token still apply to every call.
 async function limited(lim: Env['AUTH_LIMIT'], key: string) {
   if (!lim) return false;
   try { return !(await lim.limit({ key })).success; } catch { return false; }
@@ -66,18 +72,6 @@ async function limited(lim: Env['AUTH_LIMIT'], key: string) {
 const randomHex = (n: number) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
 const parseRepo = (v: string | null) => { const m = REPO_RE.exec(v || ''); return m ? { owner: m[1], name: m[2] } : null; };
 
-/** GitHub's OAuth endpoints for the App: a code or a refresh token, swapped for a user token. */
-async function tokenFrom(env: Env, params: Record<string, string>): Promise<Session | null> {
-  const res = await fetch('https://github.com/login/oauth/access_token', {
-    method: 'POST',
-    headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': UA },
-    body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, ...params }),
-  });
-  const t: any = await res.json().catch(() => null);
-  if (!res.ok || !t?.access_token) return null;
-  const now = Math.floor(Date.now() / 1000);
-  return { a: t.access_token, r: t.refresh_token || '', e: t.expires_in ? now + Number(t.expires_in) : now + 8 * 3600, re: t.refresh_token_expires_in ? now + Number(t.refresh_token_expires_in) : now + MAX_SESSION, l: '', s: now };
-}
 const ghUser = async (token: string, path: string) => {
   const res = await fetch(`https://api.github.com${path}`, { headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': UA } });
   if (!res.ok) throw new GitHubError(res.status === 401 ? 'Your GitHub sign-in has expired.' : 'GitHub did not answer. Try again in a moment.', res.status);
@@ -91,17 +85,24 @@ async function session(req: Request, env: Env): Promise<{ s: Session; set?: stri
   if (!s || now - s.s > MAX_SESSION) return null;
   if (s.e - now > 300) return { s };
   if (!s.r || s.re < now) return null;
-  const fresh = await tokenFrom(env, { grant_type: 'refresh_token', refresh_token: s.r });
-  if (!fresh) return null;
-  const next = { ...fresh, l: s.l, s: s.s };
-  return { s: next, set: cookie(COOKIE, await seal(env.SESSION_KEY, next), MAX_SESSION) };
+  // One refresh per refresh token, shared by every tab asking at once (refresh.ts): the token is single use.
+  const key = await tokenKey(s.r);
+  const sealed = await refreshing(key, async () => {
+    if (env.REFRESH) { try { return await env.REFRESH.get(env.REFRESH.idFromName(key)).refresh(readCookie(req, COOKIE)); } catch { /* fall back below */ } }
+    return refreshSession(env, s);
+  });
+  const next = sealed ? await unseal(env.SESSION_KEY, sealed) : null;
+  return next ? { s: next, set: cookie(COOKIE, sealed!, MAX_SESSION) } : null;
 }
+const refreshing = memo<string | null>();
 
 // Finished snapshots only: see cache.ts for why an unfinished read is never shared between requests.
 const snaps = snapCache<any>();
 const cachedRead = (key: string, gh: ReturnType<typeof github>, repo: { owner: string; name: string }, fresh = false) =>
   snaps.get(key, () => { const at = Date.now(); return readSnapshot(gh, repo).then((r: any) => ({ ...r, at })); }, fresh);
+// Capped, so asking about many made-up repos can't grow the worker's memory without end.
 const installs = new Map<string, { at: number; v: boolean }>();
+const MAX_INSTALLS = 2000;
 
 async function api(req: Request, env: Env, url: URL): Promise<Response> {
   // Only this page may call: a custom header (other sites can't send it without asking first) and, when the browser
@@ -125,7 +126,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     if (hit && Date.now() - hit.at < (hit.v ? 300000 : 30000)) return json({ installed: hit.v });
     const res = await fetch(`https://api.github.com/repos/${repo.owner}/${repo.name}/installation`, { headers: { authorization: `Bearer ${await appJwt(env.GITHUB_APP_ID, env.GITHUB_APP_KEY)}`, accept: 'application/vnd.github+json', 'user-agent': UA } });
     const v = res.ok;
-    installs.set(k, { at: Date.now(), v });
+    remember(installs, k, { at: Date.now(), v }, MAX_INSTALLS);
     return json({ installed: v });
   }
 
@@ -159,9 +160,10 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     if (url.pathname === '/api/plan/history' && req.method === 'GET') return json({ versions: await planHistory(gh) }, 200, extra);
     if (url.pathname === '/api/plan/version' && req.method === 'GET') return json({ text: await planAt(gh, url.searchParams.get('sha') || '') }, 200, extra);
     if (url.pathname === '/api/action' && req.method === 'POST') {
-      const len = Number(req.headers.get('content-length') || 0);
-      if (len > 64 * 1024) return json({ ok: false, error: 'That change is too big.' }, 413, extra);
-      const body: any = await req.json().catch(() => null);
+      const raw = await readCapped(req.body, 64 * 1024);
+      if (!raw) return json({ ok: false, error: 'That change is too big.' }, 413, extra);
+      let body: any = null;
+      try { body = JSON.parse(new TextDecoder().decode(raw)); } catch { /* not understood, below */ }
       const action = parseAction(body?.action);
       if (!action) return json({ ok: false, error: 'That change wasn’t understood.' }, 400, extra);
       const cached = snaps.peek(key);
@@ -207,7 +209,7 @@ async function auth(req: Request, env: Env, url: URL): Promise<Response> {
   }
 
   if (url.pathname === '/auth/callback') {
-    const [want, backRaw = ''] = readCookie(req, STATE).split('.');
+    const [want, backRaw] = readState(readCookie(req, STATE));
     const clear = cookie(STATE, '', 0);
     const code = url.searchParams.get('code') || '';
     const given = url.searchParams.get('state') || '';
@@ -263,7 +265,8 @@ const BOARD_EVENTS = new Set(['issues', 'issue_comment', 'pull_request', 'pull_r
 async function webhook(req: Request, env: Env): Promise<Response> {
   if (!env.LIVE || !env.WEBHOOK_SECRET) return new Response('Live updates are off.', { status: 503, headers: SECURITY });
   if (Number(req.headers.get('content-length') || 0) > 25 * 1024 * 1024) return new Response('Too big.', { status: 413, headers: SECURITY });
-  const body = await req.arrayBuffer();
+  const body = await readCapped(req.body, 25 * 1024 * 1024); // GitHub's own cap; chunked bodies have no length header
+  if (!body) return new Response('Too big.', { status: 413, headers: SECURITY });
   if (!(await signed(env.WEBHOOK_SECRET, body, req.headers.get('x-hub-signature-256')))) return new Response('Bad signature.', { status: 401, headers: SECURITY });
   let payload: unknown = null;
   try { payload = JSON.parse(new TextDecoder().decode(body)); } catch { return new Response('Not JSON.', { status: 400, headers: SECURITY }); }

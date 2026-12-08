@@ -19,6 +19,13 @@ export function decide(input, ctx) {
       const hit = shellWrite(cmd, ctx.root, input.cwd || ctx.root);
       if (hit) return deny(`You are on ${main}, and this command changes ${hit}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
     }
+    // A branch switch earlier in the same command: the branch read above is stale for everything after it, so
+    // "git switch main && git commit" can't slip past. Later commits, pushes without an explicit branch, and file
+    // writes wait for a command of their own, where the branch is read again.
+    const moved = SWITCHED;
+    let switched = false;
+    const later = 'Switch branches in a command of its own first, then run the rest, so crew can check which branch it lands on.';
+    if (ctx.root && switchesBranch(cmd) && shellWrite(cmd, ctx.root, input.cwd || ctx.root)) return deny(`This command switches branch and then changes files. ${later}`);
     // Look at each simple command on its own, so "git status && echo -f" never trips the force check.
     for (const part of cmd.split(/&&|\|\||;|\||\n/)) {
       if (ctx.skip?.has(part)) continue; // a git command that runs in another repo: judged there
@@ -26,6 +33,8 @@ export function decide(input, ctx) {
       const c = part.replace(/['"]/g, ' ').trim();
       if (!/\bgit\b/.test(c)) continue;
       const sub = gitSub(part.trim());
+      if (moved.test(sub || '') && !/\s--(\s|$)/.test(c)) { switched = true; continue; }
+      if (switched && ['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am', 'pull'].includes(sub)) return deny(`This command switches branch and then runs git ${sub}. ${later}`);
       if (sub === 'push') {
         if (/--force(?!-with-lease|-if-includes)\b|--force$|\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)|\s\+\S/.test(c))
           return deny('No force-push. To rewrite your own branch use --force-with-lease, and never on a branch someone else uses.');
@@ -40,6 +49,8 @@ export function decide(input, ctx) {
         // No refspec given: git pushes to @{push}, which can be main (push.default=upstream with main as upstream).
         if (targets.length <= 1 && ctx.pushDest && ctx.pushDest.replace(/^[^/]+\//, '') === main)
           return deny(`This branch pushes to ${main} by default. Push to your own branch: git push -u origin HEAD:<your-branch>.`);
+        // No refspec, or a bare HEAD, pushes whatever branch the switch landed on: main, maybe.
+        if (switched && (targets.length <= 1 || targets.slice(1).some((w) => /^\+?HEAD$/.test(w)))) return deny(`This command switches branch and then pushes without naming the branch. ${later}`);
         if (onMain) return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
       }
       if (onMain && ['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am'].includes(sub) && !/--ff-only/.test(c))
@@ -97,6 +108,12 @@ export function shellWords(s) {
 }
 
 const isGit = (w) => w === 'git' || /[\\/]git(\.exe)?$/.test(w);
+/** git subcommands that change which branch HEAD is on. */
+const SWITCHED = /^(checkout|switch)$/;
+/** Does any part of this command switch branch (not "git checkout -- file", which only restores files)? */
+export function switchesBranch(cmd) {
+  return String(cmd).split(/&&|\|\||;|\||\n/).some((p) => SWITCHED.test(gitSub(p.trim()) || '') && !/\s--(\s|$)/.test(p.replace(/['"]/g, ' ')));
+}
 
 /** The git subcommand in a simple command ("git -C x log --grep commit" gives "log"), or null. Shell words first
  * (git -C "a b" commit), then the quote-stripped words, so a git command inside sh -c '...' still reads as itself. */

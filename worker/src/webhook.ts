@@ -17,3 +17,23 @@ export function repoOf(payload: unknown): string | null {
   const name = (payload as { repository?: { full_name?: unknown } })?.repository?.full_name;
   return typeof name === 'string' && /^[\w.-]{1,39}\/[\w.-]{1,100}$/.test(name) ? name.toLowerCase() : null;
 }
+
+/** A request body, read only up to `max` bytes: a chunked body has no Content-Length, so the size is checked as it
+ * arrives, never after the whole thing is in memory. null when it's too big. */
+export async function readCapped(body: ReadableStream<Uint8Array> | null, max: number): Promise<ArrayBuffer | null> {
+  if (!body) return new ArrayBuffer(0);
+  const reader = body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) { await reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.byteLength; }
+  return out.buffer;
+}
