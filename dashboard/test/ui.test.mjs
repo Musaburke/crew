@@ -29,7 +29,7 @@ const fresh = async (hash = '', query = '', w = 1440) => {
   return { page, ctx, errors };
 };
 const toast = (page) => page.locator('.toast span').first().textContent({ timeout: 3000 }).catch(() => '');
-const section = (page, name) => page.locator('section.panel', { has: page.locator(`h2:text-is("${name}")`) });
+const section = (page, name) => page.locator('section.panel', { has: page.locator(`h2:text-is("${name}"), h2 > .fold-btn:text-is("${name}")`) });
 
 // --- member (Amira) ---
 {
@@ -823,6 +823,55 @@ for (const w of [1440, 390, 700]) {
   check('update: reloads once free', loads === 1, String(loads));
   check('update: says crew updated', (await toast(page)).includes('crew updated'), await toast(page));
   check('no page errors (update)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- groups fold with a tap on their header, and stay folded after a reload ---
+{
+  const { page, ctx, errors } = await fresh('#tasks');
+  const head = page.locator('#t-jon .fold-btn');
+  check('fold: a person group starts open', (await head.getAttribute('aria-expanded')) === 'true');
+  await head.click();
+  check('fold: a tap folds it and hides its tasks', (await head.getAttribute('aria-expanded')) === 'false' && await page.locator('#t-jon-body').isHidden());
+  check('fold: other groups stay open', await page.locator('#t-amira-body').isVisible());
+  await page.reload(); await page.waitForTimeout(500);
+  check('fold: still folded after a reload', (await page.locator('#t-jon .fold-btn').getAttribute('aria-expanded')) === 'false');
+  await page.keyboard.press('Tab');
+  await page.locator('#t-jon .fold-btn').focus(); await page.keyboard.press('Enter');
+  check('fold: Enter opens it again', await page.locator('#t-jon-body').isVisible());
+  await page.goto(`${URL}#tasks/unassigned`); await page.waitForTimeout(400);
+  const ph = page.locator('.phase-group .fold-btn').first();
+  await ph.click();
+  check('fold: a free-tasks phase folds', await page.locator(`#${await ph.getAttribute('aria-controls')}`).isHidden());
+  await page.goto(`${URL}#tasks/done`); await page.waitForTimeout(400);
+  await page.locator('#t-done .fold-btn').click();
+  check('fold: Done folds', await page.locator('#t-done-body').isHidden());
+  await page.goto(`${URL}#prs`); await page.waitForTimeout(400);
+  check('fold: pull request groups fold too', await page.locator('.panel-head .fold-btn').count() >= 4);
+  check('no page errors (fold)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// --- a phase always has a deadline: no "No deadline", and a missing one is marked red at the field ---
+{
+  const { page, ctx, errors } = await fresh('#plan');
+  await page.click('.view-as');
+  await page.click('.listbox li:has-text("Jon")');
+  await page.waitForTimeout(300);
+  await page.click('button:has-text("Add a phase")');
+  await page.locator('form.task-card input').first().fill('Polish');
+  await page.click('form.task-card button:has-text("Add phase")');
+  check('phase deadline: missing one is marked at the field', (await page.locator('form.task-card .field-btn.date[aria-invalid="true"]').count()) === 1);
+  check('phase deadline: says why, in red', (await page.locator('form.task-card .field-error').textContent())?.includes('needs a deadline'));
+  await page.click('form.task-card .field-btn.date');
+  check('phase deadline: no "No deadline" button', (await page.locator('.cal button.clear, [role="dialog"] button:has-text("No deadline")').count()) === 0);
+  check('no page errors (phase deadline)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+{
+  const { page, ctx } = await fresh('#tasks');
+  await page.click('#task-14 .field-btn.date');
+  check('task due date: still has "No deadline"', (await page.locator('button:has-text("No deadline")').count()) === 1);
   await ctx.close();
 }
 

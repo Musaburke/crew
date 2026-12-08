@@ -438,3 +438,16 @@ test('report: scrub takes out paths, emails, secrets and known names; the issue 
   assert.equal(sent[0], 'https://h.example/api/report');
   await assert.rejects(sendAnonymous('https://h.example', {}, async () => new Response(JSON.stringify({ error: 'Too many reports' }), { status: 429 })), /Too many reports/);
 });
+
+test('guard: cp, ln and install write only their destination; mv and rm change every file they name', async () => {
+  const { shellWrite } = await import('../scripts/guard.mjs');
+  const path = await import('node:path');
+  const root = path.resolve('/work/repo');
+  for (const c of ['cp plugin/server/core.mjs /tmp/x.mjs', 'cp -r src /tmp/copy', 'ln -s README.md /tmp/r', 'cp a.txt $S/b.txt', 'cp a.txt ${TMPDIR}/b', 'install -m 644 a.txt /usr/local/x', 'cp -t /tmp a.txt b.txt'])
+    assert.equal(shellWrite(c, root, root), null, c);
+  assert.equal(shellWrite('cp /tmp/x a.txt', root, root), 'a.txt');
+  assert.equal(shellWrite('cp -t docs /tmp/a /tmp/b', root, root), 'docs');
+  assert.equal(shellWrite('cp --target-directory=docs /tmp/a', root, root), 'docs');
+  assert.equal(shellWrite('mv a.txt /tmp/a', root, root), 'a.txt', 'mv takes the file away');
+  assert.equal(shellWrite('rm -rf site', root, root), 'site');
+});

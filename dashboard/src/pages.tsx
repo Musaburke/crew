@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
 import { andList, can, heirOf, LEVELS, levelRank, levelWord, type Level, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Release, type Settings, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
@@ -11,7 +11,7 @@ import { GoLive } from './GoLive';
 import { Markdown } from './Markdown';
 import { useModal } from './useModal';
 import { store } from './store';
-import { agoWord, Avatar, checkWord, isNew, taskNo, colourOf, daysUntil, dueTone, dueWord, firstName, ME, nameOf, notesForMe, PageHead, PanelHead, repoUrl, stateWords } from './shared';
+import { agoWord, Avatar, checkWord, isNew, taskNo, colourOf, daysUntil, dueTone, dueWord, firstName, ME, nameOf, notesForMe, PageHead, PanelHead, FoldBody, FoldHead, useFold, repoUrl, stateWords } from './shared';
 
 export type Go = (route: string, opts?: { replace?: boolean }) => void;
 /** The repo's data. Sample data in /demo; GitHub's in the real dashboard. Pages never read the demo file directly. */
@@ -718,6 +718,26 @@ function freeByPhase(free: Task[], phases: Phase[]) {
   return groups.filter((g) => g.tasks.length);
 }
 
+/** A panel whose list folds away with a tap on its header; remembered per group on this device. */
+function FoldPanel({ k, id, title, count, tone, head, style, children }: { k: string; id: string; title: string; count?: number; tone?: 'accent' | 'main'; head?: ReactNode; style?: CSSProperties; children: ReactNode }) {
+  const fold = useFold(k);
+  return (
+    <section className="panel" aria-labelledby={id} style={style}>
+      <PanelHead id={id} title={title} count={count} tone={tone} fold={fold}>{head}</PanelHead>
+      <FoldBody id={id} folded={fold[0]}>{children}</FoldBody>
+    </section>
+  );
+}
+function PhaseGroup({ k, id, title, children }: { k: string; id: string; title: ReactNode; children: ReactNode }) {
+  const fold = useFold(k);
+  return (
+    <div className="phase-group">
+      <FoldHead id={id} fold={fold}>{title}</FoldHead>
+      <FoldBody id={id} folded={fold[0]}>{children}</FoldBody>
+    </div>
+  );
+}
+
 export function Tasks(c: Ctx) {
   const tab = c.sub === 'unassigned' ? 'unassigned' : c.sub === 'done' ? 'done' : 'everyone';
   const [adding, setAdding] = useState(false);
@@ -755,20 +775,17 @@ export function Tasks(c: Ctx) {
         const list = active.filter((t) => t.assignee === p.login).sort(byDue);
         if (filtering && !list.length) return null;
         return (
-          <section key={p.login} className="panel" aria-labelledby={`t-${p.login}`} style={{ ['--c' as string]: colourOf(p.login, c.main) }}>
-            <PanelHead id={`t-${p.login}`} title={p.login === ME ? `${p.name} (you)` : p.name} count={list.length}>
-              {p.role === 'lead' && <span className="role-tag">Lead</span>}
-            </PanelHead>
+          <FoldPanel key={p.login} k={`tasks:person:${p.login}`} id={`t-${p.login}`} title={p.login === ME ? `${p.name} (you)` : p.name} count={list.length}
+            head={p.role === 'lead' ? <span className="role-tag">Lead</span> : undefined} style={{ ['--c' as string]: colourOf(p.login, c.main) }}>
             {list.length ? <ul className="rows tasks">{list.map((t) => <TaskItem key={t.number} t={t} c={c} showWho={false} />)}</ul> : <p className="empty">Nothing assigned.</p>}
-          </section>
+          </FoldPanel>
         );
       })}
       {tab === 'everyone' && others.length > 0 && (
-        <section className="panel" aria-labelledby="t-others">
-          <PanelHead id="t-others" title="Others" count={others.length} />
+        <FoldPanel k="tasks:others" id="t-others" title="Others" count={others.length}>
           <p className="panel-note">People who aren’t on the team list, such as someone who left. A lead can reassign their tasks.</p>
           <ul className="rows tasks">{others.map((t) => <TaskItem key={t.number} t={t} c={c} />)}</ul>
-        </section>
+        </FoldPanel>
       )}
       {tab === 'everyone' && filtering && active.length - free.length === 0 && <p className="empty">No task matches. Try clearing the filters.</p>}
       {tab === 'unassigned' && (
@@ -776,21 +793,19 @@ export function Tasks(c: Ctx) {
           <PanelHead id="t-un" title="Free to pick up" count={free.length} />
           <p className="panel-note">{c.actor.role === 'lead' ? 'Give one to someone, or start it in Claude with the command.' : 'Take one here, or start it in Claude with the command.'}</p>
           {free.length ? freeByPhase(free, c.data.phases).map((g) => (
-            <div key={g.key} className="phase-group">
-              <h3>{g.title}{g.due && <span> · {daysUntil(g.due) < 0 ? 'deadline passed' : dueWord(g.due).replace('Due', 'deadline')}</span>}</h3>
+            <PhaseGroup key={g.key} k={`tasks:free:${g.key}`} id={`t-free-${g.key}`} title={<>{g.title}<span className="pill">{g.tasks.length}</span>{g.due && <span> · {daysUntil(g.due) < 0 ? 'deadline passed' : dueWord(g.due).replace('Due', 'deadline')}</span>}</>}>
               <ul className="rows tasks">
                 {g.tasks.map((t) => <TaskItem key={t.number} t={t} c={c} extra={isNew(t) ? undefined : <CopyCmd text={`Start #${t.number} with crew`} />} />)}
               </ul>
-            </div>
+            </PhaseGroup>
           )) : <p className="empty">{filtering ? 'No free task matches.' : 'Every task has someone.'}</p>}
         </section>
       )}
       {tab === 'done' && (
-        <section className="panel" aria-labelledby="t-done">
-          <PanelHead id="t-done" title={older ? 'Done' : `Done in the last ${RECENT_DAYS} days`} count={doneShown.length} />
+        <FoldPanel k="tasks:done" id="t-done" title={older ? 'Done' : `Done in the last ${RECENT_DAYS} days`} count={doneShown.length}>
           {doneShown.length ? <ul className="rows tasks">{doneShown.map((t) => <TaskItem key={t.number} t={t} c={c} controls={false} />)}</ul> : <p className="empty">Nothing finished lately.</p>}
           {doneAll.length > doneShown.length && <button type="button" className="link-btn more-btn" onClick={() => setOlder(true)}>Show {doneAll.length - doneShown.length} older</button>}
-        </section>
+        </FoldPanel>
       )}
       {!c.live && <p className="demo-note">Sample data: changes stay in this tab.</p>}
     </>
@@ -821,8 +836,7 @@ export function PRs({ main, data, sub }: Ctx) {
         <a href="#prs/history" aria-current={history ? 'page' : undefined}>History <span className="pill">{data.donePrs.length}</span></a>
       </nav>
       {history ? <PrHistory main={main} list={data.donePrs} /> : groups.map(([title, list, empty], i) => (
-        <section key={title} className="panel" aria-labelledby={`pr-${i}`}>
-          <PanelHead id={`pr-${i}`} title={title} count={list.length} tone={i === 0 && list.length ? 'accent' : undefined} />
+        <FoldPanel key={title} k={`prs:${title}`} id={`pr-${i}`} title={title} count={list.length} tone={i === 0 && list.length ? 'accent' : undefined}>
           {list.length ? (
             <ul className="rows">
               {list.map((pr) => (
@@ -838,7 +852,7 @@ export function PRs({ main, data, sub }: Ctx) {
               ))}
             </ul>
           ) : <p className="empty">{empty}</p>}
-        </section>
+        </FoldPanel>
       ))}
     </>
   );
@@ -914,10 +928,12 @@ function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => 
   const [due, setDueV] = useState<string | null>(phase?.due || null);
   const [goal, setGoal] = useState(phase?.goal || '');
   const [error, setError] = useState('');
+  const [missing, setMissing] = useState<'' | 'title' | 'due'>('');
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) { setError('Give the phase a name.'); return; }
-    if (!due) { setError('Pick a deadline.'); return; }
+    // A missing field is marked where it is, in red, not only in a line at the bottom.
+    if (!title.trim()) { setMissing('title'); setError(''); return; }
+    if (!due) { setMissing('due'); setError(''); return; }
     const err = phase
       ? c.act({ name: 'editPhase', n: phase.number, title, due, goal }, undefined, { quiet: true })
       : c.act({ name: 'createPhase', title, due, goal }, undefined, { quiet: true });
@@ -932,8 +948,10 @@ function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => 
         <button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button>
         <button className="btn small" type="submit">{phase ? 'Save' : 'Add phase'}</button>
       </>}>
-      <label className="labelled"><span>Name <Req /></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="For example: First working version" autoFocus required aria-required="true" /></label>
-      <div className="labelled"><span>Deadline <Req /></span><DatePicker label="Deadline" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v).replace('Due', 'Deadline') : 'Pick a date')} onChange={(v) => { setDueV(v); setError(''); }} /></div>
+      <label className="labelled"><span>Name <Req /></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); if (missing === 'title') setMissing(''); }} maxLength={TITLE_MAX} placeholder="For example: First working version" autoFocus required aria-required="true" aria-invalid={missing === 'title' || undefined} aria-describedby={missing === 'title' ? 'phase-title-missing' : undefined} />
+        {missing === 'title' && <span className="field-error" id="phase-title-missing" role="alert">Give the phase a name.</span>}</label>
+      <div className="labelled"><span>Deadline <Req /></span><DatePicker required invalid={missing === 'due'} label="Deadline" value={due} today={store.snap.today} display={(v) => (v ? dueWord(v).replace('Due', 'Deadline') : 'Pick a date')} onChange={(v) => { setDueV(v); setError(''); if (missing === 'due') setMissing(''); }} />
+        {missing === 'due' && <span className="field-error" role="alert">Every phase needs a deadline: it's when the phase's goal should be done.</span>}</div>
       <label className="labelled"><span>Goal <Opt /></span><textarea className="text-field" rows={2} value={goal} onChange={(e) => setGoal(e.target.value)} maxLength={GOAL_MAX} placeholder="What is true when this phase is done?" /></label>
       <p className="task-card-note">Phases run one after another. Each one starts when the one before it ends.</p>
       {error && <p className="form-error" role="alert">{error}</p>}
