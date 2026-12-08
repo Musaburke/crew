@@ -725,6 +725,36 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- settings: members see them locked; a lead saves, and turning a check off asks first ---
+{
+  const { page, ctx, errors } = await fresh('#settings');
+  check('settings: a member sees the lock', (await page.locator('.settings-lock').textContent())?.includes('Only a lead can change these'));
+  check('settings: a member can’t switch anything', await page.locator('.setting input[role="switch"]').first().isDisabled());
+  check('settings: branch clean-up shows its GitHub state', (await page.locator('.setting-state').textContent()) === 'On');
+  check('settings: links to the GitHub setting', ((await page.locator('a:has-text("Change on GitHub")').getAttribute('href')) || '').includes('/settings#merge-button-settings'));
+  await page.click('.view-as');
+  await page.click('.listbox li:has-text("Jon")');
+  await page.waitForTimeout(300);
+  check('settings: a lead has no lock', (await page.locator('.settings-lock').count()) === 0);
+  await page.fill('.days input', '5');
+  check('settings: a change offers Save', await page.locator('.settings-save').isVisible());
+  await page.click('.settings-save button:has-text("Save settings")');
+  check('settings: saved', (await toast(page)).includes('Settings saved'), await toast(page));
+  check('settings: Save goes once saved', (await page.locator('.settings-save').count()) === 0);
+  const secrets = section(page, 'crew check on pull requests').locator('.setting', { hasText: 'No secrets' }).locator('input');
+  await secrets.uncheck();
+  await page.click('.settings-save button:has-text("Save settings")');
+  check('settings: turning a check off asks first', await page.locator('.confirm').isVisible());
+  check('settings: the confirm says what stops', ((await page.locator('.confirm').textContent()) || '').includes('no secrets'));
+  await page.click('.confirm button:has-text("Cancel")');
+  check('settings: cancel keeps the draft', await page.locator('.settings-save').isVisible() && !(await secrets.isChecked()));
+  await page.click('.settings-save button:has-text("Save settings")');
+  await page.click('.confirm button:has-text("Turn off")');
+  check('settings: check turned off after yes', (await toast(page)).includes('Settings saved'));
+  check('no page errors (settings)', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
 // --- phone ---
 {
   const { page, ctx, errors } = await fresh('#tasks', '', 390);

@@ -2,7 +2,7 @@ import type React from 'react';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { andList, can, heirOf, LEVELS, levelRank, levelWord, type Level, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import { andList, can, heirOf, LEVELS, levelRank, levelWord, type Level, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Settings, type Ctx as LCtx, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
 import { type Activity, type Clash, type DonePR, type Note, type Person, type PR, type Task } from './demo';
 import { createPortal } from 'react-dom';
@@ -14,7 +14,7 @@ import { agoWord, Avatar, checkWord, isNew, taskNo, colourOf, daysUntil, dueTone
 
 export type Go = (route: string, opts?: { replace?: boolean }) => void;
 /** The repo's data. Sample data in /demo; GitHub's in the real dashboard. Pages never read the demo file directly. */
-export type Data = { team: Person[]; prs: PR[]; donePrs: DonePR[]; clashes: Clash[]; phases: Phase[]; planDoc: string; mainChecks?: 'passing' | 'running' | 'failing' };
+export type Data = { team: Person[]; prs: PR[]; donePrs: DonePR[]; clashes: Clash[]; phases: Phase[]; planDoc: string; mainChecks?: 'passing' | 'running' | 'failing'; settings?: Settings; deleteBranchOnMerge?: boolean };
 export type Ctx = {
   main: string; tasks: Task[]; notes: Note[]; activity: Activity[]; go: Go; sub?: string;
   actor: Actor; lctx: LCtx; flash: number | null; data: Data;

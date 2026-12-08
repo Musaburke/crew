@@ -5,6 +5,7 @@ import { Fence } from './Fence';
 import { Select } from './fields';
 import { Icon } from './Icons';
 import { Members } from './Members';
+import { Settings } from './Settings';
 import { History, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
 import { Tour } from './Tour';
 import { How } from './How';
@@ -20,10 +21,10 @@ import { Profile } from './Profile';
 
 export { Logo };
 
-const PAGES = ['overview', 'mine', 'tasks', 'prs', 'plan', 'members', 'notes', 'history', 'how'] as const;
+const PAGES = ['overview', 'mine', 'tasks', 'prs', 'plan', 'members', 'notes', 'history', 'settings', 'how'] as const;
 type Page = (typeof PAGES)[number];
-const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', members: 'Members', notes: 'Notes', history: 'History', how: 'How crew works' };
-const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan']], ['Team', ['members', 'notes', 'history']]];
+const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', members: 'Members', notes: 'Notes', history: 'History', settings: 'Settings', how: 'How crew works' };
+const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan']], ['Team', ['members', 'notes', 'history', 'settings']]];
 const TABS: Page[] = ['overview', 'mine', 'tasks', 'prs'];
 /** Keys 1 to 8 open the pages in the sidebar's order. */
 const KEY_PAGES: Page[] = GROUPS.flatMap(([, items]) => items);
@@ -126,8 +127,11 @@ export function App() {
   const planRef = useRef(planDoc);
   const setPhases = (next: Phase[]) => { phasesRef.current = next; setPhasesState(next); };
   const setPlanDoc = (next: string) => { planRef.current = next; setPlanDocState(next); };
+  const [settings, setSettingsState] = useState(snap.settings);
+  const settingsRef = useRef(settings);
+  const setSettings = (next: typeof settings) => { settingsRef.current = next; setSettingsState(next); };
   // Everything the pages show comes from here: sample data in /demo, GitHub's snapshot in the real dashboard.
-  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, donePrs: snap.donePrs || [], clashes: snap.clashes, phases, planDoc, mainChecks: snap.mainChecks };
+  const DATA: Ctx['data'] = { team: snap.team, prs: snap.prs, donePrs: snap.donePrs || [], clashes: snap.clashes, phases, planDoc, mainChecks: snap.mainChecks, settings, deleteBranchOnMerge: snap.deleteBranchOnMerge };
   const LCTX: LCtx = { today: snap.today, team: snap.team.map((p) => ({ login: p.login, name: p.name, role: p.role })), phases, branches: live ? snap.branches : undefined };
 
   const [tasks, setTasksState] = useState<Task[]>(() => voidOffers(snap.tasks, LCTX));
@@ -258,7 +262,7 @@ export function App() {
   const applySnap = (s: Snapshot) => {
     setSnapshot(s);
     setTasks(voidOffers(s.tasks, { ...LCTX, phases: s.phases, team: s.team.map((p) => ({ login: p.login, name: p.name, role: p.role })) }));
-    setNotes(s.notes); setActivity(s.activity); setPhases(s.phases); setPlanDoc(s.planDoc); setVersion((v) => v + 1);
+    setNotes(s.notes); setActivity(s.activity); setPhases(s.phases); setPlanDoc(s.planDoc); setSettings(s.settings); setVersion((v) => v + 1);
   };
   // Undo here is the opposite change, sent through the same rules on GitHub's current copy (reverseOf), so it is
   // refused with a reason if the task moved on. Changes with no safe opposite simply don't offer Undo.
@@ -328,13 +332,13 @@ export function App() {
       else say({ text: 'Profile saved.' });
       return null;
     }
-    if (a.name === 'setPlan' || a.name === 'createPhase' || a.name === 'editPhase' || a.name === 'removePhase') return runBoard(a, opts);
+    if (a.name === 'setPlan' || a.name === 'setSettings' || a.name === 'createPhase' || a.name === 'editPhase' || a.name === 'removePhase') return runBoard(a, opts);
     return runTasks((ts, ok) => { const r = runAction(a, board(ts), actor, lctx(), ok); return r.ok ? { ...r, value: r.value.tasks } : r; }, n, opts, a);
   };
 
   /** Changes to the plan itself: the written plan and the phases. Asks first when the rule says so, offers Undo. */
   const runBoard = (a: ActionInput, opts: ActOpts): string | null => {
-    const before: Board = { tasks: tasksRef.current, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current };
+    const before: Board = { tasks: tasksRef.current, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current, settings: settingsRef.current };
     const r = runAction(a, before, actor, lctx(), Boolean(opts.confirmed));
     if (!r.ok) {
       if (r.confirm) { setConfirm({ title: r.confirmTitle || 'Are you sure?', message: r.confirm, yes: r.confirmYes || 'Yes', onYes: () => runBoard(a, { ...opts, confirmed: true }) }); return null; }
@@ -343,12 +347,13 @@ export function App() {
     if (r.unchanged) return null;
     setPhases(r.value.phases);
     setPlanDoc(r.value.planDoc || '');
+    if (r.value.settings !== before.settings) setSettings(r.value.settings);
     if (r.value.tasks !== before.tasks) setTasks(r.value.tasks);
     log('task', r.activity);
     const sides = opts.undo ? undefined : { before, after: r.value };
     if (live) { save(a, true, undefined, r, sides); return null; }
     const back = sides ? reverseOf(a, before, r.value) : null;
-    const text = opts.undo ? 'Undone.' : a.name === 'setPlan' ? 'Plan saved. In a real repo this is a commit to docs/plan.md.' : `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`;
+    const text = opts.undo ? 'Undone.' : a.name === 'setPlan' ? 'Plan saved. In a real repo this is a commit to docs/plan.md.' : a.name === 'setSettings' ? 'Settings saved. In a real repo this is a commit to crew.json.' : `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`;
     say({ text, tone: r.warning && !opts.undo ? 'warn' : undefined, ...(back ? { undo: () => { runBoard(back, { confirmed: true, undo: true }); } } : {}) });
     return null;
   };
@@ -473,7 +478,7 @@ export function App() {
   const page = {
     how: <How {...ctx} startTour={() => { localStorage.setItem('crew:how', 'seen'); if (live) { sessionStorage.setItem('crew:tourBack', location.href); location.href = '/demo?tour'; } else setTour(true); }} copied={(t) => say({ text: `Copied “${t}”. Say it to Claude in your repo.` })} />,
     overview: <Overview {...ctx} />, mine: <Mine {...ctx} />, tasks: <Tasks {...ctx} />, prs: <PRs {...ctx} />,
-    plan: <Plan {...ctx} />, history: <History {...ctx} />, members: <Members main={colours.main} tasks={tasks} go={go} sub={route.sub} />, notes: <Notes {...ctx} />,
+    plan: <Plan {...ctx} />, settings: <Settings {...ctx} />, history: <History {...ctx} />, members: <Members main={colours.main} tasks={tasks} go={go} sub={route.sub} />, notes: <Notes {...ctx} />,
   }[route.page];
   const sheetTask = sheet !== null ? tasks.find((t) => t.number === sheet) : undefined;
   const sheetRef = useModal<HTMLDivElement>(Boolean(sheetTask));
@@ -563,7 +568,7 @@ export function App() {
                 <span className="repo-change">Switch</span>
               </a>
             )}
-            <div role="list">{(['plan', 'members', 'notes', 'history', 'how'] as Page[]).map(navItem)}</div>
+            <div role="list">{(['plan', 'members', 'notes', 'history', 'settings', 'how'] as Page[]).map(navItem)}</div>
             <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}{live && <button type="button" className="tour-again" onClick={() => { setMore(false); setProfile(true); }}>Your profile</button>}</div>
           </div>
         </>

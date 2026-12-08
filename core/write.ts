@@ -1,9 +1,9 @@
 // Doing one dashboard action for real. Read GitHub fresh, check the version the person saw, run the same rule the
 // page ran, then make the smallest GitHub change that matches. Nothing is written if any check fails.
 import { runAction, taskOf, type ActionInput } from './actions';
-import { recipients, type Ctx, type Task, type TaskState } from './logic';
+import { recipients, settingsOf, type Ctx, type Settings, type Task, type TaskState } from './logic';
 import { marker, writeContent, writeDue, writeTick, writeWith } from './markers';
-import { BOARD_LABEL, membersOf, readSnapshot, type Raw } from './snapshot';
+import { BOARD_LABEL, membersOf, parseConfig, readSnapshot, type Raw } from './snapshot';
 import type { Snapshot } from './types';
 import { GitHubError, type GitHub, type Repo } from './gh';
 
@@ -25,18 +25,43 @@ const PIN = 'mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { iss
 const b64 = (text: string) => { const bytes = new TextEncoder().encode(text); let bin = ''; for (const x of bytes) bin += String.fromCharCode(x); return btoa(bin); };
 /** Save docs/plan.md on main as one commit. When main is protected, the same change goes on a crew-plan-* branch
  * with a pull request instead. Returns the PR number in that case. */
-export async function savePlan(gh: GitHub, main: string, text: string, me: string, now = Date.now()): Promise<{ pr?: number }> {
-  const at = async (ref: string) => { try { return (await gh.rest('GET', `contents/docs/plan.md?ref=${ref}`))?.sha as string; } catch (e) { if (e instanceof GitHubError && e.status === 404) return undefined; throw e; } };
-  const put = async (branch: string) => { const sha = await at(branch); await gh.rest('PUT', 'contents/docs/plan.md', { message: 'Update the project plan', content: b64(text), branch, ...(sha ? { sha } : {}) }); };
-  try { await put(main); return {}; } catch (e) {
+export function savePlan(gh: GitHub, main: string, text: string, me: string, now = Date.now()): Promise<{ pr?: number }> {
+  return saveFile(gh, main, { path: 'docs/plan.md', kind: 'plan', text, message: 'Update the project plan' }, me, now);
+}
+/** One crew-owned file saved as one commit on main, or (main protected) on its own branch with a pull request.
+ * `sha`: the version the change was made from on main, so a teammate's save in between is refused, not overwritten. */
+async function saveFile(gh: GitHub, main: string, f: { path: 'docs/plan.md' | 'crew.json'; kind: 'plan' | 'settings'; text: string; message: string; sha?: string }, me: string, now = Date.now()): Promise<{ pr?: number }> {
+  const at = async (ref: string) => { try { return (await gh.rest('GET', `contents/${f.path}?ref=${ref}`))?.sha as string; } catch (e) { if (e instanceof GitHubError && e.status === 404) return undefined; throw e; } };
+  const put = async (branch: string, known?: string) => { const sha = known ?? (await at(branch)); await gh.rest('PUT', `contents/${f.path}`, { message: f.message, content: b64(f.text), branch, ...(sha ? { sha } : {}) }); };
+  try { await put(main, f.sha); return {}; } catch (e) {
     if (!(e instanceof GitHubError) || ![403, 409, 422].includes(e.status)) throw e;
+    if (e.status === 409 && f.sha) throw new GitHubError('Someone changed crew.json while you were saving. Showing the latest now.', 409);
   }
   const head = (await gh.rest('GET', `git/ref/heads/${main}`)).object.sha;
-  const branch = `crew-plan-${me.toLowerCase().replace(/[^a-z0-9-]/g, '')}-${now.toString(36)}`;
+  const branch = `crew-${f.kind}-${me.toLowerCase().replace(/[^a-z0-9-]/g, '')}-${now.toString(36)}`;
   await gh.rest('POST', 'git/refs', { ref: `refs/heads/${branch}`, sha: head });
   await put(branch);
-  const pr = await gh.rest('POST', 'pulls', { title: 'Update the project plan', head: branch, base: main, body: 'Changed in the crew dashboard. Main is protected, so this waits for a review.' });
+  const pr = await gh.rest('POST', 'pulls', { title: f.message, head: branch, base: main, body: 'Changed in the crew dashboard. Main is protected, so this waits for a review.' });
   return { pr: pr.number };
+}
+
+const unb64 = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s+/g, '')), (c) => c.charCodeAt(0)));
+/** Team settings, written into crew.json as GitHub has it right now. Only staleDays and checks change; every other
+ * line of the file stays as it is. The lead check runs again on this fresh copy, so a stale page can't slip past it. */
+async function saveSettings(gh: GitHub, main: string, next: Settings, seen: Settings, raw: Raw, team: Map<string, string>, me: string, message: string): Promise<{ pr?: number } | { error: string }> {
+  const file = await gh.rest('GET', `contents/crew.json?ref=${main}`);
+  const text = typeof file?.content === 'string' ? unb64(file.content) : '';
+  let obj: any;
+  try { obj = JSON.parse(text); } catch { return { error: 'crew.json on GitHub isn’t valid JSON right now, so crew won’t touch it. The crew doctor skill finds what is wrong.' }; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { error: 'crew.json on GitHub isn’t a crew config right now, so crew won’t touch it.' };
+  const cfg = parseConfig(text);
+  const lead = cfg && membersOf(cfg, raw.admins, team).find((m) => m.login.toLowerCase() === me.toLowerCase())?.role === 'lead';
+  if (!lead) return { error: 'Only a lead can change team settings.' };
+  const now = settingsOf(obj);
+  if (now.staleDays !== seen.staleDays || Object.keys(now.checks).some((k) => (now.checks as any)[k] !== (seen.checks as any)[k])) return { error: 'Someone changed the settings while you had them open. Showing theirs now.' };
+  obj.staleDays = next.staleDays;
+  obj.checks = { ...(obj.checks && typeof obj.checks === 'object' && !Array.isArray(obj.checks) ? obj.checks : {}), ...next.checks };
+  return saveFile(gh, main, { path: 'crew.json', kind: 'settings', text: JSON.stringify(obj, null, 2) + '\n', message, sha: file.sha }, me);
 }
 
 export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { base?: string; confirmed?: boolean; now?: number; cached?: Cached | null } = {}): Promise<Outcome> {
@@ -65,7 +90,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
     if (opts.base && opts.base !== issue.updatedAt) return { ok: false, error: `#${n} changed on GitHub since you opened it. Showing the latest now.` };
   }
 
-  const r = runAction(a, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases, planDoc: snap.planDoc }, actor, ctx, opts.confirmed);
+  const r = runAction(a, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases, planDoc: snap.planDoc, settings: snap.settings }, actor, ctx, opts.confirmed);
   if (!r.ok) return { ok: false, error: r.error || r.confirm || 'That change isn’t allowed.' };
   if (r.unchanged) return { ok: true, activity: '' };
   const done = { ok: true as const, activity: r.activity, ...(r.warning ? { warning: r.warning } : {}) };
@@ -82,6 +107,13 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       const main = raw.config.mainBranch || 'main';
       const out = await savePlan(gh, main, r.value.planDoc || '', snap.me);
       return out.pr ? { ...done, activity: `proposed a plan change in PR #${out.pr}`, warning: `${main} is protected, so the change is a pull request (#${out.pr}). It shows here once it is merged.` } : done;
+    }
+    case 'setSettings': {
+      const main = raw.config.mainBranch || 'main';
+      const words = r.activity.replace(/^changed team settings: /, '');
+      const out = await saveSettings(gh, main, r.value.settings!, snap.settings!, raw, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])), snap.me, `Team settings: ${words}`.slice(0, 200));
+      if ('error' in out) return { ok: false, error: out.error };
+      return out.pr ? { ...done, activity: `proposed a settings change in PR #${out.pr}`, warning: `${main} is protected, so the change is a pull request (#${out.pr}). It takes effect once it is merged.` } : done;
     }
     case 'createPhase': {
       const p = r.value.phases.at(-1)!;

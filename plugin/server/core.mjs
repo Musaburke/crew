@@ -13,12 +13,14 @@ var ROUTES = [
 	["GET", /^contents\/docs\/plan\.md(\?ref=[\w./-]+)?$/],
 	["GET", /^commits\?path=docs\/plan\.md&per_page=\d{1,3}$/],
 	["PUT", /^contents\/docs\/plan\.md$/],
+	["GET", /^contents\/crew\.json(\?ref=[\w./-]+)?$/],
+	["PUT", /^contents\/crew\.json$/],
 	["GET", /^git\/ref\/heads\/[\w./-]+$/],
 	["POST", /^git\/refs$/],
 	["POST", /^pulls$/]
 ];
-/** A new branch or pull request is only ever the plan's own crew-plan-* branch. */
-var PLAN_BRANCH = /^crew-plan-[a-z0-9-]{1,60}$/;
+/** A new branch or pull request is only ever crew's own crew-plan-* or crew-settings-* branch. */
+var PLAN_BRANCH = /^crew-(plan|settings)-[a-z0-9-]{1,60}$/;
 var bodyOk = (method, path, body) => method === "POST" && path === "git/refs" ? typeof body?.ref === "string" && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, "")) && body.ref.startsWith("refs/heads/") : method === "POST" && path === "pulls" ? typeof body?.head === "string" && PLAN_BRANCH.test(body.head) : true;
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
 var allowed = (method, path, body) => ROUTES.some(([m, re]) => m === method && re.test(path)) && bodyOk(method, path, body);
@@ -1277,6 +1279,84 @@ function createPhase(phases, input, actor, ctx) {
 		warning
 	};
 }
+/** The crew.json settings a lead can change in the dashboard. Nothing else in crew.json is ever written by it. */
+var CHECK_RULES = [
+	"issue",
+	"area",
+	"shared",
+	"secrets",
+	"tests"
+];
+var DEFAULT_SETTINGS = {
+	staleDays: 2,
+	checks: {
+		issue: true,
+		area: false,
+		shared: true,
+		secrets: true,
+		tests: true
+	}
+};
+var CHECK_WORDS = {
+	issue: "a linked task",
+	area: "staying in your area",
+	shared: "everyone’s OK on shared files",
+	secrets: "no secrets",
+	tests: "tests passing"
+};
+/** Settings from crew.json, with crew's defaults where it says nothing (the same defaults the checks use). */
+function settingsOf(c) {
+	const checks = {
+		...DEFAULT_SETTINGS.checks,
+		area: Boolean(c?.areas && typeof c.areas === "object" && Object.keys(c.areas).length)
+	};
+	for (const k of CHECK_RULES) if (typeof c?.checks?.[k] === "boolean") checks[k] = c.checks[k];
+	const d = Number(c?.staleDays);
+	return {
+		staleDays: Number.isInteger(d) && d >= 1 && d <= 30 ? d : DEFAULT_SETTINGS.staleDays,
+		checks
+	};
+}
+var sameSettings = (a, b) => a.staleDays === b.staleDays && CHECK_RULES.every((k) => a.checks[k] === b.checks[k]);
+/** A lead changes team settings. `base` is what the page showed, so a teammate's change in between is never undone. */
+function setSettings(current, next, actor, ctx, base, confirmed = false) {
+	if (!inTeam(ctx, actor.login) || actor.role !== "lead") return {
+		ok: false,
+		error: "Only a lead can change team settings."
+	};
+	if (!Number.isInteger(next.staleDays) || next.staleDays < 1 || next.staleDays > 30) return {
+		ok: false,
+		error: `Pick between 1 and 30 days.`
+	};
+	if (base && !sameSettings(base, current)) return {
+		ok: false,
+		error: "Someone changed the settings while you had them open. Showing theirs now."
+	};
+	if (sameSettings(current, next)) return {
+		ok: true,
+		value: current,
+		activity: "",
+		unchanged: true
+	};
+	const off = CHECK_RULES.filter((k) => current.checks[k] && !next.checks[k]);
+	if (off.length && !confirmed) return {
+		ok: false,
+		confirm: `Pull requests will no longer be checked for ${andList(off.map((k) => CHECK_WORDS[k]))}, for everyone on the team. Turn ${off.length > 1 ? "these checks" : "this check"} off?`,
+		confirmTitle: `Turn off ${off.length > 1 ? "checks" : "a check"}?`,
+		confirmYes: "Turn off"
+	};
+	const said = [];
+	if (next.staleDays !== current.staleDays) said.push(`work counts as stale after ${next.staleDays} day${next.staleDays === 1 ? "" : "s"}`);
+	for (const k of CHECK_RULES) if (next.checks[k] !== current.checks[k]) said.push(`crew check ${next.checks[k] ? "now asks for" : "no longer asks for"} ${CHECK_WORDS[k]}`);
+	return {
+		ok: true,
+		value: {
+			staleDays: next.staleDays,
+			checks: { ...next.checks }
+		},
+		activity: `changed team settings: ${said.join(", ")}`
+	};
+}
 // ../core/markers.ts
 var ONE = /<!--\s*crew:([a-z][a-z-]*)((?:\s+[^\s>]+)*)\s*-->/;
 var ALL = new RegExp(ONE.source, "g");
@@ -1469,6 +1549,7 @@ var QUERY = `query Snapshot($owner: String!, $name: String!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     viewerPermission
+    deleteBranchOnMerge
     collaborators(first: 50) { edges { permission node { login } } }
     board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } } }
     defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
@@ -2030,11 +2111,20 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			branches: (r.refs?.nodes || []).map((b) => b.name),
 			board: boardIssue?.number ?? null,
 			problems,
+			...cfg ? { settings: settingsOf(jsonOf(r.crew?.text)) } : {},
+			...typeof r.deleteBranchOnMerge === "boolean" ? { deleteBranchOnMerge: r.deleteBranchOnMerge } : {},
 			...mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state) ? { mainChecks: mainChecks(r.defaultBranchRef?.target?.statusCheckRollup?.state) } : {}
 		},
 		raw
 	};
 }
+var jsonOf = (t) => {
+	try {
+		return JSON.parse(String(t));
+	} catch {
+		return null;
+	}
+};
 /** main's latest commit, from GitHub's rollup of its checks: passing, running or failing (none when it has no checks). */
 function mainChecks(state) {
 	return state === "SUCCESS" ? "passing" : state === "PENDING" || state === "EXPECTED" ? "running" : state === "FAILURE" || state === "ERROR" ? "failing" : null;
@@ -2177,6 +2267,20 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 				}
 			} : r;
 		}
+		case "setSettings": {
+			if (!b.settings) return {
+				ok: false,
+				error: "This repo has no crew.json yet, so there are no team settings to change."
+			};
+			const r = setSettings(b.settings, a.settings, actor, ctx, a.base, confirmed);
+			return r.ok ? {
+				...r,
+				value: {
+					...b,
+					settings: r.value
+				}
+			} : r;
+		}
 	}
 }
 /** Only these shapes are accepted from a page: anything else is refused before any rule runs. */
@@ -2277,6 +2381,20 @@ function parseAction(x) {
 				base
 			} : null;
 		}
+		case "setSettings": {
+			const settings = settingsShape(o.settings);
+			if (!settings) return null;
+			if (o.base === void 0) return {
+				name: "setSettings",
+				settings
+			};
+			const base = settingsShape(o.base);
+			return base ? {
+				name: "setSettings",
+				settings,
+				base
+			} : null;
+		}
 		case "createPhase": {
 			const title = str(o.title, 400), due = date(o.due), goal = str(o.goal ?? "", 1e3);
 			return title !== null && typeof due === "string" && goal !== null ? {
@@ -2373,6 +2491,19 @@ function parseAction(x) {
 	}
 	return null;
 }
+/** Exactly a Settings object: a whole number of days and a yes or no for each check, nothing more. */
+function settingsShape(v) {
+	if (!v || typeof v !== "object") return null;
+	const o = v;
+	if (Object.keys(o).some((k) => k !== "staleDays" && k !== "checks")) return null;
+	if (!Number.isInteger(o.staleDays) || o.staleDays < 1 || o.staleDays > 365) return null;
+	if (!o.checks || typeof o.checks !== "object" || Object.keys(o.checks).length !== CHECK_RULES.length) return null;
+	if (!CHECK_RULES.every((k) => typeof o.checks[k] === "boolean")) return null;
+	return {
+		staleDays: o.staleDays,
+		checks: Object.fromEntries(CHECK_RULES.map((k) => [k, o.checks[k]]))
+	};
+}
 /**
 * Undo in the real dashboard: the opposite change, sent through the same rules on what GitHub has now, so it is
 * refused with a reason if the task moved on. Null when a change has no safe opposite (a new task, an accepted
@@ -2468,6 +2599,11 @@ function reverseOf(a, before, after, madeId) {
 			text: before.planDoc,
 			base: after.planDoc
 		} : null;
+		case "setSettings": return before.settings && after.settings ? {
+			name: "setSettings",
+			settings: before.settings,
+			base: after.settings
+		} : null;
 		default: return null;
 	}
 }
@@ -2496,26 +2632,36 @@ var b64 = (text) => {
 };
 /** Save docs/plan.md on main as one commit. When main is protected, the same change goes on a crew-plan-* branch
 * with a pull request instead. Returns the PR number in that case. */
-async function savePlan(gh, main, text, me, now = Date.now()) {
+function savePlan(gh, main, text, me, now = Date.now()) {
+	return saveFile(gh, main, {
+		path: "docs/plan.md",
+		kind: "plan",
+		text,
+		message: "Update the project plan"
+	}, me, now);
+}
+/** One crew-owned file saved as one commit on main, or (main protected) on its own branch with a pull request.
+* `sha`: the version the change was made from on main, so a teammate's save in between is refused, not overwritten. */
+async function saveFile(gh, main, f, me, now = Date.now()) {
 	const at = async (ref) => {
 		try {
-			return (await gh.rest("GET", `contents/docs/plan.md?ref=${ref}`))?.sha;
+			return (await gh.rest("GET", `contents/${f.path}?ref=${ref}`))?.sha;
 		} catch (e) {
 			if (e instanceof GitHubError && e.status === 404) return void 0;
 			throw e;
 		}
 	};
-	const put = async (branch) => {
-		const sha = await at(branch);
-		await gh.rest("PUT", "contents/docs/plan.md", {
-			message: "Update the project plan",
-			content: b64(text),
+	const put = async (branch, known) => {
+		const sha = known ?? await at(branch);
+		await gh.rest("PUT", `contents/${f.path}`, {
+			message: f.message,
+			content: b64(f.text),
 			branch,
 			...sha ? { sha } : {}
 		});
 	};
 	try {
-		await put(main);
+		await put(main, f.sha);
 		return {};
 	} catch (e) {
 		if (!(e instanceof GitHubError) || ![
@@ -2523,20 +2669,51 @@ async function savePlan(gh, main, text, me, now = Date.now()) {
 			409,
 			422
 		].includes(e.status)) throw e;
+		if (e.status === 409 && f.sha) throw new GitHubError("Someone changed crew.json while you were saving. Showing the latest now.", 409);
 	}
 	const head = (await gh.rest("GET", `git/ref/heads/${main}`)).object.sha;
-	const branch = `crew-plan-${me.toLowerCase().replace(/[^a-z0-9-]/g, "")}-${now.toString(36)}`;
+	const branch = `crew-${f.kind}-${me.toLowerCase().replace(/[^a-z0-9-]/g, "")}-${now.toString(36)}`;
 	await gh.rest("POST", "git/refs", {
 		ref: `refs/heads/${branch}`,
 		sha: head
 	});
 	await put(branch);
 	return { pr: (await gh.rest("POST", "pulls", {
-		title: "Update the project plan",
+		title: f.message,
 		head: branch,
 		base: main,
 		body: "Changed in the crew dashboard. Main is protected, so this waits for a review."
 	})).number };
+}
+var unb64 = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s+/g, "")), (c) => c.charCodeAt(0)));
+/** Team settings, written into crew.json as GitHub has it right now. Only staleDays and checks change; every other
+* line of the file stays as it is. The lead check runs again on this fresh copy, so a stale page can't slip past it. */
+async function saveSettings(gh, main, next, seen, raw, team, me, message) {
+	const file = await gh.rest("GET", `contents/crew.json?ref=${main}`);
+	const text = typeof file?.content === "string" ? unb64(file.content) : "";
+	let obj;
+	try {
+		obj = JSON.parse(text);
+	} catch {
+		return { error: "crew.json on GitHub isn’t valid JSON right now, so crew won’t touch it. The crew doctor skill finds what is wrong." };
+	}
+	if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { error: "crew.json on GitHub isn’t a crew config right now, so crew won’t touch it." };
+	const cfg = parseConfig(text);
+	if (!(cfg && membersOf(cfg, raw.admins, team).find((m) => m.login.toLowerCase() === me.toLowerCase())?.role === "lead")) return { error: "Only a lead can change team settings." };
+	const now = settingsOf(obj);
+	if (now.staleDays !== seen.staleDays || Object.keys(now.checks).some((k) => now.checks[k] !== seen.checks[k])) return { error: "Someone changed the settings while you had them open. Showing theirs now." };
+	obj.staleDays = next.staleDays;
+	obj.checks = {
+		...obj.checks && typeof obj.checks === "object" && !Array.isArray(obj.checks) ? obj.checks : {},
+		...next.checks
+	};
+	return saveFile(gh, main, {
+		path: "crew.json",
+		kind: "settings",
+		text: JSON.stringify(obj, null, 2) + "\n",
+		message,
+		sha: file.sha
+	}, me);
 }
 async function perform(gh, repo, a, opts = {}) {
 	const t0 = opts.now ?? Date.now();
@@ -2594,7 +2771,8 @@ async function perform(gh, repo, a, opts = {}) {
 		tasks: snap.tasks,
 		notes: snap.notes,
 		phases: snap.phases,
-		planDoc: snap.planDoc
+		planDoc: snap.planDoc,
+		settings: snap.settings
 	}, actor, ctx, opts.confirmed);
 	if (!r.ok) return {
 		ok: false,
@@ -2632,6 +2810,20 @@ async function perform(gh, repo, a, opts = {}) {
 				...done,
 				activity: `proposed a plan change in PR #${out.pr}`,
 				warning: `${main} is protected, so the change is a pull request (#${out.pr}). It shows here once it is merged.`
+			} : done;
+		}
+		case "setSettings": {
+			const main = raw.config.mainBranch || "main";
+			const words = r.activity.replace(/^changed team settings: /, "");
+			const out = await saveSettings(gh, main, r.value.settings, snap.settings, raw, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])), snap.me, `Team settings: ${words}`.slice(0, 200));
+			if ("error" in out) return {
+				ok: false,
+				error: out.error
+			};
+			return out.pr ? {
+				...done,
+				activity: `proposed a settings change in PR #${out.pr}`,
+				warning: `${main} is protected, so the change is a pull request (#${out.pr}). It takes effect once it is merged.`
 			} : done;
 		}
 		case "createPhase": {
@@ -2931,4 +3123,4 @@ async function planAt(gh, sha) {
 		throw e;
 	}
 }
-export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, cleanTag, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, stripMarkers, withCollaborators, writeDue, writeTick };
+export { GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, cleanTag, github, issuePatch, marker, membersOf, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, setSettings, settingsOf, stripMarkers, withCollaborators, writeDue, writeTick };

@@ -1,6 +1,7 @@
 // The only way crew talks to GitHub. Writes are limited to a short list of routes on one repo: issues, comments,
-// milestones, pinning the crew board, your own 👀 reaction on a note, and the written plan (docs/plan.md, by a lead).
-// Never code, merges or settings. The only branch it makes is crew-plan-*, when main is locked.
+// milestones, pinning the crew board, your own 👀 reaction on a note, the written plan (docs/plan.md, by a lead) and
+// the team settings in crew.json (by a lead; write.ts changes only those keys). Never code, merges or repo settings.
+// The only branches it makes are crew-plan-* and crew-settings-*, when main is locked.
 // The only deletes are taking back your own 👀 (write.ts only ever sends the id of the signed-in person's reaction)
 // and a lead removing a phase (its milestone; the issues stay).
 
@@ -27,12 +28,15 @@ const ROUTES: [string, RegExp][] = [
   ['GET', /^contents\/docs\/plan\.md(\?ref=[\w./-]+)?$/],
   ['GET', /^commits\?path=docs\/plan\.md&per_page=\d{1,3}$/],
   ['PUT', /^contents\/docs\/plan\.md$/],
+  // The team settings: crew.json, read and saved the same way as the plan.
+  ['GET', /^contents\/crew\.json(\?ref=[\w./-]+)?$/],
+  ['PUT', /^contents\/crew\.json$/],
   ['GET', /^git\/ref\/heads\/[\w./-]+$/],
   ['POST', /^git\/refs$/],
   ['POST', /^pulls$/],
 ];
-/** A new branch or pull request is only ever the plan's own crew-plan-* branch. */
-const PLAN_BRANCH = /^crew-plan-[a-z0-9-]{1,60}$/;
+/** A new branch or pull request is only ever crew's own crew-plan-* or crew-settings-* branch. */
+const PLAN_BRANCH = /^crew-(plan|settings)-[a-z0-9-]{1,60}$/;
 const bodyOk = (method: string, path: string, body: any) =>
   method === 'POST' && path === 'git/refs' ? typeof body?.ref === 'string' && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, '')) && body.ref.startsWith('refs/heads/')
     : method === 'POST' && path === 'pulls' ? typeof body?.head === 'string' && PLAN_BRANCH.test(body.head)

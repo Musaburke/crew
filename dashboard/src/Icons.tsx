@@ -11,6 +11,8 @@ const P: Record<string, string> = {
   history: 'M3.5 10a6.5 6.5 0 1 0 2-4.7M3 3v3.5h3.5M10 6.5V10l2.5 2',
   how: 'M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM10 9.5v4.5M10 6.5h.01',
   plus: 'M10 4v12M4 10h12',
+  settings: 'M3 5h9M15 5h2M3 10h2M8 10h9M3 15h7M13 15h4M12 3.5v3M5 8.5v3M10 13.5v3',
+  lock: 'M5 9h10v8H5zM7 9V6.5a3 3 0 0 1 6 0V9',
   up: 'M10 15V5M5.5 9.5 10 5l4.5 4.5',
   down: 'M10 5v10M5.5 10.5 10 15l4.5-4.5',
   layout: 'M3 4h14v4H3zM3 11h6v5H3zM12 11h5v5h-5z',

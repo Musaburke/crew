@@ -1,6 +1,6 @@
 // Every change a person can make in the dashboard, by name. The page runs it on what it shows (instant answer,
 // confirm boxes); the server runs the same one again on fresh GitHub data before writing anything.
-import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setLevel, LEVELS, type Level, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
+import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setLevel, LEVELS, type Level, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, setSettings, CHECK_RULES, type Settings, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
 
 export type ActionInput =
   | { name: 'assign'; n: number; to: string | null }
@@ -25,10 +25,12 @@ export type ActionInput =
   | { name: 'react'; id: string; on: boolean }
   | { name: 'setProfile'; display: string; colour: string | null }
   /** base: the plan as it was when the edit started, so a teammate's change in between is never overwritten. */
-  | { name: 'setPlan'; text: string; base?: string };
+  | { name: 'setPlan'; text: string; base?: string }
+  /** Team settings in crew.json; a lead only. base: the settings the page showed. */
+  | { name: 'setSettings'; settings: Settings; base?: Settings };
 export type ActionName = ActionInput['name'];
 
-export interface Board { tasks: Task[]; notes: Note[]; phases: Phase[]; planDoc?: string }
+export interface Board { tasks: Task[]; notes: Note[]; phases: Phase[]; planDoc?: string; settings?: Settings }
 export type Result = Change<Board>;
 
 const onTasks = (b: Board, r: Change<Task[]>): Result => (r.ok ? { ...r, value: { ...b, tasks: r.value } } : r);
@@ -78,6 +80,11 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
       const r = setPlanDoc(b.planDoc || '', a.text, actor, ctx, a.base);
       return r.ok ? { ...r, value: { ...b, planDoc: r.value } } : r;
     }
+    case 'setSettings': {
+      if (!b.settings) return { ok: false, error: 'This repo has no crew.json yet, so there are no team settings to change.' };
+      const r = setSettings(b.settings, a.settings, actor, ctx, a.base, confirmed);
+      return r.ok ? { ...r, value: { ...b, settings: r.value } } : r;
+    }
   }
 }
 
@@ -123,6 +130,13 @@ export function parseAction(x: unknown): ActionInput | null {
       const base = str(o.base, 40000);
       return base !== null ? { name: 'setPlan', text, base } : null;
     }
+    case 'setSettings': {
+      const settings = settingsShape(o.settings);
+      if (!settings) return null;
+      if (o.base === undefined) return { name: 'setSettings', settings };
+      const base = settingsShape(o.base);
+      return base ? { name: 'setSettings', settings, base } : null;
+    }
     case 'createPhase': {
       const title = str(o.title, 400), due = date(o.due), goal = str(o.goal ?? '', 1000);
       return title !== null && typeof due === 'string' && goal !== null ? { name: 'createPhase', title, due, goal } : null;
@@ -155,6 +169,17 @@ export function parseAction(x: unknown): ActionInput | null {
   return null;
 }
 
+/** Exactly a Settings object: a whole number of days and a yes or no for each check, nothing more. */
+function settingsShape(v: unknown): Settings | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, any>;
+  if (Object.keys(o).some((k) => k !== 'staleDays' && k !== 'checks')) return null;
+  if (!Number.isInteger(o.staleDays) || o.staleDays < 1 || o.staleDays > 365) return null;
+  if (!o.checks || typeof o.checks !== 'object' || Object.keys(o.checks).length !== CHECK_RULES.length) return null;
+  if (!CHECK_RULES.every((k) => typeof o.checks[k] === 'boolean')) return null;
+  return { staleDays: o.staleDays, checks: Object.fromEntries(CHECK_RULES.map((k) => [k, o.checks[k]])) as Settings['checks'] };
+}
+
 /**
  * Undo in the real dashboard: the opposite change, sent through the same rules on what GitHub has now, so it is
  * refused with a reason if the task moved on. Null when a change has no safe opposite (a new task, an accepted
@@ -185,6 +210,7 @@ export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: 
     case 'editPhase': { const p = before.phases.find((x) => x.number === a.n); return p ? { name: 'editPhase', n: a.n, title: p.title, due: p.due, goal: p.goal } : null; }
     // The plan goes back to what it was, checked against what was just saved, so a teammate's later save is never lost.
     case 'setPlan': return before.planDoc?.trim() && after.planDoc !== undefined ? { name: 'setPlan', text: before.planDoc, base: after.planDoc } : null;
+    case 'setSettings': return before.settings && after.settings ? { name: 'setSettings', settings: before.settings, base: after.settings } : null;
     default: return null;
   }
 }
