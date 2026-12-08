@@ -119,3 +119,28 @@ test('refresh lock: only one holder at a time; a stale lock is taken over', () =
   fs.utimesSync(a, old, old);
   assert.ok(takeLock(tmp), 'stale lock replaced');
 });
+
+test('a branch switch earlier in the same command can\'t carry a commit or push onto main', () => {
+  const c = { branch: 'me/1-x', cfg, rel: null, mode: 'ask', mine: [] };
+  for (const cmd of [
+    'git switch main && git commit -am x',
+    'git checkout main; git push origin HEAD',
+    'git checkout main && git push',
+    'git switch main\ngit merge me/1-x',
+    'git -C . checkout main && git cherry-pick abc',
+  ]) assert.equal(verdict(decide(bash(cmd), c)), 'deny', cmd);
+  // Still fine: naming the branch, restoring files, or switching in a command of its own.
+  for (const cmd of [
+    'git switch me/2-y && git push origin me/2-y',
+    'git checkout -- src/a.ts && git commit -m fix',
+    'git switch main',
+    'git status && git commit -m x',
+  ]) assert.equal(verdict(decide(bash(cmd), c)), 'allow', cmd);
+});
+
+test('a branch switch then a file write in one command waits for its own command', () => {
+  const root = fs.realpathSync.native(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..'));
+  const c = { branch: 'me/1-x', cfg, rel: null, mode: 'ask', mine: [], root };
+  assert.equal(verdict(decide({ ...bash('git switch main && echo x > README.md'), cwd: root }, c)), 'deny');
+  assert.equal(verdict(decide({ ...bash('echo x > README.md'), cwd: root }, c)), 'allow', 'on your own branch, writing is fine');
+});
