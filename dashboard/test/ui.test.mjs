@@ -348,6 +348,9 @@ for (const w of [1440, 390, 700]) {
   check('keys: ? lists the shortcuts', await page.locator('.confirm.keys').isVisible());
   await page.keyboard.press('Escape');
   check('keys: Esc closes the list', (await page.locator('.confirm.keys').count()) === 0);
+  await page.keyboard.press('0');
+  await page.waitForTimeout(300);
+  check('keys: 0 opens Settings, the tenth page', page.url().endsWith('#settings'));
   check('no page errors (phases)', errors.length === 0, errors.join(' | '));
   await ctx.close();
 }

@@ -27,7 +27,7 @@ type Page = (typeof PAGES)[number];
 const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', ideas: 'Ideas', members: 'Members', notes: 'Notes', history: 'History', settings: 'Settings', how: 'How crew works' };
 const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan', 'ideas']], ['Team', ['members', 'notes', 'history', 'settings']]];
 const TABS: Page[] = ['overview', 'mine', 'tasks', 'prs'];
-/** Keys 1 to 8 open the pages in the sidebar's order. */
+/** Keys 1 to 9, then 0, open the pages in the sidebar's order. */
 const KEY_PAGES: Page[] = GROUPS.flatMap(([, items]) => items);
 /** "/app" is the real dashboard (crew's local server, later the hosted one); "/demo" is the sample team. */
 export const LIVE = location.pathname.replace(/\/$/, '') === '/app';
@@ -436,8 +436,8 @@ export function App() {
       if (tour || confirm || profile || sheet !== null || more || picker) return;
       if (e.key === '?') { e.preventDefault(); setKeys((v) => !v); return; }
       if (keys) return;
-      const n = Number(e.key);
-      if (Number.isInteger(n) && n >= 1 && n <= KEY_PAGES.length) { e.preventDefault(); go(KEY_PAGES[n - 1]); return; }
+      const n = /^[0-9]$/.test(e.key) ? Number(e.key) || 10 : 0;
+      if (n >= 1 && n <= KEY_PAGES.length) { e.preventDefault(); go(KEY_PAGES[n - 1]); return; }
       if (e.key === 'n' || e.key === 'N') { e.preventDefault(); setNewTask(true); return; }
       if (e.key === '/') {
         e.preventDefault();
@@ -643,7 +643,7 @@ export function App() {
           <div ref={keysRef} className="confirm keys glass" role="dialog" aria-modal="true" aria-labelledby="keys-title">
             <h2 id="keys-title">Keyboard shortcuts</h2>
             <dl className="key-list">
-              {KEY_PAGES.map((p, i) => <div key={p}><dt><kbd>{i + 1}</kbd></dt><dd>{TITLES[p]}</dd></div>)}
+              {KEY_PAGES.map((p, i) => <div key={p}><dt><kbd>{(i + 1) % 10}</kbd></dt><dd>{TITLES[p]}</dd></div>)}
               <div><dt><kbd>N</kbd></dt><dd>New task</dd></div>
               <div><dt><kbd>/</kbd></dt><dd>Search tasks</dd></div>
               <div><dt><kbd>Esc</kbd></dt><dd>Close what’s open</dd></div>
