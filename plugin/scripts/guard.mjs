@@ -138,15 +138,28 @@ function subOf(words) {
  * often runs `cd /other/repo && git commit` from a session opened somewhere else. */
 export function commandParts(cmd, cwd) {
   let dir = cwd;
+  // Variables set earlier in the same command (D=/x; git -C $D ...), plus $HOME, so their paths can be followed.
+  const env = new Map([['HOME', os.homedir()]]);
   const known = (t) => typeof t === 'string' && t !== '' && t !== '-' && !t.startsWith('-') && !/[$`*?(){}]/.test(t) && !/^~[^/\\]/.test(t);
   const at = (base, t) => path.resolve(base, t.replace(/^~(?=[\\/]|$)/, os.homedir()));
   const out = [];
   for (const part of String(cmd).split(/&&|\|\||;|\||\n/)) {
-    const words = shellWords(part);
+    const raw = shellWords(part);
+    const words = raw.map((w) => expandVars(w, env));
+    // A part that only sets variables (A=/x, export A=/x): remember the ones whose value can be known.
+    const sets = (raw[0] === 'export' ? raw.slice(1) : raw);
+    if (sets.length && sets.every((w) => /^[A-Za-z_]\w*=/.test(w))) {
+      for (const w of sets) {
+        const k = w.slice(0, w.indexOf('=')), v = expandVars(w.slice(w.indexOf('=') + 1), env);
+        if (known(v) || v === '') env.set(k, v.replace(/^~(?=[\\/]|$)/, os.homedir())); else env.delete(k);
+      }
+      out.push({ part, dir, env: new Map(env) });
+      continue;
+    }
     if (['cd', 'pushd', 'popd'].includes(words[0])) {
       dir = words[0] !== 'popd' && words.length === 2 && known(words[1]) ? at(dir, words[1])
         : words[0] === 'cd' && words.length === 1 ? os.homedir() : cwd;
-      out.push({ part, dir });
+      out.push({ part, dir, env: new Map(env) });
       continue;
     }
     let here = dir;
@@ -166,27 +179,42 @@ export function commandParts(cmd, cwd) {
       if (['-c', '--namespace', '--exec-path'].includes(w)) { i++; continue; }
       if (!w.startsWith('-')) break;
     }
-    out.push({ part, dir: here });
+    out.push({ part, dir: here, env: new Map(env) });
   }
   return out;
+}
+
+/** $NAME and ${NAME} replaced from env; any other $ is left as it is (so the word stays unknown). */
+function expandVars(w, env) {
+  return String(w).replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, a, b) => (env.has(a || b) ? env.get(a || b) : m));
 }
 
 const WRITERS = /^(?:sudo\s+)?(rm|mv|cp|touch|truncate|tee|mkdir|rmdir|ln|install|patch)\b/;
 /** The first repo file a shell command would write, or null. Looks at redirections, in-place edits and file
  * commands. Quoted text is skipped, so echo "a > b" is not a write. Paths outside the repo (and /dev/*) are fine. */
 export function shellWrite(cmd, root, cwd) {
+  // Heredoc bodies first (keep the rest of the marker line: `cat <<EOF > file` still writes). Quoted text goes
+  // per part below, after the part's folder (cd X) and variables (D=/x) are read.
+  const noDocs = String(cmd).replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)(?:\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)|[\s\S]*$)/g, ' $3');
+  for (const { part: raw, dir, env } of commandParts(noDocs, cwd)) {
+    const hit = partWrite(raw.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""'), root, dir, env);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function partWrite(part, root, cwd, env) {
   const inRepo = (t) => {
     if (!t || t.startsWith('/dev/') || t.startsWith('&') || t === '-') return false;
-    const abs = realish(path.resolve(cwd, t.replace(/^~(?=[\\/])/, os.homedir())));
+    const x = expandVars(t, env);
+    // A path built from a variable that can't be known here ($TMP/x) isn't taken for a file in the repo.
+    if (/\$/.test(x)) return false;
+    const abs = realish(path.resolve(cwd, x.replace(/^~(?=[\\/])/, os.homedir())));
     const rel = path.relative(root, abs);
     return !rel.startsWith('..') && !path.isAbsolute(rel);
   };
-  // Heredoc bodies first (keep the rest of the marker line: `cat <<EOF > file` still writes), then quoted text.
-  const bare = cmd
-    .replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)(?:\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)|[\s\S]*$)/g, ' $3')
-    .replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""');
-  for (const m of bare.matchAll(/(?:^|[^0-9&>=<-])\d?>>?\|?\s*([^\s;&|<>()]+)/g)) if (inRepo(m[1])) return m[1];
-  for (const part of bare.split(/&&|\|\||;|\||\n/)) {
+  for (const m of part.matchAll(/(?:^|[^0-9&>=<-])\d?>>?\|?\s*([^\s;&|<>()]+)/g)) if (inRepo(m[1])) return m[1];
+  {
     // Redirections (2>/dev/null, 2>&1, > file) are never a file argument of rm/cp/mv: the redirect check above
     // already judged where they write.
     const words = [];
@@ -196,10 +224,11 @@ export function shellWrite(cmd, root, cwd) {
       if (!r) words.push(all[i]);
       else if (!r[1]) i++; // "> file": the target is the next word
     }
-    if (!words.length) continue;
+    if (!words.length) return null;
     const c = words.join(' ');
-    // A path built from a variable ($TMP/x, ${D}/y) can't be known here, so it isn't taken for a file in the repo.
-    const args = words.slice(1).filter((w) => !w.startsWith('-') && w !== '""' && !/^\$/.test(w));
+    // A path built from a variable is expanded when the command set it (D=/x); one that can't be known ($TMP/x) is
+    // left out by inRepo, so it isn't taken for a file in the repo.
+    const args = words.slice(1).filter((w) => !w.startsWith('-') && w !== '""');
     if (/^(?:sed|perl)\b.*\s-[a-z]*i/.test(c) || WRITERS.test(c) || /^git\s+(apply|am)\b/.test(c)) {
       // cp, ln and install only write their destination: the last argument, or the folder after -t.
       const tool = (/^(?:sudo\s+)?(\S+)/.exec(c) || [])[1];
@@ -207,7 +236,7 @@ export function shellWrite(cmd, root, cwd) {
       if (['cp', 'ln', 'install'].includes(tool)) {
         const t = words.findIndex((w) => w === '-t' || w.startsWith('--target-directory'));
         const dest = t >= 0 ? (words[t].includes('=') ? words[t].split('=')[1] : words[t + 1]) : words.slice(1).filter((w) => !w.startsWith('-') && w !== '""').at(-1);
-        looked = dest && !/^\$/.test(dest) ? [dest] : [];
+        looked = dest ? [dest] : [];
       }
       const target = looked.find((a) => !/^s[/|#]/.test(a) && inRepo(a));
       if (target) return target;
