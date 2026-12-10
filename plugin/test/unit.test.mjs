@@ -236,6 +236,32 @@ test('guard: Windows paths keep their backslashes', async () => {
   assert.deepEqual(shellWords('echo "say \\"hi\\""'), ['echo', 'say "hi"']);
 });
 
+test('guard: writes and git commands that only touch other folders are not this repo\'s (#121)', async () => {
+  const { shellWrite, commandParts, gitSub } = await import('../scripts/guard.mjs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const root = path.resolve('/work/repo'), B = path.resolve('/work/b');
+  const w = (c) => shellWrite(c, root, root);
+  // A cd earlier in the command moves where relative paths land.
+  for (const c of [`cd ${B} && echo hi > notes.md`, `cd ${B} && mkdir -p run/logs`, `cd ${B}; nohup ./x.sh > logs/out.txt 2>&1 &`, 'cd ~/.cache && touch a.txt'])
+    assert.equal(w(c), null, c);
+  assert.equal(w(`cd ${B} && cd ${root} && echo x > a.md`), 'a.md');
+  assert.equal(w('cd sub && echo x > a.md'), 'a.md');
+  // Variables: set earlier in the command are followed; unknown ones are not taken for repo files.
+  for (const c of [`D=${B}; mkdir -p $D/logs`, `D=${B}; echo x > $D/a.out`, `export D=${B} && cp x \${D}/y`, 'echo x > $UNKNOWN/a.out', 'mkdir -p $TMPDIR/x', 'echo x > $HOME/a.txt'])
+    assert.equal(w(c), null, c);
+  assert.equal(w(`D=${root}/docs; echo x > $D/a.md`), '$D/a.md');
+  assert.equal(w('D=docs; echo x > $D/a.md'), '$D/a.md');
+  // Heredoc bodies are still skipped with the per-part reading.
+  assert.equal(w(`cd ${B} && cat <<'EOF' > a.md\necho x > b.md\nEOF`), null);
+  // git -C with a variable set earlier is judged in that folder.
+  const gitDir = (c) => commandParts(c, root).filter((p) => gitSub(p.part)).map((p) => p.dir);
+  assert.deepEqual(gitDir(`B=${B}; git -C $B push origin main`), [B]);
+  assert.deepEqual(gitDir(`B=${B} && cd $B && git merge x`), [B]);
+  assert.deepEqual(gitDir('git -C $HOME/b status'), [path.join(os.homedir(), 'b')]);
+  assert.deepEqual(gitDir('B=$(pwd); git -C $B commit'), [root], 'a value it can\'t know stays in the session folder');
+});
+
 test('status: Up next puts urgent tasks first, then high, normal and low, keeping GitHub order within a level', async () => {
   const { urgency } = await import('../scripts/status.mjs');
   const L = (n, ...names) => ({ number: n, labels: names.map((name) => ({ name })) });
