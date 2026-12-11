@@ -18,7 +18,7 @@ const verdict = (cmd) => decide({ tool_name: 'Bash', cwd: R, tool_input: { comma
 const wrongOnes = (variants) => variants.filter((v) => verdict(v.cmd) !== v.touches).map((v) => `${v.touches ? 'should stop' : 'should allow'}: ${JSON.stringify(v.cmd)}`);
 function check(variants) { assert.deepEqual(wrongOnes(variants), []); }
 
-test('generated: writes after cd, pushd and variables are judged where they land (1900+ variants)', () => {
+test('generated: writes after cd, pushd and variables are judged where they land (1800 variants)', () => {
   const v = writeVariants();
   assert.ok(v.length >= 1500, `${v.length} variants`);
   assert.ok(v.some((x) => x.touches) && v.some((x) => !x.touches));
