@@ -7,10 +7,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const GUARD = process.env.GUARD_SCRIPT || fileURLToPath(new URL('../scripts/guard.mjs', import.meta.url));
-const mod = await import(GUARD);
+const mod = await import(pathToFileURL(GUARD).href);
 const { decide, shellWrite } = mod;
 
 const cfg = { mainBranch: 'main', people: [{ name: 'Me', github: 'me', area: 'site' }], areas: { site: { paths: ['site/**'] } }, shared: [], commands: {} };

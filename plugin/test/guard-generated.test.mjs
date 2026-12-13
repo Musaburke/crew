@@ -7,11 +7,11 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { R, writeVariants, quietVariants, joinVariants, shapeVariants, gitVariants } from './guard-generated.mjs';
 
 const GUARD = process.env.GUARD_SCRIPT || fileURLToPath(new URL('../scripts/guard.mjs', import.meta.url));
-const { decide } = await import(GUARD);
+const { decide } = await import(pathToFileURL(GUARD).href);
 const cfg = { mainBranch: 'main', people: [], areas: {}, shared: [] };
 const verdict = (cmd) => decide({ tool_name: 'Bash', cwd: R, tool_input: { command: cmd } }, { branch: 'main', cfg, rel: null, root: R, mode: 'ask', mine: [] })?.hookSpecificOutput?.permissionDecision === 'deny';
 
