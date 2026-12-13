@@ -4,6 +4,9 @@
 export const REPORT_REPO = 'Musaburke/crew';
 export const REPORT_MAX_BYTES = 8 * 1024;
 
+/** An error whose message is crew's own wording, safe to show the caller. Anything else stays on the server. */
+export class ReportError extends Error {}
+
 export interface Report { what: string; version: string; os: string; node: string; error?: string }
 
 const clean = (s: string) => s.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
@@ -28,7 +31,9 @@ export function parseReport(x: unknown): Report | null {
 }
 
 /** Text safe to post: it can't @mention anyone, hide anything in an HTML comment, or break out of its code block. */
-const quiet = (s: string) => s.replace(/@(?=[A-Za-z0-9-])/g, '@​').replace(/<!--/g, '&lt;!--');
+// Also no #123 / owner/repo#123 backlinks and no links: a zero-width space stops GitHub linking them.
+const quiet = (s: string) => s.replace(/@(?=[A-Za-z0-9-])/g, '@​').replace(/<!--/g, '&lt;!--')
+  .replace(/#(?=\d)/g, '#\u200b').replace(/\b(https?:\/\/|www\.)/gi, (m) => m[0] + '\u200b' + m.slice(1));
 export function issueFor(r: Report): { title: string; body: string; labels: string[] } {
   const first = r.what.split('\n')[0].replace(/\s+/g, ' ').slice(0, 70);
   const body = [
@@ -47,12 +52,12 @@ type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 export async function fileReport(r: Report, jwt: string, ua: string, f: Fetch = fetch): Promise<string> {
   const head = (auth: string) => ({ authorization: auth, accept: 'application/vnd.github+json', 'user-agent': ua, 'content-type': 'application/json' });
   const inst = await f(`https://api.github.com/repos/${REPORT_REPO}/installation`, { headers: head(`Bearer ${jwt}`) });
-  if (!inst.ok) throw new Error('crew’s own repo can’t take reports right now.');
+  if (!inst.ok) throw new ReportError('crew’s own repo can’t take reports right now.');
   const { id } = (await inst.json()) as { id: number };
   const tok = await f(`https://api.github.com/app/installations/${id}/access_tokens`, { method: 'POST', headers: head(`Bearer ${jwt}`), body: JSON.stringify({ repositories: [REPORT_REPO.split('/')[1]], permissions: { issues: 'write' } }) });
-  if (!tok.ok) throw new Error('crew’s own repo can’t take reports right now.');
+  if (!tok.ok) throw new ReportError('crew’s own repo can’t take reports right now.');
   const { token } = (await tok.json()) as { token: string };
   const made = await f(`https://api.github.com/repos/${REPORT_REPO}/issues`, { method: 'POST', headers: head(`token ${token}`), body: JSON.stringify(issueFor(r)) });
-  if (!made.ok) throw new Error('GitHub didn’t take the report. Try again later, or report it on GitHub.');
+  if (!made.ok) throw new ReportError('GitHub didn’t take the report. Try again later, or report it on GitHub.');
   return String(((await made.json()) as { html_url?: string }).html_url || '');
 }

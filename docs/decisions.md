@@ -2,6 +2,11 @@
 
 Newest first. One entry per decision: date, who, what, why. Claude adds to this when finishing a task.
 
+## 2026-12-13: Hosted dashboard: how the 8 audit findings were fixed
+- **Who:** Musa (with Claude)
+- **What:** One error boundary around every Worker route (answers JSON with the security headers, logs only the kind of failure). `/api/installed` allows 30 fresh GitHub lookups a minute per Worker instance and then answers 429; the plugin reads that as "unknown" and opens the local dashboard. `/auth/logout` stays `{"ok":true}` when GitHub revoked the token and adds `"revoked":false` when it didn't. `/webhook` answers 401 before reading anything if there is no signature header. Repo names made only of dots are refused. A bad state cookie fails sign-in before the one-time code is spent. `/api/report` returns only crew's own error strings. `#N` references and links in a report are defused with a zero-width space.
+- **Why:** The audit (#127) found 8 low-severity problems, none giving access to anyone's data. Requiring sign-in for `/api/installed` was the other option, but the plugin asks it from a terminal before anyone signs in, so a cap was the smaller change. The cap is per Worker instance, not global, so it slows a spread-out caller down but does not stop one.
+
 ## 2026-12-08: Bug reports about crew, as you or anonymously
 - **Who:** Musa (with Claude)
 - **What:** `crew report` and the report skill (#105). Claude writes a bug report with crew's version, the OS, Node and the error. crew removes home paths, absolute paths, emails, secret-looking strings, and the repo's name, owner, team logins and the git user's name. It prints exactly what would be sent and sends nothing until a second run with `--send`. Under your name, the report is an issue on Musaburke/crew. With `--anonymous`, the hosted Worker's `/api/report` files it as the crew App. Its token is limited to crew's repo with issues:write only. The route refuses browsers (any Origin or Sec-Fetch-Site), takes only one strict JSON shape of up to 8 KB, and builds the issue text itself: no @mentions, no hidden comments. It is limited to 3 reports a minute per address. It fails closed: if the limiter is missing, nothing is filed.
