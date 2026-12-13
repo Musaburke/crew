@@ -10,7 +10,7 @@ import { Live, Refresher } from './live';
 import { MAX_SESSION, UA, refreshSession, tokenFrom } from './auth';
 import { readState, tokenKey } from './refresh';
 import { signed, repoOf, readCapped } from './webhook';
-import { parseReport, fileReport, REPORT_MAX_BYTES } from './report';
+import { parseReport, fileReport, ReportError, REPORT_MAX_BYTES } from './report';
 
 export { Live, Refresher };
 
@@ -48,7 +48,8 @@ const SECURITY: Record<string, string> = {
 };
 const COOKIE = '__Host-crew';
 const STATE = '__Host-crew-state';
-const REPO_RE = /^([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})$/;
+// The name can't be only dots: "." and ".." would climb out of /repos/owner/name in the GitHub URL.
+const REPO_RE = /^([A-Za-z0-9-]{1,39})\/(?!\.+$)([A-Za-z0-9._-]{1,100})$/;
 
 const json = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...SECURITY, ...extra } });
@@ -106,6 +107,9 @@ const cachedRead = (key: string, gh: ReturnType<typeof github>, repo: { owner: s
 // Capped, so asking about many made-up repos can't grow the worker's memory without end.
 const installs = new Map<string, { at: number; v: boolean }>();
 const MAX_INSTALLS = 2000;
+// Fresh lookups cost the App one GitHub call each, with no sign-in to pin them on anyone: cap them per minute.
+const lookups = { at: 0, n: 0 };
+const MAX_LOOKUPS = 30;
 
 async function api(req: Request, env: Env, url: URL): Promise<Response> {
   // Only this page may call: a custom header (other sites can't send it without asking first) and, when the browser
@@ -128,6 +132,9 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     const hit = installs.get(k);
     // A yes holds for 5 minutes; a no only for 30 s, so a fresh install shows up straight away.
     if (hit && Date.now() - hit.at < (hit.v ? 300000 : 30000)) return json({ installed: hit.v });
+    const now = Date.now();
+    if (now - lookups.at > 60000) { lookups.at = now; lookups.n = 0; }
+    if (++lookups.n > MAX_LOOKUPS) return json({ error: 'Too many lookups. Try again in a minute.' }, 429);
     const res = await fetch(`https://api.github.com/repos/${repo.owner}/${repo.name}/installation`, { headers: { authorization: `Bearer ${await appJwt(env.GITHUB_APP_ID, env.GITHUB_APP_KEY)}`, accept: 'application/vnd.github+json', 'user-agent': UA } });
     const v = res.ok;
     remember(installs, k, { at: Date.now(), v }, MAX_INSTALLS);
@@ -218,10 +225,11 @@ async function auth(req: Request, env: Env, url: URL): Promise<Response> {
     const code = url.searchParams.get('code') || '';
     const given = url.searchParams.get('state') || '';
     if (!want || want.length !== 32 || given !== want || !/^[\w-]{1,100}$/.test(code)) return redirect('/?signin=failed', [clear]);
+    let back: ReturnType<typeof parseRepo> = null;
+    try { back = parseRepo(decodeURIComponent(backRaw)); } catch { return redirect('/?signin=failed', [clear]); }
     const s = await tokenFrom(env, { code, redirect_uri: `${url.origin}/auth/callback` });
     if (!s) return redirect('/?signin=failed', [clear]);
     try { s.l = String((await ghUser(s.a, '/user')).login || ''); } catch { return redirect('/?signin=failed', [clear]); }
-    const back = parseRepo(decodeURIComponent(backRaw));
     return redirect(back ? `/app?repo=${encodeURIComponent(`${back.owner}/${back.name}`)}` : '/app', [clear, cookie(COOKIE, await seal(env.SESSION_KEY, s), MAX_SESSION)]);
   }
 
@@ -230,14 +238,17 @@ async function auth(req: Request, env: Env, url: URL): Promise<Response> {
     if (req.headers.get('x-crew') !== '1' || (origin && origin !== url.origin)) return json({ error: 'Not from the dashboard.' }, 403);
     // Signing out also revokes the token at GitHub, so a copied cookie is worthless afterwards.
     const s = await unseal(env.SESSION_KEY, readCookie(req, COOKIE));
+    let revoked = true;
     if (s) {
-      await fetch(`https://api.github.com/applications/${env.GITHUB_CLIENT_ID}/token`, {
+      const res = await fetch(`https://api.github.com/applications/${env.GITHUB_CLIENT_ID}/token`, {
         method: 'DELETE',
         headers: { authorization: `Basic ${btoa(`${env.GITHUB_CLIENT_ID}:${env.GITHUB_CLIENT_SECRET}`)}`, accept: 'application/vnd.github+json', 'user-agent': UA, 'content-type': 'application/json' },
         body: JSON.stringify({ access_token: s.a }),
-      }).catch(() => {});
+      }).catch(() => null);
+      // 204 revoked it; 404 means GitHub no longer knows the token. Anything else: it may still work for a while.
+      revoked = !!res && (res.ok || res.status === 404);
     }
-    return json({ ok: true }, 200, { 'set-cookie': cookie(COOKIE, '', 0) });
+    return json(revoked ? { ok: true } : { ok: true, revoked: false }, 200, { 'set-cookie': cookie(COOKIE, '', 0) });
   }
   return new Response('Not found', { status: 404, headers: SECURITY });
 }
@@ -280,7 +291,7 @@ async function report(req: Request, env: Env): Promise<Response> {
   const r = parseReport(body);
   if (!r) return json({ error: 'That report isn’t in the shape crew sends (say what happened in 10 to 2000 characters).' }, 400);
   try { return json({ url: await fileReport(r, await appJwt(env.GITHUB_APP_ID, env.GITHUB_APP_KEY), UA) }, 201); }
-  catch (e) { return json({ error: e instanceof Error ? e.message : 'Couldn’t file the report.' }, 502); }
+  catch (e) { return json({ error: e instanceof ReportError ? e.message : 'Couldn’t file the report.' }, 502); }
 }
 
 /** The events that change what the board shows. Anything else (and GitHub's ping) wakes nothing. */
@@ -290,6 +301,7 @@ const BOARD_EVENTS = new Set(['issues', 'issue_comment', 'pull_request', 'pull_r
  * but "changed" to that repo's open dashboards. */
 async function webhook(req: Request, env: Env): Promise<Response> {
   if (!env.LIVE || !env.WEBHOOK_SECRET) return new Response('Live updates are off.', { status: 503, headers: SECURITY });
+  if (!req.headers.get('x-hub-signature-256')) return new Response('Bad signature.', { status: 401, headers: SECURITY }); // before reading up to 25 MB
   if (Number(req.headers.get('content-length') || 0) > 25 * 1024 * 1024) return new Response('Too big.', { status: 413, headers: SECURITY });
   const body = await readCapped(req.body, 25 * 1024 * 1024); // GitHub's own cap; chunked bodies have no length header
   if (!body) return new Response('Too big.', { status: 413, headers: SECURITY });
@@ -302,8 +314,7 @@ async function webhook(req: Request, env: Env): Promise<Response> {
   return new Response(null, { status: 204, headers: SECURITY });
 }
 
-export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+async function route(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return Response.redirect(`https://${url.host}${url.pathname}${url.search}`, 301);
     if (url.pathname === '/webhook' && req.method === 'POST') return webhook(req, env);
@@ -319,5 +330,16 @@ export default {
     out.headers.set('content-security-policy', CSP.replace("connect-src 'self'", `connect-src 'self' wss://${url.host}`));
     if (!url.pathname.startsWith('/assets/')) out.headers.set('cache-control', url.pathname.startsWith('/icons/') || url.pathname === '/og.jpg' ? 'public, max-age=86400' : 'no-store');
     return out;
+}
+
+export default {
+  // Anything that escapes a route (a failed token refresh, a bad App key) still answers with crew's headers, never
+  // Cloudflare's bare 500. Only the kind of failure is logged, never tokens or request bodies.
+  async fetch(req: Request, env: Env): Promise<Response> {
+    try { return await route(req, env); }
+    catch (e) {
+      console.error('crew worker error', (e as Error)?.name);
+      return json({ ok: false, error: 'Something went wrong. Try again in a moment.' }, 500);
+    }
   },
 };

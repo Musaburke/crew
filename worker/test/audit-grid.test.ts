@@ -285,10 +285,10 @@ test('[webhook x T6,T4,T5] signed but odd: not JSON 400, unknown event or no rep
   assert.equal((await hook(nb, { 'x-hub-signature-256': sig(nb), 'x-github-event': 'ping' })).status, 204);
   assert.equal((await hook('{}', s('{}'))).status, 204);
   assert.equal(woken.length, 0);
-  const big = await hook('x', { 'content-length': String(26 * 1024 * 1024) });
+  const big = await hook('x', { 'x-hub-signature-256': 'sha256=' + '0'.repeat(64), 'content-length': String(26 * 1024 * 1024) });
   assert.equal(big.status, 413);
   const endless = new ReadableStream({ pull(ctl) { ctl.enqueue(new Uint8Array(1024 * 1024).fill(65)); } });
-  assert.equal((await worker.fetch(new Request(H + '/webhook', { method: 'POST', body: endless, duplex: 'half' } as any), env({ LIVE: {}, WEBHOOK_SECRET: WH }))).status, 413);
+  assert.equal((await worker.fetch(new Request(H + '/webhook', { method: 'POST', headers: { 'x-hub-signature-256': 'sha256=' + '0'.repeat(64) }, body: endless, duplex: 'half' } as any), env({ LIVE: {}, WEBHOOK_SECRET: WH }))).status, 413);
   assert.equal((await worker.fetch(get('/webhook'), env({ LIVE: {}, WEBHOOK_SECRET: WH }))).headers.get('content-type'), 'text/html'); // GET falls through to the page
   assert.equal((await hook(nb, s(nb), env())).status, 503);
   assert.equal((await hook(nb, { 'x-hub-signature-256': sig(nb, ''), 'x-github-event': 'push' }, env({ LIVE: {}, WEBHOOK_SECRET: '' }))).status, 503);
