@@ -237,7 +237,7 @@ test('[report x T8,T3] the issue goes to crew\'s own repo only, whatever the req
   const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
   const m = mockGitHub((u, init) => {
     if (u.endsWith('/installation')) return Response.json({ id: 9 });
-    if (u.includes('/access_tokens')) return Response.json({ token: 'ghs_INSTALLTOKEN' });
+    if (u.includes('/access_tokens')) return Response.json({ token: 'ghs_dummy_INSTALLTOKEN' });
     if (u.endsWith('/issues')) return Response.json({ html_url: 'https://github.com/Musaburke/crew/issues/1' }, { status: 201 });
     return ghMissing();
   });
