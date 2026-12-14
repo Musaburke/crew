@@ -269,7 +269,7 @@ const commands = {
     if (!pr) fail(`Pushed, but this branch has no PR. Open one: crew pr-create`);
     if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
     const me = (myLogin(root) || '').toLowerCase();
-    const reviewers = cfg.people.map((x) => x.github).filter((g) => g && g.toLowerCase() !== me);
+    const reviewers = cfg.review === 'off' ? [] : cfg.people.map((x) => x.github).filter((g) => g && g.toLowerCase() !== me);
     // Ask each reviewer on their own, so one bad login (typo, not a collaborator, or the author) never hides the rest.
     const asked = [], missed = [];
     for (const r of reviewers) (sh('gh', ['pr', 'edit', String(pr.number), '--add-reviewer', r], root).ok ? asked : missed).push(r);
@@ -277,7 +277,7 @@ const commands = {
     if (n) sh('gh', ['issue', 'edit', String(n), '--remove-label', 'paused', '--add-label', 'doing'], root);
     say(`PR #${pr.number}${pr.title ? ` ${pr.title}` : ''} is ready for review${asked.length ? `, requested from ${asked.map((g) => nameOf(cfg, g)).join(', ')}` : ''}: ${pr.url}`);
     if (missed.length) say(`Could not request a review from ${missed.map((g) => `${nameOf(cfg, g)} (${g})`).join(', ')}: check their GitHub login in crew.json and that they can access the repo. Tell them about the PR yourself for now.`);
-    if (!reviewers.length) say('Nobody else is in crew.json "people", so no review was requested.');
+    if (!reviewers.length) say(cfg.review === 'off' ? 'Review is off for this repo, so no review was requested. It can be merged now.' : 'Nobody else is in crew.json "people", so no review was requested.');
     await refresh(root, { fetch: false });
   },
 
@@ -294,10 +294,13 @@ const commands = {
     if (checks === 'failing') fail(`Checks are failing on PR #${pr.number} ${pr.title}. Fix them first: see the Checks tab on ${pr.url}`);
     if (checks === 'running') fail(`Checks are still running on PR #${pr.number} ${pr.title}. Try again in a minute.`);
     const urgent = flag('urgent');
-    const approval = approvalOf(pr);
-    // On a team of one nobody else can approve (GitHub won't let you approve your own PR), so no review is waited on.
-    const solo = !otherReviewers(cfg, me).length;
-    if (approval !== 'APPROVED' && !urgent && !solo) fail(`PR #${pr.number} ${pr.title} is not approved yet${approval === 'CHANGES_REQUESTED' ? ' (changes were requested)' : ''}. Wait for the review, or merge with --urgent if it truly cannot wait.`);
+    let approval = approvalOf(pr);
+    // review "lead": only a lead's approval counts.
+    if (cfg.review === 'lead' && approval === 'APPROVED' && !leadApproved(pr, cfg)) approval = '';
+    // No review is waited on when the lead turned review off, or on a team of one (GitHub won't let you approve
+    // your own PR). Then nothing is flagged "merged without review" either: there was nobody to review it.
+    const solo = cfg.review === 'off' || !otherReviewers(cfg, me).length;
+    if (approval !== 'APPROVED' && !urgent && !solo) fail(`PR #${pr.number} ${pr.title} is not approved yet${approval === 'CHANGES_REQUESTED' ? ' (changes were requested)' : cfg.review === 'lead' ? ' (a lead has to approve it)' : ''}. Wait for the review, or merge with --urgent if it truly cannot wait.`);
     if (pr.mergeable === 'CONFLICTING') fail(`PR #${pr.number} ${pr.title} conflicts with ${cfg.mainBranch}. Catch up with it first (the finish skill does this), then merge.`);
     // A teammate's PR built on this branch: deleting the branch would pull the ground from under it. Stop and say
     // whose; with --keep-branch it merges and leaves the branch, so their PR is untouched.
@@ -1061,6 +1064,15 @@ export function dependentWarning(cfg, pr, dependents) {
 export function otherReviewers(cfg, me) {
   const mine = String(me || '').toLowerCase();
   return (Array.isArray(cfg?.people) ? cfg.people : []).map((p) => String(p.github || '')).filter((g) => g && g.toLowerCase() !== mine);
+}
+
+/** Is the latest approval on this PR from a lead? With no leads listed, everyone is a lead. */
+export function leadApproved(pr, cfg) {
+  const leads = Array.isArray(cfg?.leads) ? cfg.leads.map((l) => String(l).toLowerCase()) : null;
+  if (!leads || !leads.length) return true;
+  const latest = new Map();
+  for (const r of pr.reviews || []) if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)) latest.set(String(r.author?.login || '').toLowerCase(), r.state);
+  return [...latest].some(([login, state]) => state === 'APPROVED' && leads.includes(login));
 }
 
 /** Does a failed merge say GitHub wants an approving review first? */

@@ -142,6 +142,40 @@ function onTask(name, crewJson) {
   return r;
 }
 
+test('merge: review "off" merges an unapproved PR with no flag; "lead" needs a lead\'s approval', { skip }, () => {
+  const pr = (o) => ({ match: 'pr view', out: { number: 9, title: 'T', url: 'u', author: { login: 'me' }, reviewDecision: '', reviews: [], statusCheckRollup: [], isDraft: false, headRefName: 'me/5-flight-search', state: 'OPEN', body: 'Closes #5', mergeable: 'MERGEABLE', ...o } });
+  const team = (review) => ({ ...JSON.parse(JSON.stringify(CREW_JSON)), review, leads: ['me'] });
+  // off: nobody has to approve, so no wait and no "merged without review" label.
+  let r = onTask('review-off', team('off'));
+  let out = crew(r, ['merge'], [pr({})]);
+  assert.equal(out.code, 0, out.out);
+  assert.ok(has(out.calls, 'pr', 'merge', '9', '--squash'));
+  assert.ok(!has(out.calls, 'pr', 'edit', '9', '--add-label', 'crew:unreviewed')); // (status only lists that label, it never adds it)
+  assert.ok(!has(out.calls, 'label', 'create'));
+  assert.doesNotMatch(out.out, /without review/);
+  // teammate (the default): any other person's approval is enough, none waits.
+  r = onTask('review-teammate', team('teammate'));
+  out = crew(r, ['merge'], [pr({})]);
+  assert.equal(out.code, 1); assert.match(out.out, /not approved yet/);
+  // lead: an approval from someone who is not a lead does not count.
+  r = onTask('review-lead', team('lead'));
+  out = crew(r, ['merge'], [pr({ reviewDecision: 'APPROVED', reviews: [{ state: 'APPROVED', author: { login: 'ali' } }] })]);
+  assert.equal(out.code, 1); assert.match(out.out, /a lead has to approve it/);
+  // lead: Ali is the lead here, so his approval is enough.
+  r = onTask('review-lead-ok', { ...team('lead'), leads: ['ali'] });
+  out = crew(r, ['merge'], [pr({ reviewDecision: 'APPROVED', reviews: [{ state: 'APPROVED', author: { login: 'ali' } }] })]);
+  assert.equal(out.code, 0, out.out);
+  assert.ok(has(out.calls, 'pr', 'merge', '9', '--squash'));
+});
+
+test('finish: review "off" asks nobody to review', { skip }, () => {
+  const r = onTask('finish-review-off', { ...JSON.parse(JSON.stringify(CREW_JSON)), review: 'off' });
+  const out = crew(r, ['finish'], [{ match: 'pr view', out: { number: 9, title: 'T', url: 'u', isDraft: true, body: 'Closes #5' } }]);
+  assert.equal(out.code, 0, out.out);
+  assert.ok(!has(out.calls, '--add-reviewer'));
+  assert.match(out.out, /Review is off for this repo/);
+});
+
 test('pause: swaps doing for paused, so the issue has one state', { skip }, () => {
   const r = onTask('pause-labels');
   const out = crew(r, ['pause', 'Done: search. Next: tests.']);
