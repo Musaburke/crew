@@ -176,6 +176,74 @@ test('finish: review "off" asks nobody to review', { skip }, () => {
   assert.match(out.out, /Review is off for this repo/);
 });
 
+/** crew's own repo on a fake GitHub: main is on 1.0.0 (tag v1.0.0) with one fix waiting. Merging the version PR
+ * (the fake "pr merge" route) pushes 1.0.1 to the bare origin, as a real merge would. */
+function crewOwnRepo(name) {
+  // The bare origin lives under .../github.com/Musaburke/crew.git, so the remote reads as crew's own repo on GitHub.
+  const bare = path.join(tmp, `${name}-origin`, 'github.com', 'Musaburke', 'crew.git');
+  const dir = path.join(tmp, name);
+  const other = path.join(tmp, `${name}-other`);
+  fs.mkdirSync(path.dirname(bare), { recursive: true });
+  g(tmp, 'init', '-q', '--bare', '-b', 'main', bare);
+  g(tmp, 'clone', '-q', bare, dir);
+  g(dir, 'config', 'user.email', 't@t'); g(dir, 'config', 'user.name', 't');
+  g(dir, 'switch', '-qc', 'main');
+  const ver = (v) => JSON.stringify({ version: v });
+  fs.mkdirSync(path.join(dir, 'plugin', '.claude-plugin'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'plugin', '.claude-plugin', 'plugin.json'), ver('1.0.0'));
+  fs.writeFileSync(path.join(dir, 'package.json'), ver('1.0.0'));
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ ...CREW_JSON, review: 'off', leads: ['me'] }));
+  g(dir, 'add', '-A'); g(dir, 'commit', '-qm', 'init'); g(dir, 'tag', 'v1.0.0');
+  fs.writeFileSync(path.join(dir, 'fix.txt'), 'x'); g(dir, 'add', '-A'); g(dir, 'commit', '-qm', 'Fix a bug (#2)');
+  g(dir, 'push', '-q', '-u', 'origin', 'main', '--tags');
+  const bump = `git clone -q ${bare} ${other} && cd ${other} && git config user.email t@t && git config user.name t && sed -i.bak 's/1.0.0/1.0.1/' package.json plugin/.claude-plugin/plugin.json && rm -f *.bak plugin/.claude-plugin/*.bak && git commit -qam 'Release v1.0.1 (#7)' && git push -q origin main`;
+  const b64 = (v) => Buffer.from(ver(v)).toString('base64');
+  const prView = (checks) => ({ match: 'pr view 7', out: { number: 7, title: 'Release v1.0.1', url: 'u', author: { login: 'me' }, reviewDecision: '', reviews: [], statusCheckRollup: checks, isDraft: false, headRefName: 'crew-release-v1-0-1', state: 'OPEN', body: '', mergeable: 'MERGEABLE' } });
+  const passing = [{ status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  const routes = (checks) => [
+    { match: 'api -X POST repos/Musaburke/crew/git/refs', out: { ref: 'r' } },
+    { match: 'api repos/Musaburke/crew/contents/', out: { content: b64('1.0.0'), sha: 's' } },
+    { match: 'api -X PUT repos/Musaburke/crew/contents/', out: { ok: true } },
+    { match: 'api -X POST repos/Musaburke/crew/pulls', out: { number: 7, html_url: 'https://github.com/Musaburke/crew/pull/7' } },
+    { match: 'api -X POST repos/Musaburke/crew/issues/7/labels', out: [] },
+    prView(checks),
+    { match: 'pr list --state open --base', out: [] },
+    { match: 'pr merge 7', run: bump },
+    { match: 'api repos/Musaburke/crew/commits/', out: { check_runs: [{ status: 'completed', conclusion: 'success' }] } },
+    { match: 'release create', out: 'https://github.com/Musaburke/crew/releases/tag/v1.0.1' },
+  ];
+  return { dir, routes, passing, failing: [{ status: 'COMPLETED', conclusion: 'FAILURE' }] };
+}
+
+test('golive: one confirmation runs the version PR, the merge and the release, end to end', { skip }, () => {
+  const x = crewOwnRepo('golive-full');
+  const out = crew(x.dir, ['golive', '--version', '1.0.1', '--yes'], x.routes(x.passing), { env: { CREW_POLL_MS: '50' } });
+  assert.equal(out.code, 0, out.out);
+  assert.match(out.out, /crew v1\.0\.1 is live/);
+  const at = (...w) => out.calls.findIndex((c) => w.every((t) => c.includes(t)));
+  assert.ok(at('api', '-X', 'POST', 'repos/Musaburke/crew/pulls') >= 0);
+  assert.ok(at('pr', 'merge', '7', '--squash') > at('api', '-X', 'POST', 'repos/Musaburke/crew/pulls'));
+  assert.ok(at('release', 'create', 'v1.0.1') > at('pr', 'merge', '7', '--squash'));
+  assert.equal(g(x.dir, 'branch', '--show-current'), 'main'); // nobody is moved off their own branch
+});
+
+test('golive: stops with a reason, and publishes nothing, when the version PR\'s checks fail', { skip }, () => {
+  const x = crewOwnRepo('golive-fail');
+  const out = crew(x.dir, ['golive', '--version', '1.0.1', '--yes'], x.routes(x.failing), { env: { CREW_POLL_MS: '50' } });
+  assert.equal(out.code, 1);
+  assert.match(out.out, /checks on PR #7 Release v1\.0\.1 are failing/);
+  assert.ok(!has(out.calls, 'pr', 'merge'));
+  assert.ok(!has(out.calls, 'release', 'create'));
+});
+
+test('golive --no-wait: opens the version PR and stops there, as before', { skip }, () => {
+  const x = crewOwnRepo('golive-nowait');
+  const out = crew(x.dir, ['golive', '--version', '1.0.1', '--yes', '--no-wait'], x.routes(x.passing));
+  assert.equal(out.code, 0, out.out);
+  assert.match(out.out, /Nothing is live yet/);
+  assert.ok(!has(out.calls, 'pr', 'merge'));
+});
+
 test('pause: swaps doing for paused, so the issue has one state', { skip }, () => {
   const r = onTask('pause-labels');
   const out = crew(r, ['pause', 'Done: search. Next: tests.']);

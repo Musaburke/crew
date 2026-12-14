@@ -325,9 +325,9 @@ const commands = {
     if (unreviewed) sh('gh', ['pr', 'comment', String(pr.number), '--body', 'Merged without review (urgent). Please review it after the fact; remove the crew:unreviewed label once done.'], root);
     const issue = issueOfPr(pr);
     if (issue) sh('gh', ['issue', 'edit', String(issue), '--remove-label', 'doing', '--remove-label', 'paused'], root);
-    sh('git', ['switch', cfg.mainBranch], root);
-    sh('git', ['pull', '--ff-only'], root);
-    say(`Merged PR #${pr.number} ${pr.title}${unreviewed ? ' without review (flagged for everyone until reviewed)' : ''}. You are back on ${cfg.mainBranch}, up to date.\n${keepBranch ? `The branch ${pr.headRefName} was kept${dependents.length ? `, because ${dependents.map((d) => `PR #${d.number} ${d.title}`).join(' and ')} builds on it. Once ${dependents.length > 1 ? 'they move' : 'it moves'} onto ${cfg.mainBranch}, the branch can go` : ''}.` : `The branch ${pr.headRefName} was deleted on GitHub. Need it back? Open ${pr.url} and press Restore branch.`}`);
+    const stay = flag('no-switch'); // Go live merges its version PR without moving the person off their own branch
+    if (!stay) { sh('git', ['switch', cfg.mainBranch], root); sh('git', ['pull', '--ff-only'], root); }
+    say(`Merged PR #${pr.number} ${pr.title}${unreviewed ? ' without review (flagged for everyone until reviewed)' : ''}. ${stay ? 'You stayed on your branch.' : `You are back on ${cfg.mainBranch}, up to date.`}\n${keepBranch ? `The branch ${pr.headRefName} was kept${dependents.length ? `, because ${dependents.map((d) => `PR #${d.number} ${d.title}`).join(' and ')} builds on it. Once ${dependents.length > 1 ? 'they move' : 'it moves'} onto ${cfg.mainBranch}, the branch can go` : ''}.` : `The branch ${pr.headRefName} was deleted on GitHub. Need it back? Open ${pr.url} and press Restore branch.`}`);
     await refresh(root, { fetch: false });
   },
 
@@ -815,12 +815,13 @@ Ask the user to confirm in red-flag words (this reaches every team), then run: c
     }
     const step = core.goLive(r, version, actor, ctx, true);
     if (!step.ok) fail(`Not done: ${step.error}`);
-    if (step.value.step === 'publish') {
-      const out = run('gh', ['release', 'create', `v${version}`, '--target', r.mainSha, '--title', `v${version}`, '--generate-notes'], { cwd: root, timeout: 60000 });
+    const publish = (facts) => {
+      const out = run('gh', ['release', 'create', `v${version}`, '--target', facts.mainSha, '--title', `v${version}`, '--generate-notes'], { cwd: root, timeout: 60000 });
       if (!out) fail(`GitHub didn't create the release v${version}. Nothing went live. Check crew doctor, then try again.`);
       return say(`crew v${version} is live: ${out.trim()}
 Every team's crew updates within the hour, and the hosted dashboard deploys from the release.`);
-    }
+    };
+    if (step.value.step === 'publish') return publish(r);
     // Step 1: the version PR, made through the API so the person's own branch and files are never touched.
     const branch = `crew-release-v${version.replace(/\./g, '-')}`;
     if (!ghJson(['api', '-X', 'POST', `repos/${repo}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${r.mainSha}`], root)) fail(`Couldn't make the branch ${branch}. A version PR for v${version} may already exist: merge or close it first.`);
@@ -833,7 +834,22 @@ Every team's crew updates within the hour, and the hosted dashboard deploys from
     }
     const pr = ghJson(['api', '-X', 'POST', `repos/${repo}/pulls`, '-f', `title=Release v${version}`, '-f', `head=${branch}`, '-f', `base=${cfg.mainBranch}`, '-f', `body=Sets crew's version to ${version}. Opened by Go live. Once this is merged and main's checks pass, Go live publishes v${version}.`], root) || fail('Couldn\'t open the pull request.');
     ghJson(['api', '-X', 'POST', `repos/${repo}/issues/${pr.number}/labels`, '-f', 'labels[]=release'], root);
-    say(`Opened PR #${pr.number} Release v${version} (${pr.html_url}). Nothing is live yet: merge it once its checks pass, then go live again to publish v${version}.`);
+    say(`Opened PR #${pr.number} Release v${version} (${pr.html_url}).`);
+    if (flag('no-wait')) return say(`Nothing is live yet: merge it once its checks pass, then go live again to publish v${version}.`);
+    // One confirmation covers the whole run: wait for the PR's checks, merge it, wait for main's checks, publish.
+    // It stops, with the reason, the moment something fails. Nothing is published unless every step went through.
+    const prState = await waitFor(() => checkState(ghJson(['pr', 'view', String(pr.number), '--json', 'statusCheckRollup'], root)?.statusCheckRollup));
+    if (prState !== 'passing') fail(`Stopped: the checks on PR #${pr.number} Release v${version} ${prState === 'failing' ? 'are failing' : prState === 'none' ? 'never started' : 'took too long'}. Nothing is live. See ${pr.html_url}. Fix it, then go live again.`);
+    say(`Checks passed on PR #${pr.number}. Merging it.`);
+    const merged = spawnSync(process.execPath, [process.argv[1], 'merge', String(pr.number), '--no-switch'], { cwd: root, encoding: 'utf8', env: process.env, timeout: 180000 });
+    if (merged.status !== 0) fail(`Stopped: PR #${pr.number} Release v${version} did not merge. Nothing is live.\n${`${merged.stdout}${merged.stderr}`.trim()}`);
+    say(`Merged. Waiting for ${cfg.mainBranch}'s checks.`);
+    let facts;
+    const mainState = await waitFor(() => { facts = goLiveFacts(root, repo, cfg.mainBranch); return facts.mainVersion === version ? facts.mainChecks : 'running'; });
+    if (mainState !== 'passing') fail(`Stopped: ${cfg.mainBranch}'s checks ${mainState === 'failing' ? 'are failing' : mainState === 'none' ? 'never started' : 'took too long'} after the merge. Nothing is live. Fix it, then go live again to publish v${version}.`);
+    const finalStep = core.goLive(facts, version, actor, ctx, true);
+    if (!finalStep.ok) fail(`Not done: ${finalStep.error}`);
+    publish(facts);
   },
 
   /** The PR check (GitHub Action). Reads the event, fails with a plain reason for each rule broken. */
@@ -1016,6 +1032,19 @@ export function needsIssue(labels, files) {
 
 /** Go live's facts from git and one REST call: the last release tag, main's version, what merged since, main's checks.
  * Always fresh (Go live must be right now): fetches main and its tags first. */
+/** Poll until read() settles on passing or failing (or none, after a short grace for checks to appear). Gives up after
+ * 25 minutes. CREW_POLL_MS shortens the wait in tests. */
+async function waitFor(read, { limit = 25 * 60000, noneGrace = 2 * 60000 } = {}) {
+  const every = Number(process.env.CREW_POLL_MS) || 15000;
+  const start = Date.now();
+  for (;;) {
+    const v = read();
+    if (v === 'passing' || v === 'failing') return v;
+    if (v === 'none' && Date.now() - start > (Number(process.env.CREW_POLL_MS) ? every * 3 : noneGrace)) return 'none';
+    if (Date.now() - start > (Number(process.env.CREW_POLL_MS) ? every * 20 : limit)) return 'timeout';
+    await new Promise((res) => setTimeout(res, every));
+  }
+}
 function goLiveFacts(r, repo, main) {
   git(['fetch', '-q', '--tags', 'origin', main], { cwd: r, timeout: 30000 });
   const tags = (git(['tag', '-l', 'v*', '--sort=-v:refname'], { cwd: r }) || '').split('\n').filter((t) => /^v\d+\.\d+\.\d+$/.test(t));

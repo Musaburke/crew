@@ -2,6 +2,7 @@
 // A stand-in for the GitHub CLI in tests. Answers from the JSON file in CREW_FAKE_GH and logs every call.
 // Each route: { "match": "issue view 5", "out": <json or text>, "code": 0 } or "outs": [...] for answers in turn.
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 const file = process.env.CREW_FAKE_GH;
 const fx = JSON.parse(fs.readFileSync(file, 'utf8'));
 const args = process.argv.slice(2);
@@ -17,6 +18,7 @@ if (r.outs) {
   r.used = n + 1;
   fs.writeFileSync(file, JSON.stringify(fx));
 }
+if (r.run) spawnSync('sh', ['-c', r.run], { stdio: 'ignore' }); // e.g. push a commit, as a real merge would
 if (out !== undefined) process.stdout.write(typeof out === 'string' ? out : JSON.stringify(out));
 if (r.err) process.stderr.write(r.err);
 process.exit(r.code || 0);

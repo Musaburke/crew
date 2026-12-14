@@ -2,6 +2,11 @@
 
 Newest first. One entry per decision: date, who, what, why. Claude adds to this when finishing a task.
 
+## 2026-12-14: Review is a repo setting, and Go live takes one confirmation
+- **Who:** Musa (with Claude)
+- **What:** crew.json has `review`: `off` (nobody has to approve, so the author merges their own work and nothing is flagged "merged without review"), `teammate` (anyone else on the team, the default) or `lead` (a lead's approval). `crew merge` and `crew finish` follow it. Go live now runs end to end from one confirmation: version PR, wait for its checks, merge it, wait for main's checks, publish; it stops with the reason when a step fails (`--no-wait` keeps the old two-step run). With review off, finishing a task merges it and offers Go live once. crew's own repo is set to `off`.
+- **Why:** On a team where one person writes everything, review waits for nobody and "merged without review" nags forever. Go live asked for a yes at every step. A lead should choose per repo whether review is needed, and publishing stays a deliberate lead action with one clear confirmation. Not built yet: the Settings page switch (the CLI reads crew.json), and a per-person "can merge own work" list.
+
 ## 2026-12-13: Hosted dashboard: how the 8 audit findings were fixed
 - **Who:** Musa (with Claude)
 - **What:** One error boundary around every Worker route (answers JSON with the security headers, logs only the kind of failure). `/api/installed` allows 30 fresh GitHub lookups a minute per Worker instance and then answers 429; the plugin reads that as "unknown" and opens the local dashboard. `/auth/logout` stays `{"ok":true}` when GitHub revoked the token and adds `"revoked":false` when it didn't. `/webhook` answers 401 before reading anything if there is no signature header. Repo names made only of dots are refused. A bad state cookie fails sign-in before the one-time code is spent. `/api/report` returns only crew's own error strings. `#N` references and links in a report are defused with a zero-width space.
