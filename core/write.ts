@@ -8,7 +8,7 @@ import type { Snapshot } from './types';
 import { GitHubError, type GitHub, type Repo } from './gh';
 
 /** ok: what happened, plus the issue's new version (for an undo) and the id of a new note (so it can be taken back). */
-export type Outcome = { ok: true; activity: string; warning?: string; number?: number; updatedAt?: string; id?: string } | { ok: false; error: string };
+export type Outcome = { ok: true; activity: string; warning?: string; number?: number; updatedAt?: string; id?: string } | { ok: false; error: string; wait?: boolean };
 /** A snapshot the host read moments ago. Under 10 s old, it is used for the rule check instead of reading all of
  * GitHub again; a task's own version is still read fresh (one small call) before anything is written. */
 export interface Cached { snap: Snapshot; raw: Raw; at: number }
@@ -60,11 +60,14 @@ async function saveFile(gh: GitHub, main: string, f: { path: 'docs/plan.md' | 'c
 
 /** The version PR: a crew-release-vX-Y-Z branch from main where plugin.json and package.json say the new version.
  * Only their "version" line changes; the result must still parse with that version, or nothing is opened. */
-async function openVersionPr(gh: GitHub, main: string, sha: string, v: string): Promise<{ pr: number }> {
+async function openVersionPr(gh: GitHub, main: string, sha: string, v: string): Promise<{ pr: number; resumed?: boolean }> {
   const branch = `crew-release-v${v.replace(/\./g, '-')}`;
   try { await gh.rest('POST', 'git/refs', { ref: `refs/heads/${branch}`, sha }); } catch (e) {
-    if (e instanceof GitHubError && e.status === 422) throw new GitHubError(`A pull request for v${v} is already being made (branch ${branch}). Merge or close it first.`, 422);
-    throw e;
+    if (!(e instanceof GitHubError && e.status === 422)) throw e;
+    // Pressing Go live again after closing the page: the version PR is already open, so carry on with that one.
+    const open = await openReleasePr(gh, branch, v);
+    if (open) return { pr: open, resumed: true };
+    throw new GitHubError(`A pull request for v${v} is already being made (branch ${branch}). Merge or close it first.`, 422);
   }
   for (const file of ['plugin/.claude-plugin/plugin.json', 'package.json']) {
     const got = await gh.rest('GET', `contents/${file}?ref=${branch}`);
@@ -78,6 +81,55 @@ async function openVersionPr(gh: GitHub, main: string, sha: string, v: string): 
   const pr = await gh.rest('POST', 'pulls', { title: `Release v${v}`, head: branch, base: main, body: `Sets crew's version to ${v}. Opened by Go live in the crew dashboard. Once this is merged and main's checks pass, Go live publishes v${v}.` });
   try { await gh.rest('PATCH', `issues/${pr.number}`, { labels: ['release'] }); } catch { /* the label only spares the linked-issue check */ }
   return { pr: pr.number };
+}
+
+/** The open pull request on this release branch, if Go live already made one. */
+async function openReleasePr(gh: GitHub, branch: string, v: string): Promise<number | null> {
+  const list = await gh.rest('GET', 'pulls?state=open&per_page=100');
+  const hit = (Array.isArray(list) ? list : []).find((p: any) => p?.head?.ref === branch && p?.title === `Release v${v}`);
+  return hit && Number.isInteger(hit.number) ? hit.number : null;
+}
+
+const RELEASE_TITLE = /^Release v(\d{1,4}\.\d{1,4}\.\d{1,4})$/;
+const VERSION_FILES = ['package.json', 'plugin/.claude-plugin/plugin.json'];
+const VERSION_LINE = /^\s*"version"\s*:\s*"[^"]*",?\s*$/;
+/** Merges a pull request only if Go live opened it, read fresh from GitHub: its branch is crew-release-vX-Y-Z from this
+ * repo (not a fork), its title is "Release vX.Y.Z", it carries the `release` label, a lead opened it, its checks all
+ * passed, and the only change is the "version" line of the two version files. Anything else is refused and nothing merges. */
+async function mergeReleasePr(gh: GitHub, main: string, n: number, isLead: (login: string) => boolean): Promise<{ ok: true; version: string; merged: boolean } | { ok: false; error: string; wait?: boolean }> {
+  const no = (why: string) => ({ ok: false as const, error: `PR #${n} isn’t a release pull request that Go live opened (${why}), so crew won’t merge it.` });
+  const pr = await gh.rest('GET', `pulls/${n}`);
+  const m = RELEASE_TITLE.exec(String(pr?.title || ''));
+  if (!pr || !m) return no('its title isn’t “Release vX.Y.Z”');
+  const v = m[1];
+  if (pr.head?.ref !== `crew-release-v${v.replace(/\./g, '-')}`) return no('its branch isn’t crew-release-v' + v.replace(/\./g, '-'));
+  if (!pr.head?.repo || !pr.base?.repo || pr.head.repo.full_name !== pr.base.repo.full_name) return no('it comes from a fork');
+  if (pr.base?.ref !== main) return no(`it doesn’t target ${main}`);
+  if (!(pr.labels || []).some((l: any) => (typeof l === 'string' ? l : l?.name) === 'release')) return no('it has no release label');
+  if (!isLead(String(pr.user?.login || ''))) return no('a lead didn’t open it');
+  if (pr.merged) return { ok: true, version: v, merged: false };
+  if (pr.state !== 'open') return { ok: false, error: `PR #${n} is closed without being merged.` };
+  const files = await gh.rest('GET', `pulls/${n}/files?per_page=100`);
+  const names = (Array.isArray(files) ? files : []).map((f: any) => String(f?.filename));
+  if (names.length !== VERSION_FILES.length || !VERSION_FILES.every((f) => names.includes(f))) return no('it changes more than the two version files');
+  for (const f of files) {
+    const lines = String(f.patch || '').split('\n').filter((l) => /^[+-]/.test(l));
+    const del = lines.filter((l) => l[0] === '-'), add = lines.filter((l) => l[0] === '+');
+    if (f.status !== 'modified' || del.length !== 1 || add.length !== 1 || !VERSION_LINE.test(del[0].slice(1)) || !VERSION_LINE.test(add[0].slice(1))) return no(`${f.filename} changes more than its version line`);
+    if (!add[0].includes(`"${v}"`)) return no(`${f.filename} doesn’t set version ${v}`);
+  }
+  const sha = String(pr.head?.sha || '');
+  if (!/^[0-9a-f]{40}$/.test(sha)) return no('its latest commit can’t be read');
+  const runs = (await gh.rest('GET', `commits/${sha}/check-runs?per_page=100`))?.check_runs || [];
+  const status = await gh.rest('GET', `commits/${sha}/status`);
+  const statuses = Array.isArray(status?.statuses) ? status.statuses : [];
+  const bad = runs.find((r: any) => r.status === 'completed' && !['success', 'neutral', 'skipped'].includes(r.conclusion));
+  if (bad || ['failure', 'error'].includes(status?.state)) return { ok: false, error: `PR #${n}’s checks failed${bad ? ` (${String(bad.name).slice(0, 60)})` : ''}. Nothing was merged and nothing goes live.` };
+  if (!runs.length && !statuses.length) return { ok: false, error: `PR #${n}’s checks haven’t started yet.`, wait: true };
+  if (runs.some((r: any) => r.status !== 'completed') || (statuses.length && status?.state === 'pending')) return { ok: false, error: `PR #${n}’s checks are still running.`, wait: true };
+  if (pr.mergeable === false) return { ok: false, error: `PR #${n} has a merge conflict. Close it and press Go live again.` };
+  await gh.rest('PUT', `pulls/${n}/merge`, { sha, merge_method: 'squash', commit_title: `Release v${v} (#${n})` });
+  return { ok: true, version: v, merged: true };
 }
 
 const unb64 = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s+/g, '')), (c) => c.charCodeAt(0)));
@@ -103,7 +155,7 @@ async function saveSettings(gh: GitHub, main: string, next: Settings, seen: Sett
 export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { base?: string; confirmed?: boolean; now?: number; cached?: Cached | null } = {}): Promise<Outcome> {
   const t0 = opts.now ?? Date.now();
   // Going live always reads GitHub fresh: the version, the last release and main's checks must be right now.
-  const recent = opts.cached && t0 - opts.cached.at < 10000 && a.name !== 'goLive' ? opts.cached : null;
+  const recent = opts.cached && t0 - opts.cached.at < 10000 && a.name !== 'goLive' && a.name !== 'mergeRelease' ? opts.cached : null;
   let { snap, raw } = recent || (await readSnapshot(gh, repo, opts.now));
   const n = taskOf(a);
   // The issue exactly as GitHub has it now. With a recent snapshot, one small read says whether it is still current.
@@ -128,7 +180,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
   }
 
   const r = runAction(a, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases, ideas: snap.ideas || [], planDoc: snap.planDoc, settings: snap.settings, release: snap.release }, actor, ctx, opts.confirmed);
-  if (!r.ok) return { ok: false, error: r.error || r.confirm || 'That change isn’t allowed.' };
+  if (!r.ok) return { ok: false, error: r.error || r.confirm || 'That change isn’t allowed.', ...(r.wait ? { wait: true } : {}) };
   if (r.unchanged) return { ok: true, activity: '' };
   const done = { ok: true as const, activity: r.activity, ...(r.warning ? { warning: r.warning } : {}) };
 
@@ -175,15 +227,21 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
     }
     case 'goLive': {
       const rel = snap.release!;
-      const step = goLive(rel, a.version, actor, ctx, true);
-      if (!step.ok) return { ok: false, error: step.error || 'That isn’t allowed.' };
+      const step = goLive(rel, a.version, actor, ctx, true, a.only);
+      if (!step.ok) return { ok: false, error: step.error || 'That isn’t allowed.', ...(step.wait ? { wait: true } : {}) };
       const v = step.value.version;
       if (step.value.step === 'publish') {
         await gh.rest('POST', 'releases', { tag_name: `v${v}`, target_commitish: rel.mainSha, name: `v${v}`, generate_release_notes: true });
         return { ...done, warning: `Every team’s crew updates within the hour; the hosted dashboard deploys from the release.` };
       }
       const out = await openVersionPr(gh, raw.config.mainBranch || 'main', rel.mainSha, v);
-      return { ...done, activity: `opened PR #${out.pr} to set crew’s version to ${v}`, warning: `Merge PR #${out.pr} once its checks pass, then press Go live again to publish v${v}.` };
+      return { ...done, number: out.pr, activity: out.resumed ? `carried on with PR #${out.pr} for crew v${v}` : `opened PR #${out.pr} to set crew’s version to ${v}`, warning: `Merge PR #${out.pr} once its checks pass, then press Go live again to publish v${v}.` };
+    }
+    case 'mergeRelease': {
+      const leads = new Set(members.filter((m) => m.role === 'lead').map((m) => m.login.toLowerCase()));
+      const out = await mergeReleasePr(gh, raw.config.mainBranch || 'main', a.pr, (login) => leads.has(login.toLowerCase()));
+      if (!out.ok) return { ok: false, error: out.error, ...(out.wait ? { wait: true } : {}) };
+      return { ...done, number: a.pr, activity: out.merged ? `merged PR #${a.pr}, which sets crew’s version to ${out.version}` : `found PR #${a.pr} already merged` };
     }
     case 'setSettings': {
       const main = raw.config.mainBranch || 'main';

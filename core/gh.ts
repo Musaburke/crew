@@ -36,6 +36,12 @@ const ROUTES: [string, RegExp][] = [
   ['GET', /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json\?ref=crew-release-v\d+-\d+-\d+$/],
   ['PUT', /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json$/],
   ['POST', /^releases$/],
+  // Merging the version PR Go live opened (write.ts checks it is one first): read it, its files and its checks, then squash it.
+  ['GET', /^pulls\/\d{1,9}$/],
+  ['GET', /^pulls\/\d{1,9}\/files\?per_page=100$/],
+  ['GET', /^pulls\?state=open&per_page=100$/],
+  ['GET', /^commits\/[0-9a-f]{40}\/(check-runs\?per_page=100|status)$/],
+  ['PUT', /^pulls\/\d{1,9}\/merge$/],
   ['GET', /^git\/ref\/heads\/[\w./-]+$/],
   ['POST', /^git\/refs$/],
   ['POST', /^pulls$/],
@@ -44,6 +50,7 @@ const ROUTES: [string, RegExp][] = [
 const PLAN_BRANCH = /^crew-(plan|settings|release)-[a-z0-9-]{1,60}$/;
 const RELEASE_BRANCH = /^crew-release-v\d+-\d+-\d+$/;
 const VERSION_FILE = /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json$/;
+const MERGE_KEYS = ['sha', 'merge_method', 'commit_title'];
 const RELEASE_KEYS = ['tag_name', 'target_commitish', 'name', 'generate_release_notes'];
 const bodyOk = (method: string, path: string, body: any) =>
   method === 'POST' && path === 'git/refs' ? typeof body?.ref === 'string' && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, '')) && body.ref.startsWith('refs/heads/')
@@ -54,13 +61,15 @@ const bodyOk = (method: string, path: string, body: any) =>
         && (path === 'contents/docs/plan.md' ? /^crew-plan-/.test(body.branch) || !/^crew-/.test(body.branch) : /^crew-settings-/.test(body.branch) || !/^crew-/.test(body.branch))
       // The version files change only on a crew-release-* branch, never straight on main.
       : method === 'PUT' && VERSION_FILE.test(path) ? typeof body?.branch === 'string' && RELEASE_BRANCH.test(body.branch)
+        // Only a squash of one exact commit, titled "Release vX.Y.Z (#N)": no other way of merging.
+        : method === 'PUT' && /^pulls\/\d+\/merge$/.test(path) ? Boolean(body) && Object.keys(body).every((k) => MERGE_KEYS.includes(k)) && /^[0-9a-f]{40}$/.test(body.sha) && body.merge_method === 'squash' && /^Release v\d+\.\d+\.\d+ \(#\d+\)$/.test(String(body.commit_title))
         // A release is a plain vX.Y.Z on an exact commit: no drafts, no pre-releases, nothing else.
         : method === 'POST' && path === 'releases' ? Boolean(body) && Object.keys(body).every((k) => RELEASE_KEYS.includes(k)) && /^v\d+\.\d+\.\d+$/.test(body.tag_name) && body.name === body.tag_name && /^[0-9a-f]{40}$/.test(body.target_commitish) && body.generate_release_notes === true
           : true;
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
 export const allowed = (method: string, path: string, body?: unknown) => ROUTES.some(([m, re]) => m === method && re.test(path)) && bodyOk(method, path, body);
 /** Going live touches crew's own releases: never any other repo, whatever a page or a bug asks for. */
-export const releaseRoute = (path: string, body?: any) => path === 'releases' || VERSION_FILE.test(path.replace(/\?.*$/, ''))
+export const releaseRoute = (path: string, body?: any) => path === 'releases' || /^pulls(\/\d+(\/files)?)?(\?|$)/.test(path) || /^pulls\/\d+\/merge$/.test(path) || /^commits\/[0-9a-f]{40}\//.test(path) || VERSION_FILE.test(path.replace(/\?.*$/, ''))
   || (path === 'git/refs' && /^refs\/heads\/crew-release-/.test(String(body?.ref))) || (path === 'pulls' && /^crew-release-/.test(String(body?.head)));
 export const CREW_REPO = { owner: 'Musaburke', name: 'crew' };
 const crewRepo = (r: Repo) => r.owner.toLowerCase() === CREW_REPO.owner.toLowerCase() && r.name.toLowerCase() === CREW_REPO.name.toLowerCase();

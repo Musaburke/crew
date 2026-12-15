@@ -18,6 +18,11 @@ var ROUTES = [
 	["GET", /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json\?ref=crew-release-v\d+-\d+-\d+$/],
 	["PUT", /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json$/],
 	["POST", /^releases$/],
+	["GET", /^pulls\/\d{1,9}$/],
+	["GET", /^pulls\/\d{1,9}\/files\?per_page=100$/],
+	["GET", /^pulls\?state=open&per_page=100$/],
+	["GET", /^commits\/[0-9a-f]{40}\/(check-runs\?per_page=100|status)$/],
+	["PUT", /^pulls\/\d{1,9}\/merge$/],
 	["GET", /^git\/ref\/heads\/[\w./-]+$/],
 	["POST", /^git\/refs$/],
 	["POST", /^pulls$/]
@@ -26,17 +31,22 @@ var ROUTES = [
 var PLAN_BRANCH = /^crew-(plan|settings|release)-[a-z0-9-]{1,60}$/;
 var RELEASE_BRANCH = /^crew-release-v\d+-\d+-\d+$/;
 var VERSION_FILE = /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json$/;
+var MERGE_KEYS = [
+	"sha",
+	"merge_method",
+	"commit_title"
+];
 var RELEASE_KEYS = [
 	"tag_name",
 	"target_commitish",
 	"name",
 	"generate_release_notes"
 ];
-var bodyOk = (method, path, body) => method === "POST" && path === "git/refs" ? typeof body?.ref === "string" && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, "")) && body.ref.startsWith("refs/heads/") : method === "POST" && path === "pulls" ? typeof body?.head === "string" && PLAN_BRANCH.test(body.head) : method === "PUT" && (path === "contents/docs/plan.md" || path === "contents/crew.json") ? typeof body?.branch === "string" && /^[\w.-]+(\/[\w.-]+)*$/.test(body.branch) && body.branch.length <= 100 && !/\.\.|(^|\/)\.|\.lock$|\/$/.test(body.branch) && (path === "contents/docs/plan.md" ? /^crew-plan-/.test(body.branch) || !/^crew-/.test(body.branch) : /^crew-settings-/.test(body.branch) || !/^crew-/.test(body.branch)) : method === "PUT" && VERSION_FILE.test(path) ? typeof body?.branch === "string" && RELEASE_BRANCH.test(body.branch) : method === "POST" && path === "releases" ? Boolean(body) && Object.keys(body).every((k) => RELEASE_KEYS.includes(k)) && /^v\d+\.\d+\.\d+$/.test(body.tag_name) && body.name === body.tag_name && /^[0-9a-f]{40}$/.test(body.target_commitish) && body.generate_release_notes === true : true;
+var bodyOk = (method, path, body) => method === "POST" && path === "git/refs" ? typeof body?.ref === "string" && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, "")) && body.ref.startsWith("refs/heads/") : method === "POST" && path === "pulls" ? typeof body?.head === "string" && PLAN_BRANCH.test(body.head) : method === "PUT" && (path === "contents/docs/plan.md" || path === "contents/crew.json") ? typeof body?.branch === "string" && /^[\w.-]+(\/[\w.-]+)*$/.test(body.branch) && body.branch.length <= 100 && !/\.\.|(^|\/)\.|\.lock$|\/$/.test(body.branch) && (path === "contents/docs/plan.md" ? /^crew-plan-/.test(body.branch) || !/^crew-/.test(body.branch) : /^crew-settings-/.test(body.branch) || !/^crew-/.test(body.branch)) : method === "PUT" && VERSION_FILE.test(path) ? typeof body?.branch === "string" && RELEASE_BRANCH.test(body.branch) : method === "PUT" && /^pulls\/\d+\/merge$/.test(path) ? Boolean(body) && Object.keys(body).every((k) => MERGE_KEYS.includes(k)) && /^[0-9a-f]{40}$/.test(body.sha) && body.merge_method === "squash" && /^Release v\d+\.\d+\.\d+ \(#\d+\)$/.test(String(body.commit_title)) : method === "POST" && path === "releases" ? Boolean(body) && Object.keys(body).every((k) => RELEASE_KEYS.includes(k)) && /^v\d+\.\d+\.\d+$/.test(body.tag_name) && body.name === body.tag_name && /^[0-9a-f]{40}$/.test(body.target_commitish) && body.generate_release_notes === true : true;
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
 var allowed = (method, path, body) => ROUTES.some(([m, re]) => m === method && re.test(path)) && bodyOk(method, path, body);
 /** Going live touches crew's own releases: never any other repo, whatever a page or a bug asks for. */
-var releaseRoute = (path, body) => path === "releases" || VERSION_FILE.test(path.replace(/\?.*$/, "")) || path === "git/refs" && /^refs\/heads\/crew-release-/.test(String(body?.ref)) || path === "pulls" && /^crew-release-/.test(String(body?.head));
+var releaseRoute = (path, body) => path === "releases" || /^pulls(\/\d+(\/files)?)?(\?|$)/.test(path) || /^pulls\/\d+\/merge$/.test(path) || /^commits\/[0-9a-f]{40}\//.test(path) || VERSION_FILE.test(path.replace(/\?.*$/, "")) || path === "git/refs" && /^refs\/heads\/crew-release-/.test(String(body?.ref)) || path === "pulls" && /^crew-release-/.test(String(body?.head));
 var CREW_REPO$1 = {
 	owner: "Musaburke",
 	name: "crew"
@@ -1562,7 +1572,7 @@ function suggestVersion(r) {
 }
 /** A lead puts a new crew version live. Two steps: when main isn't on that version yet, a pull request that sets it
 * ("bump"); once that is merged and main's checks pass, the release itself ("publish"). Always asks first, in red. */
-function goLive(release, version, actor, ctx, confirmed = false) {
+function goLive(release, version, actor, ctx, confirmed = false, only) {
 	if (!release) return {
 		ok: false,
 		error: "Go live is only for crew’s own repo."
@@ -1583,6 +1593,11 @@ function goLive(release, version, actor, ctx, confirmed = false) {
 	if (!release.waiting && release.lastTag) return {
 		ok: false,
 		error: `Nothing has changed since ${release.lastTag}.`
+	};
+	if (only === "publish" && v !== release.mainVersion) return {
+		ok: false,
+		error: `main isn’t on ${v} yet.`,
+		wait: true
 	};
 	if (v !== release.mainVersion) {
 		if (newer(release.mainVersion, release.lastTag) && newer(v, release.mainVersion) === false) return {
@@ -1607,7 +1622,8 @@ function goLive(release, version, actor, ctx, confirmed = false) {
 	}
 	if (release.mainChecks === "running") return {
 		ok: false,
-		error: "main’s checks are still running (Mac included). Go live once they pass."
+		error: "main’s checks are still running (Mac included). Go live once they pass.",
+		wait: true
 	};
 	if (release.mainChecks !== "passing") return {
 		ok: false,
@@ -1627,6 +1643,27 @@ function goLive(release, version, actor, ctx, confirmed = false) {
 			version: v
 		},
 		activity: `put crew v${v} live`
+	};
+}
+/** Merging the release PR Go live opened: crew's own repo, a lead only. The PR itself (its branch, label, title, checks and
+* files) is checked in write.ts on GitHub's fresh copy; this is the part that needs no GitHub. */
+function mergeRelease(release, pr, actor, ctx) {
+	if (!release) return {
+		ok: false,
+		error: "Go live is only for crew’s own repo."
+	};
+	if (!inTeam(ctx, actor.login) || actor.role !== "lead") return {
+		ok: false,
+		error: "Only a lead can put a new crew live."
+	};
+	if (typeof pr !== "number" || !Number.isInteger(pr) || pr < 1) return {
+		ok: false,
+		error: "Which pull request?"
+	};
+	return {
+		ok: true,
+		value: { pr },
+		activity: `merged release PR #${pr}`
 	};
 }
 // ../core/markers.ts
@@ -2645,7 +2682,14 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 			} : r;
 		}
 		case "goLive": {
-			const r = goLive(b.release, a.version, actor, ctx, confirmed);
+			const r = goLive(b.release, a.version, actor, ctx, confirmed, a.only);
+			return r.ok ? {
+				...r,
+				value: b
+			} : r;
+		}
+		case "mergeRelease": {
+			const r = mergeRelease(b.release, a.pr, actor, ctx);
 			return r.ok ? {
 				...r,
 				value: b
@@ -2798,10 +2842,18 @@ function parseAction(x) {
 				...body ? { body } : {}
 			} : null;
 		}
-		case "goLive": return typeof o.version === "string" && /^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(o.version) ? {
+		case "goLive": return typeof o.version === "string" && /^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(o.version) && (o.only === void 0 || o.only === "publish") ? {
 			name: "goLive",
-			version: o.version.replace(/^v/, "")
+			version: o.version.replace(/^v/, ""),
+			...o.only ? { only: "publish" } : {}
 		} : null;
+		case "mergeRelease": {
+			const pr = num(o.pr);
+			return pr !== null && pr > 0 ? {
+				name: "mergeRelease",
+				pr
+			} : null;
+		}
 		case "setSettings": {
 			const settings = settingsShape(o.settings);
 			if (!settings) return null;
@@ -3135,8 +3187,13 @@ async function openVersionPr(gh, main, sha, v) {
 			sha
 		});
 	} catch (e) {
-		if (e instanceof GitHubError && e.status === 422) throw new GitHubError(`A pull request for v${v} is already being made (branch ${branch}). Merge or close it first.`, 422);
-		throw e;
+		if (!(e instanceof GitHubError && e.status === 422)) throw e;
+		const open = await openReleasePr(gh, branch, v);
+		if (open) return {
+			pr: open,
+			resumed: true
+		};
+		throw new GitHubError(`A pull request for v${v} is already being made (branch ${branch}). Merge or close it first.`, 422);
 	}
 	for (const file of ["plugin/.claude-plugin/plugin.json", "package.json"]) {
 		const got = await gh.rest("GET", `contents/${file}?ref=${branch}`);
@@ -3163,6 +3220,89 @@ async function openVersionPr(gh, main, sha, v) {
 		await gh.rest("PATCH", `issues/${pr.number}`, { labels: ["release"] });
 	} catch {}
 	return { pr: pr.number };
+}
+/** The open pull request on this release branch, if Go live already made one. */
+async function openReleasePr(gh, branch, v) {
+	const list = await gh.rest("GET", "pulls?state=open&per_page=100");
+	const hit = (Array.isArray(list) ? list : []).find((p) => p?.head?.ref === branch && p?.title === `Release v${v}`);
+	return hit && Number.isInteger(hit.number) ? hit.number : null;
+}
+var RELEASE_TITLE = /^Release v(\d{1,4}\.\d{1,4}\.\d{1,4})$/;
+var VERSION_FILES = ["package.json", "plugin/.claude-plugin/plugin.json"];
+var VERSION_LINE = /^\s*"version"\s*:\s*"[^"]*",?\s*$/;
+/** Merges a pull request only if Go live opened it, read fresh from GitHub: its branch is crew-release-vX-Y-Z from this
+* repo (not a fork), its title is "Release vX.Y.Z", it carries the `release` label, a lead opened it, its checks all
+* passed, and the only change is the "version" line of the two version files. Anything else is refused and nothing merges. */
+async function mergeReleasePr(gh, main, n, isLead) {
+	const no = (why) => ({
+		ok: false,
+		error: `PR #${n} isn’t a release pull request that Go live opened (${why}), so crew won’t merge it.`
+	});
+	const pr = await gh.rest("GET", `pulls/${n}`);
+	const m = RELEASE_TITLE.exec(String(pr?.title || ""));
+	if (!pr || !m) return no("its title isn’t “Release vX.Y.Z”");
+	const v = m[1];
+	if (pr.head?.ref !== `crew-release-v${v.replace(/\./g, "-")}`) return no("its branch isn’t crew-release-v" + v.replace(/\./g, "-"));
+	if (!pr.head?.repo || !pr.base?.repo || pr.head.repo.full_name !== pr.base.repo.full_name) return no("it comes from a fork");
+	if (pr.base?.ref !== main) return no(`it doesn’t target ${main}`);
+	if (!(pr.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === "release")) return no("it has no release label");
+	if (!isLead(String(pr.user?.login || ""))) return no("a lead didn’t open it");
+	if (pr.merged) return {
+		ok: true,
+		version: v,
+		merged: false
+	};
+	if (pr.state !== "open") return {
+		ok: false,
+		error: `PR #${n} is closed without being merged.`
+	};
+	const files = await gh.rest("GET", `pulls/${n}/files?per_page=100`);
+	const names = (Array.isArray(files) ? files : []).map((f) => String(f?.filename));
+	if (names.length !== VERSION_FILES.length || !VERSION_FILES.every((f) => names.includes(f))) return no("it changes more than the two version files");
+	for (const f of files) {
+		const lines = String(f.patch || "").split("\n").filter((l) => /^[+-]/.test(l));
+		const del = lines.filter((l) => l[0] === "-"), add = lines.filter((l) => l[0] === "+");
+		if (f.status !== "modified" || del.length !== 1 || add.length !== 1 || !VERSION_LINE.test(del[0].slice(1)) || !VERSION_LINE.test(add[0].slice(1))) return no(`${f.filename} changes more than its version line`);
+		if (!add[0].includes(`"${v}"`)) return no(`${f.filename} doesn’t set version ${v}`);
+	}
+	const sha = String(pr.head?.sha || "");
+	if (!/^[0-9a-f]{40}$/.test(sha)) return no("its latest commit can’t be read");
+	const runs = (await gh.rest("GET", `commits/${sha}/check-runs?per_page=100`))?.check_runs || [];
+	const status = await gh.rest("GET", `commits/${sha}/status`);
+	const statuses = Array.isArray(status?.statuses) ? status.statuses : [];
+	const bad = runs.find((r) => r.status === "completed" && ![
+		"success",
+		"neutral",
+		"skipped"
+	].includes(r.conclusion));
+	if (bad || ["failure", "error"].includes(status?.state)) return {
+		ok: false,
+		error: `PR #${n}’s checks failed${bad ? ` (${String(bad.name).slice(0, 60)})` : ""}. Nothing was merged and nothing goes live.`
+	};
+	if (!runs.length && !statuses.length) return {
+		ok: false,
+		error: `PR #${n}’s checks haven’t started yet.`,
+		wait: true
+	};
+	if (runs.some((r) => r.status !== "completed") || statuses.length && status?.state === "pending") return {
+		ok: false,
+		error: `PR #${n}’s checks are still running.`,
+		wait: true
+	};
+	if (pr.mergeable === false) return {
+		ok: false,
+		error: `PR #${n} has a merge conflict. Close it and press Go live again.`
+	};
+	await gh.rest("PUT", `pulls/${n}/merge`, {
+		sha,
+		merge_method: "squash",
+		commit_title: `Release v${v} (#${n})`
+	});
+	return {
+		ok: true,
+		version: v,
+		merged: true
+	};
 }
 var unb64 = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s+/g, "")), (c) => c.charCodeAt(0)));
 /** Team settings, written into crew.json as GitHub has it right now. Only staleDays, checks and review change; every other
@@ -3197,7 +3337,7 @@ async function saveSettings(gh, main, next, seen, raw, team, me, message) {
 }
 async function perform(gh, repo, a, opts = {}) {
 	const t0 = opts.now ?? Date.now();
-	const recent = opts.cached && t0 - opts.cached.at < 1e4 && a.name !== "goLive" ? opts.cached : null;
+	const recent = opts.cached && t0 - opts.cached.at < 1e4 && a.name !== "goLive" && a.name !== "mergeRelease" ? opts.cached : null;
 	let { snap, raw } = recent || await readSnapshot(gh, repo, opts.now);
 	const n = taskOf(a);
 	let fresh = null;
@@ -3258,7 +3398,8 @@ async function perform(gh, repo, a, opts = {}) {
 	}, actor, ctx, opts.confirmed);
 	if (!r.ok) return {
 		ok: false,
-		error: r.error || r.confirm || "That change isn’t allowed."
+		error: r.error || r.confirm || "That change isn’t allowed.",
+		...r.wait ? { wait: true } : {}
 	};
 	if (r.unchanged) return {
 		ok: true,
@@ -3342,10 +3483,11 @@ async function perform(gh, repo, a, opts = {}) {
 		}
 		case "goLive": {
 			const rel = snap.release;
-			const step = goLive(rel, a.version, actor, ctx, true);
+			const step = goLive(rel, a.version, actor, ctx, true, a.only);
 			if (!step.ok) return {
 				ok: false,
-				error: step.error || "That isn’t allowed."
+				error: step.error || "That isn’t allowed.",
+				...step.wait ? { wait: true } : {}
 			};
 			const v = step.value.version;
 			if (step.value.step === "publish") {
@@ -3363,8 +3505,23 @@ async function perform(gh, repo, a, opts = {}) {
 			const out = await openVersionPr(gh, raw.config.mainBranch || "main", rel.mainSha, v);
 			return {
 				...done,
-				activity: `opened PR #${out.pr} to set crew’s version to ${v}`,
+				number: out.pr,
+				activity: out.resumed ? `carried on with PR #${out.pr} for crew v${v}` : `opened PR #${out.pr} to set crew’s version to ${v}`,
 				warning: `Merge PR #${out.pr} once its checks pass, then press Go live again to publish v${v}.`
+			};
+		}
+		case "mergeRelease": {
+			const leads = new Set(members.filter((m) => m.role === "lead").map((m) => m.login.toLowerCase()));
+			const out = await mergeReleasePr(gh, raw.config.mainBranch || "main", a.pr, (login) => leads.has(login.toLowerCase()));
+			if (!out.ok) return {
+				ok: false,
+				error: out.error,
+				...out.wait ? { wait: true } : {}
+			};
+			return {
+				...done,
+				number: a.pr,
+				activity: out.merged ? `merged PR #${a.pr}, which sets crew’s version to ${out.version}` : `found PR #${a.pr} already merged`
 			};
 		}
 		case "setSettings": {
@@ -3678,4 +3835,4 @@ async function planAt(gh, sha) {
 		throw e;
 	}
 }
-export { CREW_REPO, GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, cleanTag, github, goLive, isCrewRepo, issuePatch, marker, membersOf, newer, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, setSettings, settingsOf, stripMarkers, suggestVersion, withCollaborators, writeDue, writeTick };
+export { CREW_REPO, GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, cleanTag, github, goLive, isCrewRepo, issuePatch, marker, membersOf, mergeRelease, newer, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, setSettings, settingsOf, stripMarkers, suggestVersion, withCollaborators, writeDue, writeTick };
