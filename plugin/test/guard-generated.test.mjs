@@ -1,6 +1,6 @@
 // Generated command variants: the guard must stop a command only when it touches THIS repo (on main).
 // The variants come from guard-generated.mjs. Variants that expose a real guard bug are listed in `known` and
-// run only in the skipped tests at the bottom, each with the command that fails. They are not fixed here.
+// run in their own tests at the bottom, each with the command that failed before the fix.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -84,7 +84,7 @@ test('generated: a git commit is stopped only when it lands in a crew repo on ma
   await checkGit(v);
 });
 
-// ---- real guard bugs found by the variants above. Skipped: guard.mjs is not changed here. ----
+// ---- guard bugs found by the variants above, fixed in #125. Each keeps its own test so a regression names the shape. ----
 const bugs = {
   'subshell-cd-not-followed': 'A cd inside ( ... ) or { ... } or sh -c is not followed: the guard judges the command in the session\'s repo. A commit in another repo is stopped here, and a write to this repo after cd elsewhere is let through, e.g. "cd /other && (cd /this/repo && echo x > a.txt)" is allowed on main.',
   'brace-group-cd-not-followed': '{ cd /other; echo x > a.txt; } is judged in the session\'s repo, so a write that only touches /other is stopped.',
@@ -96,7 +96,7 @@ const bugs = {
 };
 for (const [bug, note] of Object.entries(bugs)) {
   if (!known.has(bug) && !git.some((v) => v.bug === bug)) continue;
-  (process.env.RUN_KNOWN_BUGS ? test : test.skip)(`BUG ${bug}: ${note}`, async () => {
+  test(`fixed #125 ${bug}: ${note}`, async () => {
     await checkGit(git.filter((v) => v.bug === bug), wrongOnes(shapeVariants().filter((v) => v.bug === bug)));
   });
 }

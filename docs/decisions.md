@@ -2,6 +2,12 @@
 
 Newest first. One entry per decision: date, who, what, why. Claude adds to this when finishing a task.
 
+## 2026-12-15: Guard reads commands the way a shell does (#125)
+- **Who:** Musa (with Claude)
+- **What:** The guard now cuts a command into simple commands with a quote-aware splitter (`splitTokens` in `plugin/scripts/guard.mjs`) instead of splitting on `&&`, `;` and `|` as plain text. A `cd` inside `( )` ends with the subshell, a command followed by `&` does not pass its `cd` on, `{ }` groups are read as the same shell, and the script in `sh -c` / `bash -c` is judged as commands of its own, in the folder it runs in. File arguments are read from the unquoted words, so `touch "a b.txt"` counts as a write. `decide` and `main` share one splitter (`splitParts`), so a git command judged in another repo matches the same text in both.
+- **Why:** Five kinds of command wrote to main, or committed there, past the guard. Blanking quoted text kept `echo "a > b"` safe but also hid real writes. All seven shapes the generated tests had marked as known bugs now pass (the two false-stops among them), and those tests always run.
+- **Limit:** A `cd` in one stage of a pipeline is not followed. Command substitution `$( )` stays inside its word and its commands are not judged on their own.
+
 ## 2026-12-14: Review is a repo setting, and Go live takes one confirmation
 - **Who:** Musa (with Claude)
 - **What:** crew.json has `review`: `off` (nobody has to approve, so the author merges their own work and nothing is flagged "merged without review"), `teammate` (anyone else on the team, the default) or `lead` (a lead's approval). `crew merge` and `crew finish` follow it. Go live now runs end to end from one confirmation: version PR, wait for its checks, merge it, wait for main's checks, publish; it stops with the reason when a step fails (`--no-wait` keeps the old two-step run). With review off, finishing a task merges it and offers Go live once. crew's own repo is set to `off`.
