@@ -764,6 +764,7 @@ for (const w of [1440, 390, 700]) {
   check('settings: a member can’t switch anything', await page.locator('.setting input[role="switch"]').first().isDisabled());
   check('settings: branch clean-up shows its GitHub state', (await page.locator('.setting-state').textContent()) === 'On');
   check('settings: links to the GitHub setting', ((await page.locator('a:has-text("Change on GitHub")').getAttribute('href')) || '').includes('/settings#merge-button-settings'));
+  check('settings: a member can’t change who reviews', await page.locator('select[aria-label="Who has to approve a pull request before it merges"]').isDisabled());
   await page.click('.view-as');
   await page.click('.listbox li:has-text("Jon")');
   await page.waitForTimeout(300);
@@ -773,6 +774,15 @@ for (const w of [1440, 390, 700]) {
   await page.click('.settings-save button:has-text("Save settings")');
   check('settings: saved', (await toast(page)).includes('Settings saved'), await toast(page));
   check('settings: Save goes once saved', (await page.locator('.settings-save').count()) === 0);
+  const review = page.locator('select[aria-label="Who has to approve a pull request before it merges"]');
+  check('settings: review starts on a teammate', (await review.inputValue()) === 'teammate');
+  await review.selectOption('off');
+  await page.click('.settings-save button:has-text("Save settings")');
+  check('settings: turning reviews off asks first, in red', (await page.locator('.confirm.danger').isVisible()) && ((await page.locator('.confirm').textContent()) || '').includes('without a review'));
+  await page.click('.confirm button:has-text("Cancel")');
+  await review.selectOption('lead');
+  await page.click('.settings-save button:has-text("Save settings")');
+  check('settings: asking for more review saves without a question', (await toast(page)).includes('Settings saved'), await toast(page));
   const secrets = section(page, 'crew check on pull requests').locator('.setting', { hasText: 'No secrets' }).locator('input');
   await secrets.uncheck();
   await page.click('.settings-save button:has-text("Save settings")');

@@ -1435,8 +1435,15 @@ var CHECK_RULES = [
 	"secrets",
 	"tests"
 ];
+/** Who must approve a pull request before it merges: nobody, anyone else on the team, or a lead. */
+var REVIEW_MODES = [
+	"off",
+	"teammate",
+	"lead"
+];
 var DEFAULT_SETTINGS = {
 	staleDays: 2,
+	review: "teammate",
 	checks: {
 		issue: true,
 		area: false,
@@ -1460,12 +1467,14 @@ function settingsOf(c) {
 	};
 	for (const k of CHECK_RULES) if (typeof c?.checks?.[k] === "boolean") checks[k] = c.checks[k];
 	const d = Number(c?.staleDays);
+	const review = REVIEW_MODES.includes(c?.review) ? c.review : DEFAULT_SETTINGS.review;
 	return {
 		staleDays: Number.isInteger(d) && d >= 1 && d <= 30 ? d : DEFAULT_SETTINGS.staleDays,
-		checks
+		checks,
+		review
 	};
 }
-var sameSettings = (a, b) => a.staleDays === b.staleDays && CHECK_RULES.every((k) => a.checks[k] === b.checks[k]);
+var sameSettings = (a, b) => a.staleDays === b.staleDays && a.review === b.review && CHECK_RULES.every((k) => a.checks[k] === b.checks[k]);
 /** A lead changes team settings. `base` is what the page showed, so a teammate's change in between is never undone. */
 function setSettings(current, next, actor, ctx, base, confirmed = false) {
 	if (!inTeam(ctx, actor.login) || actor.role !== "lead") return {
@@ -1475,6 +1484,10 @@ function setSettings(current, next, actor, ctx, base, confirmed = false) {
 	if (!Number.isInteger(next.staleDays) || next.staleDays < 1 || next.staleDays > 30) return {
 		ok: false,
 		error: `Pick between 1 and 30 days.`
+	};
+	if (!REVIEW_MODES.includes(next.review)) return {
+		ok: false,
+		error: "Pick off, a teammate or a lead for reviews."
 	};
 	if (base && !sameSettings(base, current)) return {
 		ok: false,
@@ -1487,6 +1500,13 @@ function setSettings(current, next, actor, ctx, base, confirmed = false) {
 		unchanged: true
 	};
 	const off = CHECK_RULES.filter((k) => current.checks[k] && !next.checks[k]);
+	if (current.review !== "off" && next.review === "off" && !confirmed) return {
+		ok: false,
+		danger: true,
+		confirm: "Anyone on the team will be able to merge their own pull requests without a review, and nothing will be flagged as merged without review. Turn reviews off?",
+		confirmTitle: "Turn reviews off?",
+		confirmYes: "Turn off"
+	};
 	if (off.length && !confirmed) return {
 		ok: false,
 		danger: true,
@@ -1497,11 +1517,13 @@ function setSettings(current, next, actor, ctx, base, confirmed = false) {
 	const said = [];
 	if (next.staleDays !== current.staleDays) said.push(`work counts as stale after ${next.staleDays} day${next.staleDays === 1 ? "" : "s"}`);
 	for (const k of CHECK_RULES) if (next.checks[k] !== current.checks[k]) said.push(`crew check ${next.checks[k] ? "now asks for" : "no longer asks for"} ${CHECK_WORDS[k]}`);
+	if (next.review !== current.review) said.push(next.review === "off" ? "pull requests no longer need a review" : next.review === "lead" ? "pull requests need a lead’s review" : "pull requests need a teammate’s review");
 	return {
 		ok: true,
 		value: {
 			staleDays: next.staleDays,
-			checks: { ...next.checks }
+			checks: { ...next.checks },
+			review: next.review
 		},
 		activity: `changed team settings: ${said.join(", ")}`
 	};
@@ -2894,12 +2916,14 @@ function parseAction(x) {
 function settingsShape(v) {
 	if (!v || typeof v !== "object") return null;
 	const o = v;
-	if (Object.keys(o).some((k) => k !== "staleDays" && k !== "checks")) return null;
+	if (Object.keys(o).some((k) => k !== "staleDays" && k !== "checks" && k !== "review")) return null;
+	if (!REVIEW_MODES.includes(o.review)) return null;
 	if (!Number.isInteger(o.staleDays) || o.staleDays < 1 || o.staleDays > 365) return null;
 	if (!o.checks || typeof o.checks !== "object" || Object.keys(o.checks).length !== CHECK_RULES.length) return null;
 	if (!CHECK_RULES.every((k) => typeof o.checks[k] === "boolean")) return null;
 	return {
 		staleDays: o.staleDays,
+		review: o.review,
 		checks: Object.fromEntries(CHECK_RULES.map((k) => [k, o.checks[k]]))
 	};
 }
@@ -3141,7 +3165,7 @@ async function openVersionPr(gh, main, sha, v) {
 	return { pr: pr.number };
 }
 var unb64 = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s+/g, "")), (c) => c.charCodeAt(0)));
-/** Team settings, written into crew.json as GitHub has it right now. Only staleDays and checks change; every other
+/** Team settings, written into crew.json as GitHub has it right now. Only staleDays, checks and review change; every other
 * line of the file stays as it is. The lead check runs again on this fresh copy, so a stale page can't slip past it. */
 async function saveSettings(gh, main, next, seen, raw, team, me, message) {
 	const file = await gh.rest("GET", `contents/crew.json?ref=${main}`);
@@ -3156,8 +3180,9 @@ async function saveSettings(gh, main, next, seen, raw, team, me, message) {
 	const cfg = parseConfig(text);
 	if (!(cfg && membersOf(cfg, raw.admins, team).find((m) => m.login.toLowerCase() === me.toLowerCase())?.role === "lead")) return { error: "Only a lead can change team settings." };
 	const now = settingsOf(obj);
-	if (now.staleDays !== seen.staleDays || Object.keys(now.checks).some((k) => now.checks[k] !== seen.checks[k])) return { error: "Someone changed the settings while you had them open. Showing theirs now." };
+	if (now.staleDays !== seen.staleDays || now.review !== seen.review || Object.keys(now.checks).some((k) => now.checks[k] !== seen.checks[k])) return { error: "Someone changed the settings while you had them open. Showing theirs now." };
 	obj.staleDays = next.staleDays;
+	obj.review = next.review;
 	obj.checks = {
 		...obj.checks && typeof obj.checks === "object" && !Array.isArray(obj.checks) ? obj.checks : {},
 		...next.checks

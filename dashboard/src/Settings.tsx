@@ -2,7 +2,7 @@
 // the change: the server runs the same lead check again on crew.json as GitHub has it, and writes nothing else.
 import { useEffect, useState } from 'react';
 import { Icon } from './Icons';
-import { andList, CHECK_RULES, STALE_MAX, type CheckRule, type Settings as S } from './logic';
+import { andList, CHECK_RULES, REVIEW_MODES, STALE_MAX, type CheckRule, type ReviewMode, type Settings as S } from './logic';
 import type { Ctx } from './pages';
 import { PageHead, PanelHead, repoUrl } from './shared';
 
@@ -13,7 +13,12 @@ const CHECKS: Record<CheckRule, [string, string]> = {
   secrets: ['No secrets', 'Pull requests can’t add keys, passwords or tokens.'],
   tests: ['Tests pass', 'The team’s test command passes before merging.'],
 };
-const same = (a: S, b: S) => a.staleDays === b.staleDays && CHECK_RULES.every((k) => a.checks[k] === b.checks[k]);
+const REVIEWS: Record<ReviewMode, [string, string]> = {
+  off: ['Off', 'Nobody has to approve. The author merges their own work, and nothing is flagged as merged without review. Right for a team of one.'],
+  teammate: ['A teammate', 'Someone else on the team approves before a pull request merges.'],
+  lead: ['A lead', 'A lead approves before a pull request merges.'],
+};
+const same = (a: S, b: S) => a.staleDays === b.staleDays && a.review === b.review && CHECK_RULES.every((k) => a.checks[k] === b.checks[k]);
 
 export function Settings(c: Ctx) {
   const saved = c.data.settings;
@@ -49,6 +54,22 @@ export function Settings(c: Ctx) {
           <div className="setting-control">
             <span className={`setting-state ${branchOn ? 'on' : branchOn === false ? 'off' : ''}`}>{branchOn ? 'On' : branchOn === false ? 'Off' : 'Unknown'}</span>
             <a className="btn-quiet small" href={`${repoUrl()}/settings#merge-button-settings`} target="_blank" rel="noreferrer"><Icon name="github" size={16} />Change on GitHub</a>
+          </div>
+        </div>
+      </section>
+
+      <section className="panel" aria-labelledby="set-review">
+        <PanelHead id="set-review" title="Review before merging" />
+        <div className="setting">
+          <div className="setting-words">
+            <h3>Who has to approve a pull request</h3>
+            <p>{REVIEWS[now.review][1]}</p>
+          </div>
+          <div className="setting-control">
+            <select value={now.review} disabled={!lead} aria-label="Who has to approve a pull request before it merges"
+              onChange={(e) => edit({ ...now, review: e.target.value as ReviewMode })}>
+              {REVIEW_MODES.map((m) => <option key={m} value={m}>{REVIEWS[m][0]}</option>)}
+            </select>
           </div>
         </div>
       </section>
