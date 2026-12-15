@@ -93,6 +93,11 @@ test('check state', () => {
   assert.equal(checkState([{ status: 'COMPLETED', conclusion: 'SUCCESS' }, { status: 'COMPLETED', conclusion: 'SKIPPED' }]), 'passing');
   assert.equal(checkState([{ status: 'IN_PROGRESS', conclusion: '' }]), 'running');
   assert.equal(checkState([{ status: 'COMPLETED', conclusion: 'SUCCESS' }, { status: 'COMPLETED', conclusion: 'FAILURE' }]), 'failing');
+  // A check that failed and then passed on a re-run is passing; the latest run of each check is what counts.
+  const run = (name, conclusion, at, status = 'COMPLETED') => ({ name, status, conclusion, startedAt: at, completedAt: status === 'COMPLETED' ? at : '0001-01-01T00:00:00Z' });
+  assert.equal(checkState([run('crew', 'FAILURE', '2026-12-15T00:27:00Z'), run('crew', 'SUCCESS', '2026-12-15T00:29:00Z'), run('dashboard', 'SUCCESS', '2026-12-15T00:26:00Z')]), 'passing');
+  assert.equal(checkState([run('crew', 'SUCCESS', '2026-12-15T00:27:00Z'), run('crew', 'FAILURE', '2026-12-15T00:29:00Z')]), 'failing');
+  assert.equal(checkState([run('crew', 'FAILURE', '2026-12-15T00:27:00Z'), run('crew', '', '2026-12-15T00:29:00Z', 'IN_PROGRESS')]), 'running');
   assert.equal(checkState([{ state: 'PENDING' }]), 'running');
   assert.equal(checkState([{ state: 'SUCCESS' }]), 'passing');
 });
