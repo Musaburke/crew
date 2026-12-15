@@ -23,8 +23,17 @@ export function approvalOf(pr) {
 /** Overall check state from a PR's statusCheckRollup: passing, running, failing or none. */
 export function checkState(rollup) {
   if (!Array.isArray(rollup) || !rollup.length) return 'none';
+  // GitHub keeps every run of a check. Only the latest run of each one counts: a check that failed and then passed
+  // on a re-run is passing.
+  const latest = new Map();
+  rollup.forEach((c, i) => {
+    const key = c.name || c.context || `#${i}`;
+    const at = Math.max(Date.parse(c.startedAt || '') || 0, Date.parse(c.completedAt || '') || 0); // an unfinished run has a zero completedAt
+    const seen = latest.get(key);
+    if (!seen || at >= seen.at) latest.set(key, { c, at });
+  });
   let running = false;
-  for (const c of rollup) {
+  for (const { c } of latest.values()) {
     const v = String(c.conclusion || c.state || '').toUpperCase();
     const status = String(c.status || '').toUpperCase();
     if (['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(v)) return 'failing';

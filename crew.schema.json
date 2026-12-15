@@ -38,6 +38,7 @@
       "properties": { "test": { "type": "string" }, "lint": { "type": "string" }, "build": { "type": "string" } }
     },
     "leads": { "type": "array", "items": { "type": "string" }, "description": "GitHub logins who can hand out any task and change the plan in the dashboard. Leave out to make everyone a lead." },
+    "review": { "enum": ["off", "teammate", "lead"], "default": "teammate", "description": "Who must approve a pull request before it merges: off (nobody, the author merges their own work), teammate (anyone else on the team) or lead (a lead)." },
     "staleDays": { "type": "number", "default": 2, "description": "Days without a push before work shows as stale." },
     "checks": {
       "type": "object",

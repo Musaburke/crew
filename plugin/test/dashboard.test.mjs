@@ -845,46 +845,71 @@ test('crew.json is reachable for reading and saving, and no other repo file is',
 });
 
 test('settings are read from crew.json with crew check\'s own defaults', () => {
-  assert.deepEqual(settingsOf({}), { staleDays: 2, checks: ON });
-  assert.deepEqual(settingsOf({ staleDays: 5, areas: { site: ['src/**'] }, checks: { tests: false, secrets: 'no' } }), { staleDays: 5, checks: { ...ON, area: true, tests: false } });
+  assert.deepEqual(settingsOf({}), { staleDays: 2, review: 'teammate', checks: ON });
+  assert.deepEqual(settingsOf({ staleDays: 5, areas: { site: ['src/**'] }, checks: { tests: false, secrets: 'no' } }), { staleDays: 5, review: 'teammate', checks: { ...ON, area: true, tests: false } });
   assert.equal(settingsOf({ staleDays: 999 }).staleDays, 2);
   assert.equal(settingsOf(null).staleDays, 2);
+  assert.equal(settingsOf({ review: 'off' }).review, 'off');
+  assert.equal(settingsOf({ review: 'nobody' }).review, 'teammate', 'an unknown value falls back to the default');
   const snap = buildSnapshot(fixture(), repo, NOW).snap;
-  assert.deepEqual(snap.settings, { staleDays: 2, checks: ON });
+  assert.deepEqual(snap.settings, { staleDays: 2, review: 'teammate', checks: ON });
 });
 
 test('parseAction takes settings in exactly one shape', () => {
-  const good = { name: 'setSettings', settings: { staleDays: 3, checks: ON } };
+  const good = { name: 'setSettings', settings: { staleDays: 3, review: 'teammate', checks: ON } };
   assert.deepEqual(parseAction(good), good);
-  assert.equal(parseAction({ ...good, settings: { staleDays: 3, checks: ON, leads: ['mallory'] } }), null, 'no other keys ride along');
-  assert.equal(parseAction({ ...good, settings: { staleDays: 3, checks: { ...ON, extra: true } } }), null);
+  assert.equal(parseAction({ ...good, settings: { staleDays: 3, review: 'teammate', checks: ON, leads: ['mallory'] } }), null, 'no other keys ride along');
+  assert.equal(parseAction({ ...good, settings: { staleDays: 3, review: 'teammate', checks: { ...ON, extra: true } } }), null);
   assert.equal(parseAction({ ...good, settings: { staleDays: 2.5, checks: ON } }), null);
-  assert.equal(parseAction({ ...good, settings: { staleDays: 3, checks: { ...ON, tests: 'yes' } } }), null);
+  assert.equal(parseAction({ ...good, settings: { staleDays: 3, review: 'teammate', checks: { ...ON, tests: 'yes' } } }), null);
   assert.equal(parseAction({ ...good, base: { staleDays: 3 } }), null);
+  assert.equal(parseAction({ ...good, settings: { ...good.settings, review: 'everyone' } }), null, 'review is off, teammate or lead');
+  assert.equal(parseAction({ ...good, settings: { staleDays: 3, checks: ON } }), null, 'review is always sent');
+  assert.equal(parseAction({ ...good, settings: { ...good.settings, review: 'off' } }).settings.review, 'off');
 });
 
 test('only a lead changes settings, and only staleDays and checks are written', async () => {
-  const want = { staleDays: 4, checks: { ...ON, area: true } };
+  const want = { staleDays: 4, review: 'teammate', checks: { ...ON, area: true } };
   let { gh, writes } = settingsGitHub('ben');
-  let out = await perform(gh, repo, { name: 'setSettings', settings: want, base: { staleDays: 2, checks: ON } });
+  let out = await perform(gh, repo, { name: 'setSettings', settings: want, base: { staleDays: 2, review: 'teammate', checks: ON } });
   assert.equal(out.ok, false);
   assert.match(out.error, /Only a lead/);
   assert.equal(writes.length, 0, 'a member writes nothing');
 
   ({ gh, writes } = settingsGitHub('ana'));
-  out = await perform(gh, repo, { name: 'setSettings', settings: want, base: { staleDays: 2, checks: ON } });
+  out = await perform(gh, repo, { name: 'setSettings', settings: want, base: { staleDays: 2, review: 'teammate', checks: ON } });
   assert.equal(out.ok, true, out.error);
   assert.equal(writes.length, 1);
   assert.equal(writes[0][1], 'contents/crew.json');
   assert.equal(writes[0][2].sha, 'abc', 'saved against the version just read');
   assert.match(writes[0][2].message, /^Team settings: work counts as stale after 4 days, crew check now asks for staying in your area/);
   const saved = sent(writes[0]);
-  assert.deepEqual(saved, { ...JSON.parse(crew), staleDays: 4, checks: want.checks }, 'people and leads untouched');
+  assert.deepEqual(saved, { ...JSON.parse(crew), staleDays: 4, review: 'teammate', checks: want.checks }, 'people and leads untouched');
+});
+
+test('turning reviews off asks first, then writes review: off and nothing else new', async () => {
+  const want = { staleDays: 2, review: 'off', checks: ON };
+  const base = { staleDays: 2, review: 'teammate', checks: ON };
+  let { gh, writes } = settingsGitHub('ana');
+  let out = await perform(gh, repo, { name: 'setSettings', settings: want, base });
+  assert.equal(out.ok, false);
+  assert.match(out.error, /without a review/);
+  assert.equal(writes.length, 0);
+  ({ gh, writes } = settingsGitHub('ana'));
+  out = await perform(gh, repo, { name: 'setSettings', settings: want, base }, { confirmed: true });
+  assert.equal(out.ok, true, out.error);
+  assert.match(writes[0][2].message, /pull requests no longer need a review/);
+  assert.deepEqual(sent(writes[0]), { ...JSON.parse(crew), review: 'off', staleDays: 2, checks: ON });
+  // Asking for more review (a teammate, then a lead) needs no question.
+  ({ gh, writes } = settingsGitHub('ana'));
+  out = await perform(gh, repo, { name: 'setSettings', settings: { ...want, review: 'lead' }, base });
+  assert.equal(out.ok, true, out.error);
+  assert.equal(sent(writes[0]).review, 'lead');
 });
 
 test('a settings save is checked again against crew.json as GitHub has it now', async () => {
-  const want = { staleDays: 4, checks: ON };
-  const base = { staleDays: 2, checks: ON };
+  const want = { staleDays: 4, review: 'teammate', checks: ON };
+  const base = { staleDays: 2, review: 'teammate', checks: ON };
   // ana was a lead when the board was read, but crew.json on main no longer says so.
   let { gh, writes } = settingsGitHub('ana', { file: JSON.stringify({ ...JSON.parse(crew), leads: ['cy'] }) });
   let out = await perform(gh, repo, { name: 'setSettings', settings: want, base });
@@ -907,7 +932,7 @@ test('a settings save is checked again against crew.json as GitHub has it now', 
 });
 
 test('turning a check off asks first; a protected main gets a pull request instead', async () => {
-  const off = { staleDays: 2, checks: { ...ON, secrets: false } };
+  const off = { staleDays: 2, review: 'teammate', checks: { ...ON, secrets: false } };
   let { gh, writes } = settingsGitHub('ana');
   let out = await perform(gh, repo, { name: 'setSettings', settings: off });
   assert.equal(out.ok, false);

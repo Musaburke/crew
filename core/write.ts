@@ -81,7 +81,7 @@ async function openVersionPr(gh: GitHub, main: string, sha: string, v: string): 
 }
 
 const unb64 = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s+/g, '')), (c) => c.charCodeAt(0)));
-/** Team settings, written into crew.json as GitHub has it right now. Only staleDays and checks change; every other
+/** Team settings, written into crew.json as GitHub has it right now. Only staleDays, checks and review change; every other
  * line of the file stays as it is. The lead check runs again on this fresh copy, so a stale page can't slip past it. */
 async function saveSettings(gh: GitHub, main: string, next: Settings, seen: Settings, raw: Raw, team: Map<string, string>, me: string, message: string): Promise<{ pr?: number } | { error: string }> {
   const file = await gh.rest('GET', `contents/crew.json?ref=${main}`);
@@ -93,8 +93,9 @@ async function saveSettings(gh: GitHub, main: string, next: Settings, seen: Sett
   const lead = cfg && membersOf(cfg, raw.admins, team).find((m) => m.login.toLowerCase() === me.toLowerCase())?.role === 'lead';
   if (!lead) return { error: 'Only a lead can change team settings.' };
   const now = settingsOf(obj);
-  if (now.staleDays !== seen.staleDays || Object.keys(now.checks).some((k) => (now.checks as any)[k] !== (seen.checks as any)[k])) return { error: 'Someone changed the settings while you had them open. Showing theirs now.' };
+  if (now.staleDays !== seen.staleDays || now.review !== seen.review || Object.keys(now.checks).some((k) => (now.checks as any)[k] !== (seen.checks as any)[k])) return { error: 'Someone changed the settings while you had them open. Showing theirs now.' };
   obj.staleDays = next.staleDays;
+  obj.review = next.review;
   obj.checks = { ...(obj.checks && typeof obj.checks === 'object' && !Array.isArray(obj.checks) ? obj.checks : {}), ...next.checks };
   return saveFile(gh, main, { path: 'crew.json', kind: 'settings', text: JSON.stringify(obj, null, 2) + '\n', message, expected: text }, me);
 }

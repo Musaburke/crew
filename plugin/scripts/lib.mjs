@@ -117,6 +117,9 @@ export function declinedHere(root) {
   return Boolean(d[remote]?.declined || d[root]?.declined);
 }
 
+/** crew.json "review": off (nobody has to approve), teammate (anyone else on the team), lead (a lead). */
+export const REVIEW_MODES = ['off', 'teammate', 'lead'];
+
 /** crew.json at the repo root, filled with defaults. null when the repo does not use crew. */
 export function loadConfig(root) {
   const file = path.join(root, 'crew.json');
@@ -130,6 +133,7 @@ export function loadConfig(root) {
   cfg.shared = Array.isArray(cfg.shared) ? cfg.shared : [];
   cfg.commands = cfg.commands && typeof cfg.commands === 'object' ? cfg.commands : {};
   cfg.staleDays = Number.isFinite(cfg.staleDays) ? cfg.staleDays : 2;
+  cfg.review = REVIEW_MODES.includes(cfg.review) ? cfg.review : 'teammate'; // who must approve a PR before it merges
   return addCollaborators(cfg, readCache(root, 'collaborators.json'));
 }
 

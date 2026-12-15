@@ -182,7 +182,7 @@ test('[action x T6] bad or huge input: too big 413, not JSON 400, unknown or mal
     for (const b of ['', 'not json', '[]', 'null', '{}', '{"action":null}', '{"action":{"name":"nope"}}', '{"action":{"name":"setState","n":"1","state":"done"}}',
       JSON.stringify({ action: { name: 'createTask', title: 'x'.repeat(401), assignee: null, due: null, phase: 1 } }),
       JSON.stringify({ action: { name: 'setPlan', text: 'x'.repeat(60000) } }).replace('"setPlan"', '"__proto__"'),
-      JSON.stringify({ action: { name: 'setSettings', settings: { staleDays: 1e9, checks: {} } } }),
+      JSON.stringify({ action: { name: 'setSettings', settings: { staleDays: 1e9, review: 'off', checks: {} } } }),
       JSON.stringify({ action: { name: 'tick', n: 1, index: 99999, done: true } })]) {
       const x = await post(b);
       assert.equal(x.status, 400, b.slice(0, 60));

@@ -1,6 +1,6 @@
 // Every change a person can make in the dashboard, by name. The page runs it on what it shows (instant answer,
 // confirm boxes); the server runs the same one again on fresh GitHub data before writing anything.
-import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setLevel, LEVELS, type Level, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, setSettings, CHECK_RULES, goLive, addIdea, backIdea, makeTask, dropIdea, type Idea, type Release, type Settings, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
+import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setLevel, LEVELS, type Level, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, setSettings, CHECK_RULES, REVIEW_MODES, goLive, addIdea, backIdea, makeTask, dropIdea, type Idea, type Release, type Settings, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
 
 export type ActionInput =
   | { name: 'assign'; n: number; to: string | null }
@@ -206,11 +206,12 @@ export function parseAction(x: unknown): ActionInput | null {
 function settingsShape(v: unknown): Settings | null {
   if (!v || typeof v !== 'object') return null;
   const o = v as Record<string, any>;
-  if (Object.keys(o).some((k) => k !== 'staleDays' && k !== 'checks')) return null;
+  if (Object.keys(o).some((k) => k !== 'staleDays' && k !== 'checks' && k !== 'review')) return null;
+  if (!REVIEW_MODES.includes(o.review)) return null;
   if (!Number.isInteger(o.staleDays) || o.staleDays < 1 || o.staleDays > 365) return null;
   if (!o.checks || typeof o.checks !== 'object' || Object.keys(o.checks).length !== CHECK_RULES.length) return null;
   if (!CHECK_RULES.every((k) => typeof o.checks[k] === 'boolean')) return null;
-  return { staleDays: o.staleDays, checks: Object.fromEntries(CHECK_RULES.map((k) => [k, o.checks[k]])) as Settings['checks'] };
+  return { staleDays: o.staleDays, review: o.review, checks: Object.fromEntries(CHECK_RULES.map((k) => [k, o.checks[k]])) as Settings['checks'] };
 }
 
 /**

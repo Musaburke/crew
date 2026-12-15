@@ -747,8 +747,11 @@ export function createPhase(phases: Phase[], input: { title: unknown; due: unkno
 /** The crew.json settings a lead can change in the dashboard. Nothing else in crew.json is ever written by it. */
 export const CHECK_RULES = ['issue', 'area', 'shared', 'secrets', 'tests'] as const;
 export type CheckRule = (typeof CHECK_RULES)[number];
-export interface Settings { staleDays: number; checks: Record<CheckRule, boolean> }
-export const DEFAULT_SETTINGS: Settings = { staleDays: 2, checks: { issue: true, area: false, shared: true, secrets: true, tests: true } };
+/** Who must approve a pull request before it merges: nobody, anyone else on the team, or a lead. */
+export const REVIEW_MODES = ['off', 'teammate', 'lead'] as const;
+export type ReviewMode = (typeof REVIEW_MODES)[number];
+export interface Settings { staleDays: number; checks: Record<CheckRule, boolean>; review: ReviewMode }
+export const DEFAULT_SETTINGS: Settings = { staleDays: 2, review: 'teammate', checks: { issue: true, area: false, shared: true, secrets: true, tests: true } };
 export const STALE_MAX = 30;
 const CHECK_WORDS: Record<CheckRule, string> = { issue: 'a linked task', area: 'staying in your area', shared: 'everyone’s OK on shared files', secrets: 'no secrets', tests: 'tests passing' };
 /** Settings from crew.json, with crew's defaults where it says nothing (the same defaults the checks use). */
@@ -757,22 +760,27 @@ export function settingsOf(c: any): Settings {
   const checks = { ...DEFAULT_SETTINGS.checks, area: Boolean(c?.areas && typeof c.areas === 'object' && Object.keys(c.areas).length) };
   for (const k of CHECK_RULES) if (typeof c?.checks?.[k] === 'boolean') checks[k] = c.checks[k];
   const d = Number(c?.staleDays);
-  return { staleDays: Number.isInteger(d) && d >= 1 && d <= STALE_MAX ? d : DEFAULT_SETTINGS.staleDays, checks };
+  const review = REVIEW_MODES.includes(c?.review) ? (c.review as ReviewMode) : DEFAULT_SETTINGS.review;
+  return { staleDays: Number.isInteger(d) && d >= 1 && d <= STALE_MAX ? d : DEFAULT_SETTINGS.staleDays, checks, review };
 }
-const sameSettings = (a: Settings, b: Settings) => a.staleDays === b.staleDays && CHECK_RULES.every((k) => a.checks[k] === b.checks[k]);
+const sameSettings = (a: Settings, b: Settings) => a.staleDays === b.staleDays && a.review === b.review && CHECK_RULES.every((k) => a.checks[k] === b.checks[k]);
 /** A lead changes team settings. `base` is what the page showed, so a teammate's change in between is never undone. */
 export function setSettings(current: Settings, next: Settings, actor: Actor, ctx: Ctx, base?: Settings, confirmed = false): Change<Settings> {
   if (!inTeam(ctx, actor.login) || actor.role !== 'lead') return { ok: false, error: 'Only a lead can change team settings.' };
   if (!Number.isInteger(next.staleDays) || next.staleDays < 1 || next.staleDays > STALE_MAX) return { ok: false, error: `Pick between 1 and ${STALE_MAX} days.` };
+  if (!REVIEW_MODES.includes(next.review)) return { ok: false, error: 'Pick off, a teammate or a lead for reviews.' };
   if (base && !sameSettings(base, current)) return { ok: false, error: 'Someone changed the settings while you had them open. Showing theirs now.' };
   if (sameSettings(current, next)) return { ok: true, value: current, activity: '', unchanged: true };
   // Switching a check off lets things through for the whole team: say what, and ask first.
   const off = CHECK_RULES.filter((k) => current.checks[k] && !next.checks[k]);
+  const reviewOff = current.review !== 'off' && next.review === 'off';
+  if (reviewOff && !confirmed) return { ok: false, danger: true, confirm: 'Anyone on the team will be able to merge their own pull requests without a review, and nothing will be flagged as merged without review. Turn reviews off?', confirmTitle: 'Turn reviews off?', confirmYes: 'Turn off' };
   if (off.length && !confirmed) return { ok: false, danger: true, confirm: `Pull requests will no longer be checked for ${andList(off.map((k) => CHECK_WORDS[k]))}, for everyone on the team. Turn ${off.length > 1 ? 'these checks' : 'this check'} off?`, confirmTitle: `Turn off ${off.length > 1 ? 'checks' : 'a check'}?`, confirmYes: 'Turn off' };
   const said: string[] = [];
   if (next.staleDays !== current.staleDays) said.push(`work counts as stale after ${next.staleDays} day${next.staleDays === 1 ? '' : 's'}`);
   for (const k of CHECK_RULES) if (next.checks[k] !== current.checks[k]) said.push(`crew check ${next.checks[k] ? 'now asks for' : 'no longer asks for'} ${CHECK_WORDS[k]}`);
-  return { ok: true, value: { staleDays: next.staleDays, checks: { ...next.checks } }, activity: `changed team settings: ${said.join(', ')}` };
+  if (next.review !== current.review) said.push(next.review === 'off' ? 'pull requests no longer need a review' : next.review === 'lead' ? 'pull requests need a lead’s review' : 'pull requests need a teammate’s review');
+  return { ok: true, value: { staleDays: next.staleDays, checks: { ...next.checks }, review: next.review }, activity: `changed team settings: ${said.join(', ')}` };
 }
 
 // ---------- going live (crew's own repo only) ----------
