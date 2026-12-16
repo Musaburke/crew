@@ -73,6 +73,8 @@ function GoLiveCard({ c, release, onClose }: { c: Ctx; release: Release; onClose
   const v = version.replace(/^v/, '').trim();
   const valid = Boolean(parseVersion(v)) && newer(v, release.lastTag);
   const bump = valid && v !== release.mainVersion;
+  const base = parseVersion(release.lastTag || '') || parseVersion(release.mainVersion) || [0, 0, 0];
+  const fixOnly = `${base[0]}.${base[1]}.${base[2] + 1}`, anyNew = `${base[0]}.${base[1] + 1}.0`;
   const [phase, setPhase] = useState<Phase>('idle');
   const [note, setNote] = useState('');
   const running = phase !== 'idle' && phase !== 'done';
@@ -99,7 +101,7 @@ function GoLiveCard({ c, release, onClose }: { c: Ctx; release: Release; onClose
       <p id="golive-hint" className="task-card-note">
         {!parseVersion(v) ? 'Three numbers, like 1.7.0.' : !valid ? `Pick a version newer than ${release.lastTag}.`
           : bump ? `One confirmation does it all: this opens a pull request that sets the version to ${v}, merges it once its checks pass, then publishes once main’s checks pass. Keep this page open; if you close it, press Go live again and it carries on from where GitHub is.` : `main is on ${v}: this publishes it.`}
-        {' '}Suggested from what changed: a fix only is 1.6.1, anything new is 1.7.0.
+        {' '}Suggested from what changed: a fix only is {fixOnly}, anything new is {anyNew}.
       </p>
       <div>
         <p className="golive-sub">{release.waiting} change{release.waiting === 1 ? '' : 's'} since {release.lastTag || 'the start'}</p>
