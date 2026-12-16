@@ -22,6 +22,7 @@ Done so far: the guard reads commands right (#27 cd into another repo, #55 `2>/d
 Done so far: live updates (#46), switching repos on a phone (#44), anything hidden can be brought back (#38), no-deadline tasks (#34), task levels (#33), free tasks sorted by phase (#32), a task's GitHub comments in its Talk box (#35), descriptions on checklist steps (#31).
 
 **Still open:**
+- #125 Guard reads subshells, background jobs, sh -c scripts and quoted file arguments (draft PR #134) and #132 Dashboard Go live runs end to end from one confirmation (draft PR #135): both built, waiting for review.
 - #30 Attach images to messages: parked as a low-priority question. The options and their costs are in the issue. Don't start it without asking Musa.
 
 ## Decisions behind the order
@@ -30,4 +31,4 @@ Done so far: live updates (#46), switching repos on a phone (#44), anything hidd
 - **Not in a phase:** #26 Ideas inbox collects ideas that aren't tasks yet; #28 crew board is the dashboard's pinned notes issue (keep it open, it isn't work).
 
 ## What should I work on?
-Both phases are done (only #30, a parked question, is left). Ask Musa what comes next, or check `crew status` for new free tasks. If you want to build something not listed, write an issue for it first and say which phase it belongs to: fixes in Make crew solid, features in Upgrade the dashboard.
+Both phases are done (left: #125 and #132, finished drafts waiting for review, and #30, a parked question). Ask Musa what comes next, or check `crew status` for new free tasks. If you want to build something not listed, write an issue for it first and say which phase it belongs to: fixes in Make crew solid, features in Upgrade the dashboard.
