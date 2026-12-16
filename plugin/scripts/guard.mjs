@@ -27,7 +27,7 @@ export function decide(input, ctx) {
     const later = 'Switch branches in a command of its own first, then run the rest, so crew can check which branch it lands on.';
     if (ctx.root && switchesBranch(cmd) && shellWrite(cmd, ctx.root, input.cwd || ctx.root)) return deny(`This command switches branch and then changes files. ${later}`);
     // Look at each simple command on its own, so "git status && echo -f" never trips the force check.
-    for (const part of cmd.split(/&&|\|\||;|\||\n/)) {
+    for (const part of splitParts(cmd)) {
       if (ctx.skip?.has(part)) continue; // a git command that runs in another repo: judged there
       // Quotes off, so sh -c 'git push origin main' reads as the push it is.
       const c = part.replace(/['"]/g, ' ').trim();
@@ -86,9 +86,13 @@ export function decide(input, ctx) {
 
 /** Words of one simple command, split the way a shell does: quotes can sit inside a word (-c user.name="A B" is one
  * word, cd "/a b" is two), and an unclosed quote runs to the end of the text. */
-export function shellWords(s) {
+export function shellWords(s) { return lexWords(s).map((x) => x.v); }
+
+/** Like shellWords, but each word keeps its raw text too ({ v: value, raw: as typed, quotes included }). */
+function lexWords(s) {
   const out = [];
-  let w = null, q = null;
+  let w = null, q = null, from = 0;
+  const end = (i) => { if (w !== null) { out.push({ v: w, raw: s.slice(from, i) }); w = null; } };
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
     if (q) {
@@ -97,14 +101,67 @@ export function shellWords(s) {
       else w += ch;
       continue;
     }
-    if (ch === '"' || ch === "'") { q = ch; w = w ?? ''; continue; }
+    if (ch === '"' || ch === "'") { if (w === null) from = i; q = ch; w = w ?? ''; continue; }
     // A backslash escapes only a space, a quote or another backslash, so C:\Users\x stays a Windows path.
-    if (ch === '\\' && /[\s"'\\]/.test(s[i + 1] || '')) { w = (w ?? '') + s[++i]; continue; }
-    if (/\s/.test(ch)) { if (w !== null) { out.push(w); w = null; } continue; }
+    if (ch === '\\' && /[\s"'\\]/.test(s[i + 1] || '')) { if (w === null) from = i; w = (w ?? '') + s[++i]; continue; }
+    if (/\s/.test(ch)) { end(i); continue; }
+    if (w === null) from = i;
     w = (w ?? '') + ch;
   }
-  if (w !== null) out.push(w);
+  end(s.length);
   return out;
+}
+
+/** A command cut into simple commands and the operators between them: ; && || | & newline ( ). Quote-aware, so
+ * sh -c 'a && b' stays whole, and $( ... ) stays inside its word. Operators: seq, and, or, pipe, bg, open, close. */
+function splitTokens(s) {
+  const out = [];
+  let cur = '', q = null, sub = 0;
+  const flush = () => { if (cur.trim()) out.push({ text: cur }); cur = ''; };
+  const op = (o) => { flush(); out.push({ op: o }); };
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i], nx = s[i + 1], pv = s[i - 1];
+    if (q) {
+      cur += ch;
+      if (ch === '\\' && q === '"' && nx !== undefined) cur += s[++i];
+      else if (ch === q) q = null;
+      continue;
+    }
+    if (ch === '\\' && nx !== undefined) { cur += ch + s[++i]; continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { q = ch; cur += ch; continue; }
+    if (sub) { cur += ch; if (ch === '(') sub++; else if (ch === ')') sub--; continue; }
+    if (ch === '(' && (pv === '$' || pv === '<' || pv === '>')) { sub = 1; cur += ch; continue; }
+    if (ch === '\n' || ch === ';') { op('seq'); continue; }
+    if (ch === '&') {
+      if (nx === '&') { op('and'); i++; continue; }
+      if (pv === '>' || pv === '<' || nx === '>') { cur += ch; continue; } // >&2, &>file
+      op('bg'); continue;
+    }
+    if (ch === '|') {
+      if (pv === '>') { cur += ch; continue; } // >| file
+      if (nx === '|') { op('or'); i++; } else op('pipe');
+      continue;
+    }
+    if (ch === '(') { op('open'); continue; }
+    if (ch === ')') { op('close'); continue; }
+    cur += ch;
+  }
+  flush();
+  return out;
+}
+
+/** The simple commands of a shell command as text, subshells and sh -c scripts opened up. */
+export function splitParts(cmd) { return commandParts(cmd, '/').map((p) => p.part); }
+
+/** The script of bash -c "script" (also sh, zsh, dash, ksh, sudo in front, -lc and the like), or null. */
+function shellScript(words) {
+  let i = words[0] === 'sudo' ? 1 : 0;
+  if (!/^(?:[bzdk]?a?sh)$/.test(path.basename(words[i] || ''))) return null;
+  for (i++; i < words.length; i++) {
+    if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(words[i])) return words[i + 1] ?? null;
+    if (!words[i].startsWith('-')) return null;
+  }
+  return null;
 }
 
 const isGit = (w) => w === 'git' || /[\\/]git(\.exe)?$/.test(w);
@@ -112,7 +169,7 @@ const isGit = (w) => w === 'git' || /[\\/]git(\.exe)?$/.test(w);
 const SWITCHED = /^(checkout|switch)$/;
 /** Does any part of this command switch branch (not "git checkout -- file", which only restores files)? */
 export function switchesBranch(cmd) {
-  return String(cmd).split(/&&|\|\||;|\||\n/).some((p) => SWITCHED.test(gitSub(p.trim()) || '') && !/\s--(\s|$)/.test(p.replace(/['"]/g, ' ')));
+  return splitParts(cmd).some((p) => SWITCHED.test(gitSub(p.trim()) || '') && !/\s--(\s|$)/.test(p.replace(/['"]/g, ' ')));
 }
 
 /** The git subcommand in a simple command ("git -C x log --grep commit" gives "log"), or null. Shell words first
@@ -136,15 +193,34 @@ function subOf(words) {
  * `-C X`, `--work-tree X` or `--git-dir X/.git`. Anything it can't follow ($VAR, cd -, popd, cd -P x, ~user) puts it
  * back in the session's folder, the old answer. Used only to judge each git command in the repo it runs in: claude
  * often runs `cd /other/repo && git commit` from a session opened somewhere else. */
-export function commandParts(cmd, cwd) {
+export function commandParts(cmd, cwd, env0) {
   let dir = cwd;
+  // Where the current list of commands began: a trailing & runs the list in a background subshell, so the cd in it
+  // does not reach what follows. Subshells ( ... ) put the folder and variables back when they close.
+  let listStart = cwd;
+  const stack = [];
   // Variables set earlier in the same command (D=/x; git -C $D ...), plus $HOME, so their paths can be followed.
-  const env = new Map([['HOME', os.homedir()]]);
+  let env = new Map(env0 || [['HOME', os.homedir()]]);
   const known = (t) => typeof t === 'string' && t !== '' && t !== '-' && !t.startsWith('-') && !/[$`*?(){}]/.test(t) && !/^~[^/\\]/.test(t);
   const at = (base, t) => path.resolve(base, t.replace(/^~(?=[\\/]|$)/, os.homedir()));
   const out = [];
-  for (const part of String(cmd).split(/&&|\|\||;|\||\n/)) {
+  const toks = splitTokens(String(cmd));
+  for (let t = 0; t < toks.length; t++) {
+    if (toks[t].op) {
+      const o = toks[t].op;
+      if (o === 'seq') listStart = dir;
+      else if (o === 'bg') dir = listStart;
+      else if (o === 'open') { stack.push({ dir, listStart, env }); env = new Map(env); listStart = dir; }
+      else if (o === 'close') { const s = stack.pop(); if (s) ({ dir, listStart, env } = s); }
+      continue;
+    }
+    const part = toks[t].text;
     const raw = shellWords(part);
+    if (raw[0] === '{') raw.shift(); // { cmd; } is a group in the same shell
+    if (!raw.length || (raw.length === 1 && raw[0] === '}')) continue;
+    // bash -c "script": the script's own commands, in the folder this one runs in; its cd stays inside it.
+    const script = shellScript(raw);
+    if (script != null) { out.push(...commandParts(script, dir, env)); continue; }
     const words = raw.map((w) => expandVars(w, env));
     // A part that only sets variables (A=/x, export A=/x): remember the ones whose value can be known.
     const sets = (raw[0] === 'export' ? raw.slice(1) : raw);
@@ -157,6 +233,7 @@ export function commandParts(cmd, cwd) {
       continue;
     }
     if (['cd', 'pushd', 'popd'].includes(words[0])) {
+      if (toks[t - 1]?.op === 'pipe' || toks[t + 1]?.op === 'pipe') { out.push({ part, dir, env: new Map(env) }); continue; }
       dir = words[0] !== 'popd' && words.length === 2 && known(words[1]) ? at(dir, words[1])
         : words[0] === 'cd' && words.length === 1 ? os.homedir() : cwd;
       out.push({ part, dir, env: new Map(env) });
@@ -189,18 +266,49 @@ function expandVars(w, env) {
   return String(w).replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, a, b) => (env.has(a || b) ? env.get(a || b) : m));
 }
 
-const WRITERS = /^(?:sudo\s+)?(rm|mv|cp|touch|truncate|tee|mkdir|rmdir|ln|install|patch)\b/;
+const WRITERS = /^(rm|mv|cp|touch|truncate|tee|mkdir|rmdir|ln|install|patch)$/;
 /** The first repo file a shell command would write, or null. Looks at redirections, in-place edits and file
- * commands. Quoted text is skipped, so echo "a > b" is not a write. Paths outside the repo (and /dev/*) are fine. */
+ * commands. Quoted text is read as text, so echo "a > b" is not a write, while a quoted file argument or the
+ * script of bash -c "..." is looked at. Paths outside the repo (and /dev/*) are fine. */
 export function shellWrite(cmd, root, cwd) {
-  // Heredoc bodies first (keep the rest of the marker line: `cat <<EOF > file` still writes). Quoted text goes
-  // per part below, after the part's folder (cd X) and variables (D=/x) are read.
+  // Heredoc bodies first (keep the rest of the marker line: `cat <<EOF > file` still writes).
   const noDocs = String(cmd).replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)(?:\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)|[\s\S]*$)/g, ' $3');
-  for (const { part: raw, dir, env } of commandParts(noDocs, cwd)) {
-    const hit = partWrite(raw.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""'), root, dir, env);
+  for (const { part, dir, env } of commandParts(noDocs, cwd)) {
+    const hit = partWrite(part, root, dir, env);
     if (hit) return hit;
   }
   return null;
+}
+
+/** Targets of the unquoted > and >> in one word as typed ("" when the target is the next word), and whether the
+ * word has any redirection at all (> or <), which keeps it out of the command's arguments. */
+function redirsIn(raw) {
+  const targets = [];
+  let q = null, any = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (q) { if (ch === q) q = null; continue; }
+    if (ch === '\\') { i++; continue; }
+    if (ch === '"' || ch === "'") { q = ch; continue; }
+    if (ch !== '>' && ch !== '<') continue;
+    if (/[-=<>]/.test(raw[i - 1] || '') && i > 0 && raw[i - 1] !== '>') continue; // a->b, x=>y, <<<
+    any = true;
+    if (ch === '<') continue;
+    let j = i + 1;
+    if (raw[j] === '>') j++;
+    if (raw[j] === '|') j++;
+    let k = j, qq = null;
+    for (; k < raw.length; k++) {
+      const c = raw[k];
+      if (qq) { if (c === qq) qq = null; continue; }
+      if (c === '"' || c === "'") { qq = c; continue; }
+      if (/[<>()]/.test(c)) break;
+    }
+    const text = raw.slice(j, k);
+    if (!(raw[i - 1] === '>')) targets.push(text.startsWith('&') || text.startsWith('(') ? null : text);
+    i = k - 1;
+  }
+  return { targets, any };
 }
 
 function partWrite(part, root, cwd, env) {
@@ -213,36 +321,41 @@ function partWrite(part, root, cwd, env) {
     const rel = path.relative(root, abs);
     return !rel.startsWith('..') && !path.isAbsolute(rel);
   };
-  for (const m of part.matchAll(/(?:^|[^0-9&>=<-])\d?>>?\|?\s*([^\s;&|<>()]+)/g)) if (inRepo(m[1])) return m[1];
-  {
-    // Redirections (2>/dev/null, 2>&1, > file) are never a file argument of rm/cp/mv: the redirect check above
-    // already judged where they write.
-    const words = [];
-    const all = part.trim().split(/\s+/).filter(Boolean);
-    for (let i = 0; i < all.length; i++) {
-      const r = /^(?:\d*|&)(?:>>?|<|>&|<&|>\|)(.*)$/.exec(all[i]);
-      if (!r) words.push(all[i]);
-      else if (!r[1]) i++; // "> file": the target is the next word
+  const toks = lexWords(part);
+  if (toks[0]?.v === '{') toks.shift();
+  // Redirections (2>/dev/null, 2>&1, > file) are never a file argument of rm/cp/mv: judged here, then left out.
+  const words = [];
+  for (let i = 0; i < toks.length; i++) {
+    const { v, raw } = toks[i];
+    const { targets, any } = /^["']/.test(raw) ? { targets: [], any: false } : redirsIn(raw);
+    if (!any) { words.push(v); continue; }
+    for (let n = 0; n < targets.length; n++) {
+      let t = targets[n];
+      if (t === '') { t = toks[i + 1]?.v; i++; } // "> file": the target is the next word
+      else if (t) t = shellWords(t)[0];
+      if (inRepo(t)) return t;
     }
-    if (!words.length) return null;
-    const c = words.join(' ');
-    // A path built from a variable is expanded when the command set it (D=/x); one that can't be known ($TMP/x) is
-    // left out by inRepo, so it isn't taken for a file in the repo.
-    const args = words.slice(1).filter((w) => !w.startsWith('-') && w !== '""');
-    if (/^(?:sed|perl)\b.*\s-[a-z]*i/.test(c) || WRITERS.test(c) || /^git\s+(apply|am)\b/.test(c)) {
-      // cp, ln and install only write their destination: the last argument, or the folder after -t.
-      const tool = (/^(?:sudo\s+)?(\S+)/.exec(c) || [])[1];
-      let looked = args;
-      if (['cp', 'ln', 'install'].includes(tool)) {
-        const t = words.findIndex((w) => w === '-t' || w.startsWith('--target-directory'));
-        const dest = t >= 0 ? (words[t].includes('=') ? words[t].split('=')[1] : words[t + 1]) : words.slice(1).filter((w) => !w.startsWith('-') && w !== '""').at(-1);
-        looked = dest ? [dest] : [];
-      }
-      const target = looked.find((a) => !/^s[/|#]/.test(a) && inRepo(a));
-      if (target) return target;
-    }
+    if (!targets.length && /^\d*<$/.test(raw)) i++; // "< file"
   }
-  return null;
+  if (!words.length) return null;
+  const c = words.join(' ');
+  const tool = words[0] === 'sudo' ? words[1] : words[0];
+  const rest = words[0] === 'sudo' ? words.slice(2) : words.slice(1);
+  const plain = rest.filter((w) => !w.startsWith('-') && w !== '');
+  const inPlace = ['sed', 'perl'].includes(tool) && rest.some((w) => /^-[a-zA-Z]*i|^--in-place/.test(w));
+  if (!(inPlace || WRITERS.test(tool || '') || /^git\s+(apply|am)\b/.test(c))) return null;
+  let looked = plain;
+  if (['cp', 'ln', 'install'].includes(tool)) {
+    // cp, ln and install only write their destination: the last argument, or the folder after -t.
+    const t = rest.findIndex((w) => w === '-t' || w.startsWith('--target-directory'));
+    const dest = t >= 0 ? (rest[t].includes('=') ? rest[t].split('=')[1] : rest[t + 1]) : plain.at(-1);
+    looked = dest ? [dest] : [];
+  } else if (inPlace) {
+    // The sed script or perl code is not a file: the word after -e, or else the first plain word.
+    const e = rest.findIndex((w) => w === '-e' || w === '-f');
+    looked = e >= 0 ? plain.filter((w) => w !== rest[e + 1]) : plain.slice(1);
+  }
+  return looked.find((a) => !/^s[/|#]/.test(a) && inRepo(a)) || null;
 }
 
 /** realpath for a path that may not exist yet: resolve the nearest existing folder, keep the rest. */
