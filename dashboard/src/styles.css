@@ -1244,6 +1244,9 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .golive-changes { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: var(--step-small); max-height: 220px; overflow-y: auto; }
 .golive-changes a { color: var(--main); }
 .golive-checks { margin: 0; font-size: var(--step-small); }
+.golive-steps { margin: 0; padding-left: 1.2em; font-size: var(--step-small); display: grid; gap: 4px; }
+.golive-step.next { color: var(--muted, inherit); opacity: .7; }
+.golive-step.done { color: var(--ok); }
 .golive-checks.passing { color: var(--ok); }
 .golive-checks.failing, .golive-checks.none { color: var(--danger); }
 .golive-checks.running { color: var(--muted); }

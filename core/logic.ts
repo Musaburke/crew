@@ -59,9 +59,10 @@ export type Action = 'assign' | 'take' | 'handoff' | 'setDue' | 'setLevel' | 'se
 
 export type Change<T> =
   | { ok: true; value: T; activity: string; warning?: string; unchanged?: boolean }
-  | { ok: false; error: string; confirm?: undefined }
+  /** wait: nothing is wrong, the step just isn't ready yet (checks running); the caller may ask again later. */
+  | { ok: false; error: string; confirm?: undefined; wait?: boolean }
   /** danger: the change can't be taken back, or it lands on someone else (their work, the whole team): shown in red. */
-  | { ok: false; confirm: string; confirmTitle?: string; confirmYes?: string; danger?: boolean; error?: undefined };
+  | { ok: false; confirm: string; confirmTitle?: string; confirmYes?: string; danger?: boolean; error?: undefined; wait?: undefined };
 
 export const TITLE_MAX = 120;
 export const NOTE_MAX = 4000;
@@ -819,20 +820,31 @@ export function suggestVersion(r: Pick<Release, 'lastTag' | 'mainVersion' | 'cha
 }
 /** A lead puts a new crew version live. Two steps: when main isn't on that version yet, a pull request that sets it
  * ("bump"); once that is merged and main's checks pass, the release itself ("publish"). Always asks first, in red. */
-export function goLive(release: Release | undefined, version: unknown, actor: Actor, ctx: Ctx, confirmed = false): Change<{ step: 'bump' | 'publish'; version: string }> {
+export function goLive(release: Release | undefined, version: unknown, actor: Actor, ctx: Ctx, confirmed = false, only?: 'publish'): Change<{ step: 'bump' | 'publish'; version: string }> {
   if (!release) return { ok: false, error: 'Go live is only for crew’s own repo.' };
   if (!inTeam(ctx, actor.login) || actor.role !== 'lead') return { ok: false, error: 'Only a lead can put a new crew live.' };
   const v = typeof version === 'string' ? version.replace(/^v/, '').trim() : '';
   if (!parseVersion(v)) return { ok: false, error: 'Write the version as three numbers, like 1.7.0.' };
   if (!newer(v, release.lastTag)) return { ok: false, error: `Pick a version newer than the last release (${release.lastTag}).` };
   if (!release.waiting && release.lastTag) return { ok: false, error: `Nothing has changed since ${release.lastTag}.` };
+  // The page resuming after the version PR merged: never open another PR, only wait for main to show the version.
+  if (only === 'publish' && v !== release.mainVersion) return { ok: false, error: `main isn’t on ${v} yet.`, wait: true };
   if (v !== release.mainVersion) {
     if (newer(release.mainVersion, release.lastTag) && newer(v, release.mainVersion) === false) return { ok: false, error: `main is already on ${release.mainVersion}. Go live with that, or pick a newer one.` };
     if (!confirmed) return { ok: false, danger: true, confirmTitle: `Get v${v} ready?`, confirmYes: 'Open the version PR', confirm: `This opens a pull request that sets crew’s version to ${v}. Nothing goes live yet: once it is merged and the checks pass, press Go live again to publish.` };
     return { ok: true, value: { step: 'bump', version: v }, activity: `opened the pull request for crew v${v}` };
   }
-  if (release.mainChecks === 'running') return { ok: false, error: 'main’s checks are still running (Mac included). Go live once they pass.' };
+  if (release.mainChecks === 'running') return { ok: false, error: 'main’s checks are still running (Mac included). Go live once they pass.', wait: true };
   if (release.mainChecks !== 'passing') return { ok: false, error: 'main’s checks aren’t passing, so this can’t go live. Fix them first.' };
   if (!confirmed) return { ok: false, danger: true, confirmTitle: `Put crew v${v} live?`, confirmYes: `Go live with v${v}`, confirm: `Every team’s crew in Claude Code updates to v${v} within the hour, and the hosted dashboard redeploys. A release can’t be taken back: a mistake needs a newer version.` };
   return { ok: true, value: { step: 'publish', version: v }, activity: `put crew v${v} live` };
+}
+
+/** Merging the release PR Go live opened: crew's own repo, a lead only. The PR itself (its branch, label, title, checks and
+ * files) is checked in write.ts on GitHub's fresh copy; this is the part that needs no GitHub. */
+export function mergeRelease(release: Release | undefined, pr: unknown, actor: Actor, ctx: Ctx): Change<{ pr: number }> {
+  if (!release) return { ok: false, error: 'Go live is only for crew’s own repo.' };
+  if (!inTeam(ctx, actor.login) || actor.role !== 'lead') return { ok: false, error: 'Only a lead can put a new crew live.' };
+  if (typeof pr !== 'number' || !Number.isInteger(pr) || pr < 1) return { ok: false, error: 'Which pull request?' };
+  return { ok: true, value: { pr }, activity: `merged release PR #${pr}` };
 }
