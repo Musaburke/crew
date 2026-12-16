@@ -19,11 +19,11 @@ Done so far: the guard reads commands right (#27 cd into another repo, #55 `2>/d
 ## Phase 2: Upgrade the dashboard (due 2026-12-30)
 **What it's for:** new things in the team dashboard (hosted at crew-dashboard.muburke07.workers.dev, or local). Only once Phase 1's fixes are in.
 
-Done so far: live updates (#46), switching repos on a phone (#44), anything hidden can be brought back (#38), no-deadline tasks (#34), task levels (#33), free tasks sorted by phase (#32), a task's GitHub comments in its Talk box (#35), descriptions on checklist steps (#31).
+Done so far: live updates (#46), switching repos on a phone (#44), anything hidden can be brought back (#38), no-deadline tasks (#34), task levels (#33), free tasks sorted by phase (#32), a task's GitHub comments in its Talk box (#35), descriptions on checklist steps (#31), Go live from the dashboard in one confirmation (#132); the guard also reads subshells, background jobs, sh -c scripts and quoted file arguments (#125).
 
 **Still open:**
-- #125 Guard reads subshells, background jobs, sh -c scripts and quoted file arguments (draft PR #134) and #132 Dashboard Go live runs end to end from one confirmation (draft PR #135): both built, waiting for review.
-- #30 Attach images to messages: parked as a low-priority question. The options and their costs are in the issue. Don't start it without asking Musa.
+- #30 Attach images to messages: Musa chose Cloudflare R2 through the crew worker (2026-12-16). Being built.
+- #137 Show which crew version each person is on, and flag anyone behind: free to pick up.
 
 ## Decisions behind the order
 - **Dashboard updates: Stage 1, then Stage 2.** Stage 1 (#29) made polling cheap: ask GitHub "anything changed?" with an ETag every 15 s, read the board only on a change. Stage 2 (#46) added webhooks for the hosted dashboard on top, with Stage 1 as the fallback and for the local dashboard. Cheap first, because the rate limit was locking people out; live second.
@@ -31,4 +31,4 @@ Done so far: live updates (#46), switching repos on a phone (#44), anything hidd
 - **Not in a phase:** #26 Ideas inbox collects ideas that aren't tasks yet; #28 crew board is the dashboard's pinned notes issue (keep it open, it isn't work).
 
 ## What should I work on?
-Both phases are done (left: #125 and #132, finished drafts waiting for review, and #30, a parked question). Ask Musa what comes next, or check `crew status` for new free tasks. If you want to build something not listed, write an issue for it first and say which phase it belongs to: fixes in Make crew solid, features in Upgrade the dashboard.
+Phase 1 is done. In Phase 2, #30 is being built and #137 is free. Ask Musa what comes next, or check `crew status` for new free tasks. If you want to build something not listed, write an issue for it first and say which phase it belongs to: fixes in Make crew solid, features in Upgrade the dashboard.
