@@ -242,3 +242,39 @@ test('51572da: an open PR from your own branch does not ask you about your own f
   assert.equal(hook(r, edit), 'ask');
   assert.equal(hook(r, edit), 'allow'); // asked once per file
 });
+
+// #125: five kinds of command that wrote to main (or committed there) without being stopped.
+test('#125: a cd inside ( ) ends with the subshell, and a cd inside it is followed', () => {
+  assert.equal(stops('cd /other && (cd /work/repo && echo x > a.txt)', onMain), true);
+  assert.equal(stops('(cd /other && echo x > a.txt)', onMain), false);
+  assert.equal(stops('(cd /other && true); echo x > a.txt', onMain), true);
+  assert.equal(stops('{ cd /other; echo x > a.txt; }', onMain), false);
+});
+test('#125: a command followed by & runs in a subshell, so its cd does not carry over', () => {
+  assert.equal(stops('cd /other && sleep 1 & echo y > b.txt', onMain), true);
+  assert.equal(stops('cd /other && sleep 1; echo y > b.txt', onMain), false);
+});
+test('#125: the script of bash -c / sh -c is judged like any command', () => {
+  for (const c of ['bash -c "echo x > a.txt"', "sh -c 'echo x > a.txt'", 'bash -lc "touch a.txt"', 'sudo sh -c "rm a.txt"'])
+    assert.equal(stops(c, onMain), true, c);
+  for (const c of ["sh -c 'cd /other && echo x > a.txt'", 'cd /other && bash -c "echo x > a.txt"', 'bash -c "echo a > /dev/null"'])
+    assert.equal(stops(c, onMain), false, c);
+  // A git command inside the quotes is still seen.
+  assert.equal(stops("sh -c 'git status && git " + "push origin main'", {}), true);
+  assert.equal(stops('sh -c "git commit -am x"', onMain), true);
+});
+test('#125: a quoted file argument of rm, touch, mkdir and mv still counts as written', () => {
+  for (const c of ['touch "a b.txt"', 'rm -rf "src/my file"', 'mkdir -p "x y"', "mv 'a b' c", 'cp x "a b"', "sed -i 's/a/b/' 'my file.txt'"])
+    assert.equal(stops(c, onMain), true, c);
+  for (const c of ['touch "/other/a b.txt"', 'echo "a > b"', "echo 'rm -rf x'", 'echo x > "/other/a.txt"', 'cp "a b" /other/x', "sed -i 's/a/b/' '/other/f'"])
+    assert.equal(stops(c, onMain), false, c);
+});
+test('#125: a git commit in a subshell is judged in the folder the subshell cds to', () => {
+  const home = repo('sub-home', { branch: 'me/1-x' });
+  const other = repo('sub-main');
+  const q = (d) => JSON.stringify(d);
+  const run = (cwd, command) => hook(cwd, { tool_name: 'Bash', tool_input: { command } });
+  assert.equal(run(home, `(cd ${q(other)} && git commit -am x)`), 'deny');
+  assert.equal(run(other, `(cd ${q(home)} && git commit -am x)`), 'allow');
+  assert.equal(run(home, `(cd ${q(other)} && git status); git commit -am x`), 'allow');
+});

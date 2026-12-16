@@ -1,6 +1,6 @@
 // Every change a person can make in the dashboard, by name. The page runs it on what it shows (instant answer,
 // confirm boxes); the server runs the same one again on fresh GitHub data before writing anything.
-import { assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setLevel, LEVELS, type Level, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, setSettings, CHECK_RULES, REVIEW_MODES, goLive, addIdea, backIdea, makeTask, dropIdea, type Idea, type Release, type Settings, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
+import { mergeRelease, assign, cancelOffer, react, checkProfile, createPhase, createTask, deleteNote, editPhase, removePhase, markRead, postNote, respondOffer, setDue, setLevel, LEVELS, type Level, editTask, setHelpers, setPhase, setPlanDoc, setState, STATES, tick, setSettings, CHECK_RULES, REVIEW_MODES, goLive, addIdea, backIdea, makeTask, dropIdea, type Idea, type Release, type Settings, type Actor, type Change, type Ctx, type Note, type Phase, type Task, type TaskState } from './logic';
 
 export type ActionInput =
   | { name: 'assign'; n: number; to: string | null }
@@ -29,7 +29,9 @@ export type ActionInput =
   /** Team settings in crew.json; a lead only. base: the settings the page showed. */
   | { name: 'setSettings'; settings: Settings; base?: Settings }
   /** crew's own repo only: a lead puts a new crew version live (or first opens the PR that sets it). */
-  | { name: 'goLive'; version: string }
+  | { name: 'goLive'; version: string; only?: 'publish' }
+  /** crew's own repo only: a lead merges the version PR that Go live opened (and nothing else). */
+  | { name: 'mergeRelease'; pr: number }
   /** Ideas: anyone on the team adds and backs one; a lead makes it a task (the same issue) or closes it. */
   | { name: 'addIdea'; title: string; body?: string }
   | { name: 'backIdea'; n: number; on: boolean }
@@ -95,7 +97,11 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
       return r.ok ? { ...r, value: { ...b, ...r.value } } : r;
     }
     case 'goLive': {
-      const r = goLive(b.release, a.version, actor, ctx, confirmed);
+      const r = goLive(b.release, a.version, actor, ctx, confirmed, a.only);
+      return r.ok ? { ...r, value: b } : r;
+    }
+    case 'mergeRelease': {
+      const r = mergeRelease(b.release, a.pr, actor, ctx);
       return r.ok ? { ...r, value: b } : r;
     }
     case 'setSettings': {
@@ -162,7 +168,8 @@ export function parseAction(x: unknown): ActionInput | null {
       return n !== null && title !== null && assignee !== undefined && due !== undefined && phase !== null && body !== null
         ? { name: 'makeTask', n, title, assignee, due, phase, ...(body ? { body } : {}) } : null;
     }
-    case 'goLive': return typeof o.version === 'string' && /^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(o.version) ? { name: 'goLive', version: o.version.replace(/^v/, '') } : null;
+    case 'goLive': return typeof o.version === 'string' && /^v?\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(o.version) && (o.only === undefined || o.only === 'publish') ? { name: 'goLive', version: o.version.replace(/^v/, ''), ...(o.only ? { only: 'publish' as const } : {}) } : null;
+    case 'mergeRelease': { const pr = num(o.pr); return pr !== null && pr > 0 ? { name: 'mergeRelease', pr } : null; }
     case 'setSettings': {
       const settings = settingsShape(o.settings);
       if (!settings) return null;
