@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { repoRoot, loadConfig, parseJson, readCache } from './lib.mjs';
-import { line } from './status.mjs';
+import { line, versionBit } from './status.mjs';
 
 let raw = '';
 for await (const c of process.stdin) raw += c;
@@ -28,6 +28,9 @@ if (root && loadConfig(root)) {
     child.unref();
   }
   const box = readCache(root, 'outbox.json');
-  out.push(line(s) + (Array.isArray(box) && box.length ? ` · outbox ${box.length}` : ''));
+  const ver = parseJson(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.claude-plugin', 'plugin.json'), 'utf8'))?.version;
+  const seen = parseJson(fs.existsSync(path.join(os.homedir(), '.claude', 'crew', 'update.json')) ? fs.readFileSync(path.join(os.homedir(), '.claude', 'crew', 'update.json'), 'utf8') : 'null');
+  const bit = versionBit(ver, seen?.latest);
+  out.push(line(s) + (Array.isArray(box) && box.length ? ` · outbox ${box.length}` : '') + (bit ? ` · ${bit}` : ''));
 }
 process.stdout.write(out.join('\n'));

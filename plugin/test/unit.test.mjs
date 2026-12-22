@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { globToRegex, matchesAny, areaOf, issueFromBranch, branchFor, addCollaborators, isTeam } from '../scripts/lib.mjs';
 import { decide } from '../scripts/guard.mjs';
-import { checkState, issueOfPr, plannedFiles, findClashes, line } from '../scripts/status.mjs';
+import { checkState, issueOfPr, plannedFiles, findClashes, line, versionBit } from '../scripts/status.mjs';
 import { findSecrets, otherReviewers, blockedByReview, ruleFrom, reviewDeadlock, needsIssue, dependentWarning } from '../scripts/crew.mjs';
 
 const cfg = {
@@ -481,4 +481,14 @@ test('guard: cp, ln and install write only their destination; mv and rm change e
   assert.equal(shellWrite('cp --target-directory=docs /tmp/a', root, root), 'docs');
   assert.equal(shellWrite('mv a.txt /tmp/a', root, root), 'a.txt', 'mv takes the file away');
   assert.equal(shellWrite('rm -rf site', root, root), 'site');
+});
+
+test('versionBit: up to date, behind and unknown', () => {
+  assert.equal(versionBit('1.8.1', '1.8.1'), 'crew v1.8.1');
+  assert.equal(versionBit('1.9.0', '1.8.1'), 'crew v1.9.0');
+  assert.equal(versionBit('1.8.1', '1.9.0'), 'crew v1.8.1, 1.9.0 is out: tell Claude "update crew"');
+  assert.equal(versionBit('1.8.1', '1.10.0'), 'crew v1.8.1, 1.10.0 is out: tell Claude "update crew"');
+  assert.equal(versionBit('1.8.1', null), 'crew v1.8.1');
+  assert.equal(versionBit('1.8.1', 'junk'), 'crew v1.8.1');
+  assert.equal(versionBit(undefined, '1.9.0'), '');
 });

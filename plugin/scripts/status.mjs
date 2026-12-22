@@ -384,6 +384,15 @@ export function line(s) {
   return `crew · ${bits.join(' · ')}`;
 }
 
+/** The crew version bit for the status line: the version alone when up to date or when the latest is unknown,
+ * and the update instruction when a newer release is out. `latest` comes from the cached release check. */
+export function versionBit(version, latest) {
+  if (!version) return '';
+  const a = String(latest || '').split('.').map(Number), b = String(version).split('.').map(Number);
+  const behind = a.length === 3 && a.every(Number.isFinite) && [0, 1, 2].some((i) => (a[i] || 0) !== (b[i] || 0)) && (() => { for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); return false; })();
+  return behind ? `crew v${version}, ${latest} is out: tell Claude "update crew"` : `crew v${version}`;
+}
+
 /** "Since you were last here": what changed since an ISO time. */
 export async function digest(root, sinceIso) {
   const cfg = loadConfig(root);
