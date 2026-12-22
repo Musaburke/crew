@@ -13,6 +13,7 @@ Keep it to one short exchange: the plan in, one list back, created on OK.
 3. Show it as one compact list: each phase with its deadline, its tasks under it with who (only if the user said) and a date (only if known). End with: "Add these to GitHub?"
 4. On yes, write it to a temp file shaped like
    `{"phases":[{"title":"First version","due":"2026-12-20","goal":"Search works end to end","tasks":[{"title":"Search form","assignee":"login","due":"2026-12-12","body":"Done when: ..."}]}]}`
+   (add `"after":["Search form"]` to a task that can't start before another one is done, only when that is clear from the work; crew links them on GitHub, and keeps the task out of Up next until then)
    and run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" plan --file <file>`. It checks everything before creating anything, and reuses phases or tasks that already exist.
    If `docs/plan.md` is empty or missing, also write the plan behind it as short Markdown (`# <project>`, `## Goal` (what, for whom, why), `## In and out`, `## Phases` (with dates), `## Who does what`, `## Risks and open questions`, `## Done means`; from what the user said only, leaving out any section they gave nothing for) to a second temp file and add `--doc <that file>`. It is the "Project plan" on the dashboard. If docs/plan.md already has content, leave it unless the user asked to rewrite it.
    Not a lead: the command refuses. Tell the user a lead adds the plan, and offer to leave the lead a note with their ideas.

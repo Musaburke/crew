@@ -210,3 +210,10 @@ test('crew gh for members: reading and their own work only', async () => {
   assert.equal(ok(['pr', 'edit', '9', '--remove-reviewer', 'musa']), false);
   assert.equal(ok(['label', 'create', 'x']), false);
 });
+
+test('gh stand-in: -F sends numbers and true/false as themselves, -f always as text', async () => {
+  let sent;
+  const f = async (url, o) => { sent = JSON.parse(o.body); return new Response('{}', { status: 200 }); };
+  await ghapi(['api', '-X', 'POST', 'repos/acme/widgets/issues/1/dependencies/blocked_by', '-F', 'issue_id=9012', '-F', 'on=true', '-F', 'name=v1', '-f', 'text=12'], { token: 't', f, cwd: repoDir });
+  assert.deepEqual(sent, { issue_id: 9012, on: true, name: 'v1', text: '12' });
+});

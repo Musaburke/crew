@@ -481,3 +481,62 @@ test('start: won\'t switch the branch under another of your chats; --worktree gi
   assert.equal(same.code, 0, same.out);
   assert.equal(g(r, 'branch', '--show-current'), 'me/5-other-name');
 });
+
+const waits = (nodes) => ({ match: 'api graphql -f query=query($o: String!, $r: String!) { repository(owner: $o, name: $r) { issue', out: { data: { repository: nodes } } });
+const by = (number, title, state = 'OPEN', nameWithOwner = 'o/r') => ({ number, title, state, repository: { nameWithOwner } });
+
+test('blocked by: a task that waits leaves Up next, and comes back when its blocker closes', { skip }, () => {
+  const r = repo('waits');
+  g(r, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+  const free = (number, title) => ({ number, title, labels: [], url: 'u', assignees: [], author: { login: 'ali' } });
+  const routes = (nodes) => [{ match: 'pr list', out: [] }, { match: 'issue list --state open --limit 100 --json number,title,labels', out: [free(5, 'Results page'), free(6, 'Search form'), free(7, 'Footer')] }, waits(nodes)];
+  const status = (nodes) => crew(r, ['status', '--no-fetch'], routes(nodes)).out;
+  const out = status({ issues: { nodes: [{ number: 5, blockedBy: { nodes: [by(6, 'Search form'), by(3, 'Old', 'CLOSED')] } }, { number: 7, blockedBy: { nodes: [by(2, 'Design', 'OPEN', 'o/design')] } }] } });
+  const next = out.slice(out.indexOf('### Up next'), out.indexOf('### Waiting'));
+  assert.match(next, /#6 Search form/);
+  assert.doesNotMatch(next, /#5|#7/);
+  assert.match(out, /### Waiting on another task \(not free yet\)\n- #5 Results page, waits for #6 Search form\n- #7 Footer, waits for o\/design#2 Design/);
+  assert.match(out, /Suggested next step: free to pick up: #6 Search form\./);
+  const done = status({ issues: { nodes: [{ number: 5, blockedBy: { nodes: [by(6, 'Search form', 'CLOSED')] } }] } });
+  assert.match(done, /#5 Results page/);
+  assert.doesNotMatch(done, /Waiting on/);
+  assert.match(status(null), /#5 Results page/); // links unreadable: nothing is held back
+});
+
+test('start: a task waiting on another says so and claims nothing; --ok-blocked goes on', { skip }, () => {
+  const r = repo('start-blocked');
+  // crew reads the repo's name from the address, so the local origin sits in a folder that reads as one on GitHub.
+  const bare = path.join(tmp, 'github.com', 'o', 'r.git');
+  fs.mkdirSync(path.dirname(bare), { recursive: true });
+  fs.renameSync(path.join(tmp, 'start-blocked.git'), bare);
+  g(r, 'remote', 'set-url', 'origin', bare);
+  const routes = [issue(), { match: 'pr list', out: [] }, { match: 'pr create', out: 'https://github.com/o/r/pull/9' }, waits({ issue: { number: 5, blockedBy: { nodes: [by(4, 'Flight API')] } } })];
+  const no = crew(r, ['start', '5', '--ok-clash'], routes);
+  assert.equal(no.code, 3, no.out);
+  assert.match(no.out, /#5 waits for #4 Flight API, still open/);
+  assert.ok(!has(no.calls, 'issue', 'edit'));
+  assert.equal(g(r, 'branch', '--show-current'), 'main');
+  const yes = crew(r, ['start', '5', '--ok-clash', '--ok-blocked'], routes);
+  assert.equal(yes.code, 0, yes.out);
+  assert.ok(has(yes.calls, 'pr', 'create', '--draft'));
+});
+
+test('plan: "after" links tasks on GitHub; a wrong title or a loop creates nothing', { skip }, () => {
+  const r = repo('plan-after');
+  g(r, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+  const file = path.join(tmp, 'plan-after.json');
+  const plan = (tasks) => { fs.writeFileSync(file, JSON.stringify({ phases: [{ title: 'One', due: '2027-01-10', tasks }] })); return crew(r, ['plan', '--file', file], [
+    { match: 'api repos/o/r/milestones?', out: [{ title: 'One' }] }, { match: 'issue list', out: [{ number: 3, title: 'Design' }] },
+    { match: 'issue create --title Results', out: 'https://github.com/o/r/issues/11' }, { match: 'issue create --title Form', out: 'https://github.com/o/r/issues/12' },
+    { match: 'api repos/o/r/issues/12 --jq', out: '9012' }, { match: 'api repos/o/r/issues/3 --jq', out: '9003' }]); };
+  const ok = plan([{ title: 'Results', after: ['form', 'Design'] }, { title: 'Form' }]);
+  assert.equal(ok.code, 0, ok.out);
+  assert.match(ok.out, /#11 Results waits for #12 form\n  #11 Results waits for #3 Design/);
+  for (const id of ['issue_id=9012', 'issue_id=9003']) assert.ok(has(ok.calls, 'POST', 'repos/o/r/issues/11/dependencies/blocked_by', '-F', id), id);
+  for (const [tasks, why] of [[[{ title: 'Results', after: ['Nope'] }], /waits for "Nope", which is not in this plan/], [[{ title: 'A', after: ['B'] }, { title: 'B', after: ['A'] }], /"A" waits for itself/], [[{ title: 'A', after: 'B' }, { title: 'B' }], /must be a list/]]) {
+    const no = plan(tasks);
+    assert.notEqual(no.code, 0);
+    assert.match(no.out, why);
+    assert.ok(!has(no.calls, 'issue', 'create'));
+  }
+});

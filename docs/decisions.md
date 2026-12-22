@@ -2,6 +2,11 @@
 
 Newest first. One entry per decision: date, who, what, why. Claude adds to this when finishing a task.
 
+## 2026-12-22: Task order uses GitHub's own "blocked by" links
+- **Who:** built on the replay branch, for Musa to confirm
+- **What:** A free task with an open blocker leaves Up next for its own "Waiting on another task" list. `crew start` stops on it unless given `--ok-blocked`. In a plan file, `"after": ["title"]` makes the links. When the links can't be read, nothing counts as blocked.
+- **Why:** Up next offered tasks that could not be started. GitHub already stores and shows this relation, so crew adds no marker of its own. The `blocked` label still works, for things waiting on something that isn't an issue. Not built: showing it in the dashboard.
+
 ## 2026-12-22: Each person's crew version is one comment on the crew board
 - **Who:** Claude, for Musa to confirm
 - **What:** At session start crew writes its version in one `crew:version` comment by that person on the crew board, and edits it when the version changes (#137). Members shows it, and flags anyone behind the newest version known here: the dashboard server's own, or a teammate's. No crew board: nothing is written.

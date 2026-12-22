@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir } from './lib.mjs';
 import { commonDir } from './chats.mjs';
-import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf, chatsHere } from './status.mjs';
+import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf, chatsHere, readWaits, waitWords } from './status.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN = path.resolve(HERE, '..');
@@ -94,7 +94,7 @@ const commands = {
   async start() {
     const cfg = need(root);
     const n = Number(pos[0]);
-    if (!n) fail('Usage: crew start <issue number> [--worktree] [--ok-clash]');
+    if (!n) fail('Usage: crew start <issue number> [--worktree] [--ok-clash] [--ok-blocked]');
     const me = myLogin(root) || fail("Not signed in to GitHub. Run: crew login (it prints a code to paste in the browser)");
     const dirty = git(['status', '--porcelain'], { cwd: root });
     // Changes made on main before the task existed come along to the new branch; work on another task never does.
@@ -172,6 +172,11 @@ const commands = {
       const body = `<!-- crew:offer to=@${to} from=@${me} -->\n@${to}, ${nameOf(cfg, me)} would like to take over #${n}. If that's fine, unassign yourself (or say so here and a lead will hand it over).`;
       const c = sh('gh', ['issue', 'comment', String(n), '--body', body], root);
       fail(c.ok ? `Only a lead can take over someone's task directly. Asked ${nameOf(cfg, to)} on #${n} instead. Once they unassign themselves, run start ${n} again.` : `Only a lead can take over someone's task, and asking on #${n} failed: ${c.err}`, 7);
+    }
+
+    if (!flag('ok-blocked')) {
+      const waits = (await readWaits(root, repoName(root), n))?.get(n);
+      if (waits) fail(`#${n} waits for ${waitWords(waits)}, still open. Building on it now can mean doing it twice. Pick another task, or run start ${n} again with --ok-blocked if the user wants to start anyway.`, 3);
     }
 
     if (!flag('ok-clash')) {
@@ -661,12 +666,23 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
       for (const t of ph.tasks || []) {
         if (!t.title) problems.push(`A task in "${ph.title}" has no title.`);
         if (t.assignee && !team.has(String(t.assignee).toLowerCase())) problems.push(`"${t.title}": ${t.assignee} isn't in crew.json.`);
+        if (t.after !== undefined && (!Array.isArray(t.after) || t.after.some((x) => typeof x !== 'string'))) problems.push(`"${t.title}": "after" must be a list of task titles.`);
         if (t.due && !date(t.due)) problems.push(`"${t.title}": the date must be YYYY-MM-DD.`);
       }
     });
+    // "after": the tasks this one waits for, by title. Each must be in this plan or already open.
+    const key = (x) => String(x || '').trim().toLowerCase();
+    const all = p.phases.flatMap((ph) => ph.tasks || []);
+    const links = all.filter((t) => Array.isArray(t.after) && t.after.length);
+    const inPlan = new Map(all.map((t) => [key(t.title), t]));
+    const loops = (t, seen = []) => (seen.includes(t) ? t === seen[0] : [].concat(t.after || []).some((x) => inPlan.has(key(x)) && loops(inPlan.get(key(x)), [...seen, t])));
+    for (const t of links) if (loops(t)) problems.push(`"${t.title}" waits for itself, through its "after" list.`);
     if (problems.length) fail(`Nothing was created. Fix these first:\n- ${problems.join('\n- ')}`);
     const milestones = parseJson(run('gh', ['api', `repos/${repo}/milestones?state=all&per_page=100`], { cwd: root, timeout: 20000 })) || [];
     const openIssues = parseJson(run('gh', ['issue', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title'], { cwd: root, timeout: 20000 })) || [];
+    const numberOf = new Map(openIssues.map((x) => [key(x.title), x.number]));
+    const lost = links.flatMap((t) => t.after.filter((x) => !inPlan.has(key(x)) && !numberOf.has(key(x))).map((x) => `"${t.title}" waits for "${x}", which is not in this plan or among the open issues.`));
+    if (lost.length) fail(`Nothing was created. Fix these first:\n- ${lost.join('\n- ')}`);
     const made = { phases: 0, tasks: 0, reused: 0 };
     const lines = [];
     for (const ph of p.phases) {
@@ -686,10 +702,18 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
         const r = sh('gh', args, root);
         if (!r.ok) fail(`Stopped at "${t.title}": ${r.err.split('\n')[0]}\nCreated so far:\n${lines.join('\n')}`);
         made.tasks++;
+        numberOf.set(key(t.title), Number(r.out.split('/').pop()));
         lines.push(`  - #${r.out.split('/').pop()} ${t.title}${t.assignee ? ` (${nameOf(cfg, t.assignee)})` : ''}`);
       }
     }
     void me;
+    // GitHub's own "blocked by" links, once every task has its number. It wants the blocker's id, not its number.
+    for (const t of links) for (const x of t.after) {
+      const a = numberOf.get(key(t.title)), b = numberOf.get(key(x));
+      const id = a && b ? run('gh', ['api', `repos/${repo}/issues/${b}`, '--jq', '.id'], { cwd: root }) : null;
+      const r = /^\d+$/.test(id || '') ? sh('gh', ['api', '-X', 'POST', `repos/${repo}/issues/${a}/dependencies/blocked_by`, '-F', `issue_id=${id}`], root) : { ok: false, err: 'could not read the task it waits for' };
+      lines.push(r.ok || /already/i.test(r.err) ? `  #${a} ${t.title} waits for #${b} ${x}` : `  "${t.title}" could not be linked to "${x}": ${r.err.split('\n')[0]}`);
+    }
     say(`Created ${made.phases} phase${made.phases === 1 ? '' : 's'} and ${made.tasks} task${made.tasks === 1 ? '' : 's'}${made.reused ? ` (${made.reused} already there, kept)` : ''}. They show in the dashboard within 30 seconds.\n${lines.join('\n')}${docLine ? `\n${docLine}` : ''}`);
   },
 

@@ -156,6 +156,28 @@ export function judgeClashes(root, clashes, people, me, branch) {
 /** Most urgent first (the dashboard's level: a priority:<level> label); the same level keeps GitHub's order. */
 export const urgency = (i) => { const l = (i.labels || []).map((x) => x.name || x); return l.includes('priority:urgent') ? 0 : l.includes('priority:high') ? 1 : l.includes('priority:low') ? 3 : 2; };
 
+/** GitHub's own "blocked by" links on open issues: number -> the open issues it waits for. Null when they can't be read (offline,
+ * or a GitHub without them); then nothing counts as waiting. One GraphQL call. `only`: just this issue. */
+export async function readWaits(root, repo, only) {
+  const [owner, name] = String(repo || '').split('/');
+  if (!owner || !name) return null;
+  const sel = 'number blockedBy(first: 20) { nodes { number title state repository { nameWithOwner } } }';
+  const q = `query($o: String!, $r: String!) { repository(owner: $o, name: $r) { ${only ? `issue(number: ${Number(only)}) { ${sel} }` : `issues(first: ${LIMIT}, states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ${sel} } }`} } }`;
+  const r = (await gh(['api', 'graphql', '-f', `query=${q}`, '-f', `o=${owner}`, '-f', `r=${name}`], root))?.data?.repository;
+  return r ? waitsFrom(r.issue ? [r.issue] : r.issues?.nodes, repo) : null;
+}
+/** Pure, for tests. A blocker in another repo keeps its repo's name; a closed one no longer blocks. */
+export function waitsFrom(issues, repo) {
+  const out = new Map();
+  for (const i of issues || []) {
+    const open = (i?.blockedBy?.nodes || []).filter((b) => b && b.state === 'OPEN')
+      .map((b) => ({ ref: `${b.repository?.nameWithOwner && b.repository.nameWithOwner.toLowerCase() !== String(repo).toLowerCase() ? b.repository.nameWithOwner : ''}#${b.number}`, title: b.title }));
+    if (open.length) out.set(i.number, open);
+  }
+  return out;
+}
+export const waitWords = (list) => list.slice(0, 3).map((b) => `${clean(b.ref, 80)} ${clean(b.title, 60)}`).join(', ') + (list.length > 3 ? ` and ${list.length - 3} more` : '');
+
 function gh(args, root, timeout = 12000) {
   return runAsync('gh', args, { cwd: root, timeout }).then(parseJson);
 }
@@ -211,17 +233,21 @@ export async function collect(root, { fetch = true } = {}) {
   if (!status.me) return status;
   await refreshCollaborators(root, status.repo, cfg);
 
-  const [prs, doing, upNext, unreviewed, merged, unread] = await Promise.all([
+  const [prs, doing, free, unreviewed, merged, unread, waits] = await Promise.all([
     gh(['pr', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', PR_FIELDS], root, 20000),
     gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,assignees,updatedAt,labels,url'], root, 20000)
       .then((l) => l && l.filter((i) => i.assignees.length && (i.labels || []).some((x) => STATE_LABELS.includes(x.name)))),
     // Filtered here, not with --search: GitHub's search index lags by minutes. Only issues a teammate wrote:
     // on a public repo anyone can open one, and its title reaches every teammate's Claude.
-    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,labels,url,assignees,author'], root, 20000).then((l) => l && l.filter((i) => !i.assignees.length && isTeam(cfg, i.author?.login) && !i.labels.some((x) => ['blocked', 'doing', 'crew:board', 'idea'].includes(x.name))).sort((a, b) => urgency(a) - urgency(b)).slice(0, 6)),
+    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,labels,url,assignees,author'], root, 20000).then((l) => l && l.filter((i) => !i.assignees.length && isTeam(cfg, i.author?.login) && !i.labels.some((x) => ['blocked', 'doing', 'crew:board', 'idea'].includes(x.name))).sort((a, b) => urgency(a) - urgency(b))),
     gh(['pr', 'list', '--state', 'merged', '--label', 'crew:unreviewed', '--limit', '10', '--json', 'number,title,author,url,mergedAt'], root),
     gh(['pr', 'list', '--state', 'merged', '--limit', '5', '--json', 'number,title,author,mergedAt,url'], root),
     readUnread(root, status.me, (l) => isTeam(cfg, l), runAsync),
+    readWaits(root, status.repo),
   ]);
+  // A task that waits for another open one isn't free to pick up yet: it has its own short list.
+  const upNext = free && free.filter((i) => !waits?.has(i.number)).slice(0, 6);
+  status.waiting = (free || []).filter((i) => waits?.has(i.number)).slice(0, 6).map((i) => ({ number: i.number, title: i.title, on: waits.get(i.number) }));
   status.mainChecks = await mainChecksFor(root, status.repo, main);
   status.mainSha = git(['rev-parse', '--short', `origin/${main}`], { cwd: root }) || '';
   status.unread = (unread || []).map((u) => ({ ...u, from: nameOf(cfg, u.from) }));
@@ -350,6 +376,10 @@ export function render(s, { max = 9000, chat = process.env.CLAUDE_CODE_SESSION_I
   if (s.upNext.length) {
     T.push('', '### Up next (nobody on these)');
     for (const i of s.upNext.slice(0, 5)) T.push(`- #${i.number} ${t(i.title)}${i.labels.length ? ` [${i.labels.map((l) => clean(l.replace(/^priority:/, ''), 30)).join(', ')}]` : ''}`);
+  }
+  if (s.waiting?.length) {
+    T.push('', '### Waiting on another task (not free yet)');
+    for (const i of s.waiting.slice(0, 5)) T.push(`- #${i.number} ${t(i.title)}, waits for ${waitWords(i.on)}`);
   }
   const head = L.join('\n');
   let body = T.join('\n');
