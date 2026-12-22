@@ -25,10 +25,11 @@ export { Logo };
 const PAGES = ['overview', 'mine', 'tasks', 'prs', 'plan', 'ideas', 'members', 'notes', 'history', 'settings', 'how'] as const;
 type Page = (typeof PAGES)[number];
 const TITLES: Record<Page, string> = { overview: 'Overview', mine: 'My tasks', tasks: 'Tasks', prs: 'Pull requests', plan: 'Plan', ideas: 'Ideas', members: 'Members', notes: 'Notes', history: 'History', settings: 'Settings', how: 'How crew works' };
-const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan', 'ideas']], ['Team', ['members', 'notes', 'history', 'settings']]];
+const GROUPS: [string, Page[]][] = [['Today', ['overview', 'mine']], ['Work', ['tasks', 'prs', 'plan', 'ideas']], ['Team', ['members', 'notes', 'history']]];
 const TABS: Page[] = ['overview', 'mine', 'tasks', 'prs'];
 /** Keys 1 to 9, then 0, open the pages in the sidebar's order. */
-const KEY_PAGES: Page[] = GROUPS.flatMap(([, items]) => items);
+/** Settings is pinned in the sidebar foot, so it is always visible; it keeps the last key. */
+const KEY_PAGES: Page[] = [...GROUPS.flatMap(([, items]) => items), 'settings'];
 /** "/app" is the real dashboard (crew's local server, later the hosted one); "/demo" is the sample team. */
 export const LIVE = location.pathname.replace(/\/$/, '') === '/app';
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -471,6 +472,15 @@ export function App() {
     members: { n: DATA.team.length },
     notes: { n: notesForMe(notes, tasks).length, tone: 'accent' },
   };
+  const navRef = useRef<HTMLElement>(null);
+  const [moreBelow, setMoreBelow] = useState(false);
+  const checkNav = () => { const n = navRef.current; if (n) setMoreBelow(n.scrollHeight - n.scrollTop - n.clientHeight > 6); };
+  useEffect(() => {
+    const n = navRef.current; if (!n) return;
+    checkNav();
+    const ro = new ResizeObserver(checkNav); ro.observe(n);
+    return () => ro.disconnect();
+  }, []);
   const navItem = (p: Page) => (
     <a key={p} href={`#${p}`} className="nav-item" aria-current={route.page === p ? 'page' : undefined}>
       <Icon name={p} />
@@ -539,7 +549,7 @@ export function App() {
               {!live && <span className="sample">sample data</span>}
             </div>
           )}
-          <nav aria-label="Sections">
+          <nav aria-label="Sections" ref={navRef} onScroll={checkNav}>
             {GROUPS.map(([label, items]) => (
               <div key={label} className="nav-group">
                 <p className="nav-label" id={`g-${label}`}>{label}</p>
@@ -547,7 +557,9 @@ export function App() {
               </div>
             ))}
           </nav>
+          {moreBelow && <button type="button" className="nav-more" onClick={() => navRef.current?.scrollBy({ top: 140, behavior: 'smooth' })} aria-label="Scroll for more sections"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>More</button>}
           <div className="side-foot">
+            {navItem('settings')}
             <a href="#how" className="nav-item how-link" aria-current={route.page === 'how' ? 'page' : undefined}><Icon name="how" /><span>How crew works</span></a>
             <div className="me">
               {live ? (
