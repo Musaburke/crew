@@ -355,6 +355,32 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- Sidebar: Settings is always visible, and a cue shows when the link list scrolls ---
+{
+  for (const h of [900, 520]) {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: h } });
+    const page = await ctx.newPage();
+    await page.goto(`${URL}#overview`);
+    await page.waitForTimeout(600);
+    const st = page.locator('.sidebar .side-foot a[href="#settings"]');
+    const box = await st.boundingBox();
+    check(`sidebar ${h}px: Settings is pinned in view without scrolling`, !!box && box.y >= 0 && box.y + box.height <= h, JSON.stringify(box));
+    const more = page.locator('.sidebar .nav-more');
+    const overflow = await page.evaluate(() => { const n = document.querySelector('.sidebar nav'); return n.scrollHeight > n.clientHeight + 6; });
+    check(`sidebar ${h}px: the More cue shows exactly when the list overflows`, (await more.count()) === (overflow ? 1 : 0), String(overflow));
+    if (overflow) {
+      await more.click();
+      await page.evaluate(() => { const n = document.querySelector('.sidebar nav'); n.scrollTop = n.scrollHeight; });
+      await page.waitForTimeout(400);
+      check(`sidebar ${h}px: the cue goes away at the end of the list`, (await more.count()) === 0);
+    }
+    await st.click();
+    await page.waitForTimeout(300);
+    check(`sidebar ${h}px: Settings opens`, page.url().endsWith('#settings'));
+    await ctx.close();
+  }
+}
+
 // --- Overview: one fixed layout with the Today band; Get set up drops finished steps ---
 {
   const { page, ctx, errors } = await fresh('#overview');
