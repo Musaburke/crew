@@ -1,5 +1,6 @@
 // Collects what everyone is doing from GitHub and git, finds clashes, and renders it as text.
 // Used by the session-start hook, the status line (through the cache), /crew:status and the CLI.
+import { spawnSync } from 'node:child_process';
 import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, addCollaborators, FENCE_START, FENCE_END } from './lib.mjs';
 import { readUnread } from './notes.mjs';
 
@@ -108,6 +109,47 @@ export function findClashes(people, cfg) {
     }
   }
   return out;
+}
+
+/** Would merging commits `a` and `b` conflict? Git tries the merge in memory (merge-tree), so no file, branch or index
+ * changes. { conflict, files }, or null when git can't say: older than 2.38, a missing commit, unrelated histories. */
+export function tryMerge(root, a, b) {
+  const r = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', a, b], { cwd: root, encoding: 'utf8', timeout: 5000, windowsHide: true });
+  if (r.status === 0) return { conflict: false, files: [] };
+  if (r.status !== 1 || !/^[0-9a-f]{40,64}\0/.test(r.stdout || '')) return null;
+  return { conflict: true, files: [...new Set(r.stdout.split('\0').slice(1).filter(Boolean))] };
+}
+
+/** My work as a commit, uncommitted edits to tracked files included. `git stash create` only writes the commit: the
+ * files and the stash list stay as they are. */
+const myCommit = (root) => git(['stash', 'create'], { cwd: root }) || git(['rev-parse', 'HEAD'], { cwd: root });
+
+/** Says on each same-file clash whether git can merge the two sides today: conflict is true, false or null (not known).
+ * It compares my work here, or a pushed branch, with the other person's pushed branch. A new file I haven't added
+ * to git yet is not in that commit, so it stays "not known". */
+export function judgeClashes(root, clashes, people, me, branch) {
+  const refs = (login) => people.filter((p) => p.login === login && p.branch && p.state !== 'paused').map((p) => ({ ref: `origin/${p.branch}`, files: p.files, branch: p.branch }));
+  let mine = null;
+  const untracked = clashes.length ? new Set((git(['ls-files', '--others', '--exclude-standard', '-z'], { cwd: root }) || '').split('\0').filter(Boolean)) : new Set();
+  for (const c of clashes) {
+    if (c.kind !== 'files') continue;
+    const side = (login) => {
+      if (login !== me) return refs(login);
+      mine ??= { ref: myCommit(root), files: null, branch };
+      return [mine, ...refs(login).filter((r) => r.branch !== branch)];
+    };
+    const hit = new Set();
+    let known = !c.files.some((f) => (c.a === me || c.b === me) && untracked.has(f)), tried = 0;
+    for (const x of side(c.a)) for (const y of side(c.b)) {
+      if (x.branch === y.branch || !c.files.some((f) => (!x.files || x.files.includes(f)) && (!y.files || y.files.includes(f)))) continue;
+      const r = tryMerge(root, x.ref, y.ref);
+      tried++;
+      if (!r) known = false; else for (const f of r.files) if (c.files.includes(f)) hit.add(f);
+    }
+    c.conflict = hit.size ? true : known && tried ? false : null;
+    c.conflictFiles = [...hit];
+  }
+  return clashes;
 }
 
 /** Most urgent first (the dashboard's level: a priority:<level> label); the same level keeps GitHub's order. */
@@ -229,6 +271,7 @@ export async function collect(root, { fetch = true } = {}) {
   const others = people.filter((p) => p.login !== status.me && p.state !== 'paused');
   const meEntry = { login: status.me, files: [...mine] };
   status.clashes = findClashes([meEntry, ...others], cfg).filter((c) => c.kind === 'files' || c.a === status.me);
+  judgeClashes(root, status.clashes, people, status.me, status.branch);
   // Clashes between two other people show too, so everyone sees them.
   status.people = people.sort((a, b) => (a.login === status.me ? -1 : b.login === status.me ? 1 : 0));
   status.myFiles = [...mine];
@@ -317,7 +360,9 @@ export function urgentItems(s) {
   const changed = (list) => list.map((m) => `\`${clean(m.file, 120)}\` (${clean(m.by, 40)}: "${clean(m.what, 80)}")`).join(', ');
   for (const c of s.clashes || []) {
     const pair = `${who(s, c.a)} and ${who(s, c.b)}`;
-    if (c.kind === 'files') out.push({ key: `clash:${c.a}:${c.b}:${c.files.join(',')}`, text: `**Clash:** ${pair} both change ${code(c.files)}. Talk first.` });
+    // The key changes when a clean overlap turns into a conflict, so that is said again.
+    if (c.kind === 'files' && c.conflict) out.push({ key: `clash:${c.a}:${c.b}:${c.files.join(',')}:conflict`, text: `**Clash:** ${pair} both change ${code(c.files)}, and git can't merge ${c.conflictFiles.length === c.files.length ? 'the two versions' : `the two versions of ${code(c.conflictFiles)}`}. Talk first.` });
+    else if (c.kind === 'files') out.push({ key: `clash:${c.a}:${c.b}:${c.files.join(',')}`, text: `**Clash:** ${pair} both change ${code(c.files)}. ${c.conflict === false ? 'Git can merge the two versions as they are now, but they may still not work together. Talk first.' : 'Talk first.'}` });
     else out.push({ key: `area:${c.a}:${c.b}:${c.area}`, text: `${pair} are both working in the ${c.area} area.` });
   }
   if (s.mainChecks === 'failing') out.push({ key: `mainfail:${s.mainSha || ''}`, text: `**Checks are failing on ${main}.** Tell the user in one line and offer to look at why (crew gh pr checks, or the Actions tab). Nothing should go live until they pass.` });
@@ -369,8 +414,9 @@ export function line(s) {
   for (const p of (s.people || []).filter((x) => x.login !== s.me).slice(0, 3)) {
     bits.push(`${p.name} ${p.issue ? `#${p.issue.number}` : 'busy'}${p.state === 'stale' ? ' (stale)' : p.state === 'paused' ? ' (paused)' : ''}`);
   }
-  const c = (s.clashes || []).find((x) => x.kind === 'files');
-  if (c) bits.push(`⚠ clash ${c.files[0].split('/').pop()}${c.files.length > 1 ? ` +${c.files.length - 1}` : ''}`);
+  const same = (s.clashes || []).filter((x) => x.kind === 'files');
+  const c = same.find((x) => x.conflict) || same[0];
+  if (c) bits.push(`⚠ ${c.conflict ? 'conflict' : 'clash'} ${c.files[0].split('/').pop()}${c.files.length > 1 ? ` +${c.files.length - 1}` : ''}`);
   if (s.reviewsForMe?.length) bits.push(`${s.reviewsForMe.length} review${s.reviewsForMe.length > 1 ? 's' : ''} for you`);
   if (s.ready?.length) bits.push('ready to merge');
   if (looksFinished(s).length) bits.push(`#${looksFinished(s)[0].issue} looks finished?`);

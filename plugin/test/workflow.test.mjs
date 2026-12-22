@@ -415,3 +415,36 @@ test('plan --doc: a lead saves the written plan to main through GitHub; a member
   assert.match(no.out, /Only a lead/);
   assert.equal(no.calls.some((c) => c.includes('PUT')), false);
 });
+
+test('status: a same-file clash says whether git can merge it, uncommitted edits included, and touches nothing', { skip }, async () => {
+  const { judgeClashes, urgentItems, line, tryMerge } = await import('../scripts/status.mjs');
+  const r = repo('conflict');
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`);
+  const put = (at, text) => fs.writeFileSync(path.join(r, 'x.txt'), lines.map((l, i) => (i === at ? text : l)).join('\n'));
+  put(-1); g(r, 'add', '-A'); g(r, 'commit', '-qm', 'x'); g(r, 'push', '-q');
+  g(r, 'switch', '-qc', 'ali/2-b'); put(2, 'ali'); g(r, 'commit', '-qam', 'ali'); g(r, 'push', '-q', '-u', 'origin', 'ali/2-b');
+  g(r, 'switch', '-qc', 'me/1-a', 'main');
+  const people = [{ login: 'ali', name: 'Ali', branch: 'ali/2-b', files: ['x.txt'], state: 'working' }];
+  const judge = (files = ['x.txt']) => judgeClashes(r, [{ a: 'me', b: 'ali', files, kind: 'files' }], people, 'me', 'me/1-a')[0];
+  put(25, 'mine far away');
+  const clean = judge();
+  assert.equal(clean.conflict, false);
+  put(2, 'mine, same line'); // not committed
+  const before = g(r, 'status', '--porcelain');
+  const bad = judge();
+  assert.equal(bad.conflict, true);
+  assert.deepEqual(bad.conflictFiles, ['x.txt']);
+  assert.equal(g(r, 'status', '--porcelain'), before);
+  assert.equal(g(r, 'stash', 'list'), '');
+  // A new file git doesn't know yet can't be compared: said as not known, never as clean.
+  fs.writeFileSync(path.join(r, 'new.txt'), 'n'); put(25, 'far');
+  assert.equal(judge(['x.txt', 'new.txt']).conflict, null);
+  assert.equal(tryMerge(r, 'HEAD', 'origin/nope'), null);
+  const s = (c) => ({ me: 'me', branch: 'me/1-a', main: 'main', people, clashes: [c] });
+  const [a, b] = [urgentItems(s(clean))[0], urgentItems(s(bad))[0]];
+  assert.match(a.text, /Git can merge the two versions as they are now/);
+  assert.match(b.text, /git can't merge the two versions/);
+  assert.notEqual(a.key, b.key);
+  assert.match(line(s(bad)), /⚠ conflict x\.txt/);
+  assert.match(line(s(clean)), /⚠ clash x\.txt/);
+});
