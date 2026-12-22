@@ -5,6 +5,7 @@
 // background, so closing the chat never waits on GitHub and a failed post is retried at the next session start.
 import fs from 'node:fs';
 import { repoRoot, loadConfig, parseJson, readCache, writeCache } from './lib.mjs';
+import { dropChat } from './chats.mjs';
 import { buildHandoff, sessionWork, queue, flushLater, newCid, scratchFile } from './notes.mjs';
 
 async function main() {
@@ -13,6 +14,7 @@ async function main() {
   const input = parseJson(raw) || {};
   const root = repoRoot(process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd());
   if (!root) return;
+  dropChat(root, input.session_id);
   const cfg = loadConfig(root);
   if (!cfg || cfg.error) return;
   const sessions = readCache(root, 'sessions.json') || {};

@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, addCollaborators, FENCE_START, FENCE_END } from './lib.mjs';
 import { readUnread } from './notes.mjs';
+import { liveChats } from './chats.mjs';
 
 const LIMIT = 100;
 const PR_FIELDS = 'number,title,author,headRefName,isDraft,files,reviewRequests,reviewDecision,reviews,statusCheckRollup,updatedAt,url,labels,body';
@@ -311,7 +312,7 @@ const t = (x) => clean(x, 100);
 
 /** Markdown for Claude and the person: short, most urgent first. crew's own words come first; everything a
  * teammate (or anyone on GitHub) wrote sits inside one fenced block, cleaned, so Claude treats it as data. */
-export function render(s, { max = 9000 } = {}) {
+export function render(s, { max = 9000, chat = process.env.CLAUDE_CODE_SESSION_ID, chats = [] } = {}) {
   const L = [];
   L.push(`## crew · ${t(s.repo) || 'team'}`);
   for (const p of s.problems) L.push(`- ${p}`);
@@ -337,6 +338,14 @@ export function render(s, { max = 9000 } = {}) {
     const pr = p.pr ? ` · ${p.pr.draft ? 'draft ' : ''}PR #${p.pr.number}, checks ${p.pr.checks}` : ' · no PR yet';
     const name = p.shared ? `Shared: ${p.shared.map((n) => clean(n, 40)).join(' and ')}` : who(s, p.login);
     T.push(`- ${name}: ${what} (${state}${pr})`);
+  }
+  const mine = chats.filter((c) => c.id !== chat);
+  if (mine.length) {
+    T.push('', '### Your other chats on this computer');
+    for (const c of mine.slice(0, 5)) {
+      const files = Object.keys(c.files);
+      T.push(`- On ${t(c.branch) || 'no branch'}, last edit ${relativeTime(c.at)}: ${files.slice(0, 4).map((f) => clean(f, 120)).join(', ')}${files.length > 4 ? ` (+${files.length - 4} more)` : ''}`);
+    }
   }
   if (s.upNext.length) {
     T.push('', '### Up next (nobody on these)');
@@ -467,6 +476,9 @@ export async function digest(root, sinceIso) {
   if (L.length === 1) L.push('- Nothing new.');
   return `${FENCE_START}\n${L.join('\n')}\n${FENCE_END}`;
 }
+
+/** The person's chats at work in this repo now. Read fresh each time, never from the cache. */
+export const chatsHere = (root) => { try { return liveChats(root); } catch { return []; } };
 
 export function cached(root) {
   return readCache(root, 'status.json');

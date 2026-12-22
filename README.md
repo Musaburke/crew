@@ -13,10 +13,11 @@ When two or three people each have Claude writing code in the same repo, things 
 ## What it does
 
 - **Team status at the start of every session.** Clashes, reviews waiting for you and stale work come first, then who is on what and what is free to pick up. After time away it leads with "since you were last here".
-- **Clash check before you start.** Before a task starts, crew looks at everyone's open work and stops if it would touch files someone else is changing, with three ways forward.
+- **Clash check before you start.** Before a task starts, crew looks at everyone's open work and stops if it would touch files someone else is changing, with three ways forward. Where two people already change the same file, it tries the merge in memory and says whether git can combine the two versions.
 - **Visible from minute one.** Starting a task pushes a branch and opens a draft pull request, so the team sees the claim at once.
 - **Alerts while you work, only when something is new.** A new clash, a review request, `main` changing a file you are editing, a shared file or the contract changing, or commits left unpushed for half an hour: Claude hears about it once, on your next message. Nothing is added when nothing is new.
 - **A live clash catch.** Before Claude edits a file a teammate's open pull request is also changing, it asks once.
+- **Your own chats don't trip over each other.** Run several Claude chats on one repo and crew notices when two change the same file, across worktrees too, and asks once. It won't switch branch in a folder where another chat is working: the new task gets a folder of its own. This stays on your computer and uses no tokens until there is something to say.
 - **Claude knows crew so you don't have to.** Each session gives Claude a short guide to crew, so it does the right thing at the right moment (sets up your task, resumes paused work, sends it for review, catches you up) without you reading this page.
 - **A guard on every edit.** No edits, commits or pushes on `main`, no force-pushes. Before Claude changes a file in someone else's area or a shared file, it asks you (or warns, or stays quiet: say "just warn me" or "turn the area check off").
 - **Shared notes Claude reads.** Decisions, gotchas and agreed data shapes live in `docs/`, and Claude writes to them when it finishes a task.

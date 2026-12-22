@@ -448,3 +448,36 @@ test('status: a same-file clash says whether git can merge it, uncommitted edits
   assert.match(line(s(bad)), /⚠ conflict x\.txt/);
   assert.match(line(s(clean)), /⚠ clash x\.txt/);
 });
+
+test('start: won\'t switch the branch under another of your chats; --worktree gives the task its own folder', { skip }, () => {
+  const r = repo('start-apart');
+  const chats = path.join(r, '.git', 'crew', 'chats');
+  fs.mkdirSync(chats, { recursive: true });
+  fs.writeFileSync(path.join(chats, 'a.json'), JSON.stringify({ id: 'other', root: r, branch: 'me/1-x', at: Date.now(), files: { 'a.txt': Date.now() } }));
+  g(r, 'switch', '-qc', 'me/1-x');
+  fs.writeFileSync(path.join(r, 'crew.json'), `${fs.readFileSync(path.join(r, 'crew.json'), 'utf8')}\n`); // the other chat's unsaved work
+  const routes = [issue(), { match: 'pr list', out: [] }, { match: 'pr create', out: 'https://github.com/o/r/pull/9' }];
+  g(r, 'stash'); // a clean folder, so only the other chat stands in the way
+  const env = { CLAUDE_CODE_SESSION_ID: 'mine' };
+  const no = crew(r, ['start', '5', '--ok-clash'], routes, { env });
+  assert.equal(no.code, 3, no.out);
+  assert.match(no.out, /Another of your chats is working in this folder on me\/1-x/);
+  assert.ok(!has(no.calls, 'issue', 'edit'));
+  g(r, 'stash', 'pop');
+  const yes = crew(r, ['start', '5', '--ok-clash', '--worktree'], routes, { env });
+  assert.equal(yes.code, 0, yes.out);
+  const dir = path.join(tmp, 'start-apart-5');
+  assert.ok(yes.out.includes(`Folder: ${dir}`), yes.out);
+  assert.doesNotMatch(yes.out, /came along/);
+  assert.equal(g(dir, 'branch', '--show-current'), 'me/5-flight-search');
+  assert.equal(g(dir, 'rev-parse', '--abbrev-ref', '@{u}'), 'origin/me/5-flight-search');
+  assert.ok(has(yes.calls, 'pr', 'create', '--draft'));
+  // The first folder is exactly as it was.
+  assert.equal(g(r, 'branch', '--show-current'), 'me/1-x');
+  assert.match(g(r, 'status', '--porcelain'), /crew\.json/);
+  // The chat itself, or one that said the other is finished, starts here as always.
+  g(r, 'checkout', '-q', '--', 'crew.json');
+  const same = crew(r, ['start', '5', '--ok-clash', '--same-folder'], [issue([], { title: 'Other name' }), ...routes.slice(1)], { env });
+  assert.equal(same.code, 0, same.out);
+  assert.equal(g(r, 'branch', '--show-current'), 'me/5-other-name');
+});

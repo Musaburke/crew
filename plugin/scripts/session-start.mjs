@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseJson, repoRoot, loadConfig, readCache, writeCache, git, run, issueFromBranch, onceEver, FENCE_END } from './lib.mjs';
 import { markSessionStart, flushLater, noteVersion, scratchFile } from './notes.mjs';
-import { refresh, render, digest, urgentItems } from './status.mjs';
+import { refresh, render, digest, urgentItems, chatsHere } from './status.mjs';
 import { markSeen } from './nudge.mjs';
 
 /** What Claude should know about crew, in as few words as possible. The user may never read the README. */
@@ -116,7 +116,7 @@ async function main() {
   const onTask = issueFromBranch(git(['branch', '--show-current'], { cwd: root }) || '');
   const rel = onTask ? path.relative(root, scratchFile(root)).replace(/\\/g, '/') : '';
   const rules = tips(cfg.mainBranch, rel.startsWith('..') ? scratchFile(root) : rel);
-  const status = render(s, { max: LIMIT - rules.length - 4 });
+  const status = render(s, { max: LIMIT - rules.length - 4, chat: input.session_id, chats: chatsHere(root) });
   let out = `${ready}${rules}\n\n${status}`;
   const away = !seen || Date.now() - seen > 6 * 3600000 || new Date(seen).toDateString() !== new Date().toDateString();
   if (away && s.me && input.source !== 'compact') {

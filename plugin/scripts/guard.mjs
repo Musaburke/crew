@@ -5,7 +5,8 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { git, repoRoot, loadConfig, areaOf, toPosix, guardMode, myPerson, readCache, writeCache } from './lib.mjs';
+import { git, repoRoot, loadConfig, areaOf, toPosix, guardMode, myPerson, readCache, writeCache, relativeTime } from './lib.mjs';
+import { commonDir, liveChats, noteEdit } from './chats.mjs';
 
 export function decide(input, ctx) {
   const { branch, cfg, rel, mode, mine } = ctx;
@@ -63,6 +64,14 @@ export function decide(input, ctx) {
   if (rel == null) return null; // outside this repo
   if (onMain) return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
   if (mode === 'off') return null;
+  // Another chat of the same person changed this file a moment ago: ask once, before one undoes the other.
+  const twin = ctx.chats?.find((c) => c.files[rel]);
+  const twinKey = twin && `chat:${twin.id}:${rel}`;
+  if (twin && !ctx.asked?.has(twinKey)) {
+    const why = `another of your chats changed ${rel} ${relativeTime(twin.files[rel])}${twin.root === ctx.home ? ' in this same folder. Read the file again first, so neither chat undoes the other.' : ` on ${twin.branch || 'another branch'}, in ${twin.root}. Changing it here too can mean a merge conflict later.`}`;
+    if (mode === 'warn') return { warn: why, asked: twinKey };
+    return { asked: twinKey, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Edit anyway? (crew asks once per file.)` } };
+  }
   // A teammate's open PR changes this file too: ask once per file on this branch, before the clash grows.
   const other = ctx.others?.get(rel);
   if (other && !ctx.asked?.has(`${branch}:${rel}`)) {
@@ -404,9 +413,24 @@ function judge(input, root, skip) {
   // The branch you're on is shared work (a helper on the owner's branch), never a clash with yourself.
   for (const p of cache?.people || []) if (p.login !== cache.me && p.state !== 'paused' && p.pr && p.branch !== branch) for (const f of p.files || []) others.set(f, { name: p.name, pr: p.pr.number, title: p.pr.title || p.issue?.title || '' });
   const asked = new Set(readCache(root, 'overlap-asked.json')?.keys || []);
-  const out = decide(input, { branch, cfg, rel, root: fs.realpathSync.native(root), mode: guardMode(root), mine: [].concat(me?.area || []), others, asked, pushDest, skip });
-  if (out?.overlap) writeCache(root, 'overlap-asked.json', { keys: [...asked, `${branch}:${out.overlap}`].slice(-200) });
+  const chats = rel && input.session_id ? liveChats(root, { except: input.session_id, gitDir }) : [];
+  const out = decide(input, { chats, home: root, branch, cfg, rel, root: fs.realpathSync.native(root), mode: guardMode(root), mine: [].concat(me?.area || []), others, asked, pushDest, skip });
+  const asks = out?.asked || (out?.overlap && `${branch}:${out.overlap}`);
+  if (asks) writeCache(root, 'overlap-asked.json', { keys: [...asked, asks].slice(-200) });
+  if (rel && out?.hookSpecificOutput?.permissionDecision !== 'deny') noteEdit(root, input.session_id, { rel, branch }, { gitDir });
   return out;
+}
+
+/** The repo folder an edit is judged in: the session's own, or, for a file in another worktree of the same repo, that
+ * worktree, with the branch it is on. */
+function worktreeOf(input, start, home) {
+  const file = input.tool_input?.file_path || input.tool_input?.notebook_path;
+  if (!file || input.tool_name === 'Bash') return home;
+  let d = path.dirname(realish(path.resolve(start, file)));
+  if (!path.relative(fs.realpathSync.native(home), d).startsWith('..') && !fs.existsSync(path.join(home, '.git', 'worktrees'))) return home;
+  while (!fs.existsSync(d) && path.dirname(d) !== d) d = path.dirname(d);
+  const there = repoRoot(d);
+  return there && there !== home && commonDir(there) === commonDir(home) ? there : home;
 }
 
 async function main() {
@@ -437,13 +461,13 @@ async function main() {
       if (out?.hookSpecificOutput?.permissionDecision === 'deny') break;
     }
   }
-  if (!out?.hookSpecificOutput && home) out = judge(input, home, skip) || out;
+  if (!out?.hookSpecificOutput && home) out = judge(input, worktreeOf(input, start, home), skip) || out;
   if (!out) return;
   if (out.warn) {
     process.stdout.write(JSON.stringify({ systemMessage: `crew: ${out.warn}`, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `crew: ${out.warn} Tell the user in one line.` } }));
     return;
   }
-  delete out.overlap;
+  delete out.asked; delete out.overlap;
   process.stdout.write(JSON.stringify(out));
 }
 
