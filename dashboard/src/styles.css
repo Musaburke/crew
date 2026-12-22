@@ -192,6 +192,10 @@ a.repo-switch:focus-visible { outline: 2px solid var(--main); outline-offset: 2p
 .sidebar nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; margin: 0 -6px; padding: 0 6px 12px; mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent); }
 .sidebar nav::-webkit-scrollbar { display: none; }
 .side-foot { flex: none; }
+/* Cue that the link list scrolls: a small pill under it that fades out once the end is reached. */
+.nav-more { flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0 auto 6px; padding: 4px 12px; border: 0; border-radius: 999px; background: rgba(255, 255, 255, 0.08); color: var(--muted); font: inherit; font-size: 0.8125rem; cursor: pointer; transition: background-color 0.2s var(--ease), color 0.2s var(--ease); }
+.nav-more:hover { background: rgba(255, 255, 255, 0.14); color: var(--ink); }
+.nav-more:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
 @media (max-height: 820px) {
   .nav-group { margin-top: 12px; }
   .nav-item { padding: 8px 12px; }
