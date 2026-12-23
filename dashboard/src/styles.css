@@ -120,6 +120,8 @@ code, .mono { font-family: var(--mono); font-size: 0.875em; }
 .pr .ok { color: #9fd0b4; } .pr .run { color: var(--main); } .pr .bad { color: #e8907a; }
 
 /* Overlap: a short note, the shared files lit amber; hover one to light it in the other card. */
+.crew-version { margin: 0 0 12px; color: var(--muted); font-size: var(--step-small); }
+.crew-version.behind { color: var(--accent); font-weight: 500; }
 .overlap { margin: 0 0 12px; color: var(--accent); font-size: var(--step-small); font-weight: 500; }
 .files li.shared { color: var(--accent); background: color-mix(in oklab, var(--accent) 12%, rgba(0, 0, 0, 0.3)); transition: background-color 0.3s var(--ease), box-shadow 0.3s var(--ease); }
 .files li.lit { background: color-mix(in oklab, var(--accent) 26%, rgba(0, 0, 0, 0.3)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 60%, transparent); }

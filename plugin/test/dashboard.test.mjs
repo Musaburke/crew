@@ -1,7 +1,7 @@
 // The dashboard's shared core (bundled into plugin/server/core.mjs) and the local server's safety checks.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSnapshot, withCollaborators, parseConfig, issuePatch, savePlan, GitHubError, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff, settingsOf, goLive, suggestVersion, newer } from '../server/core.mjs';
+import { buildSnapshot, withCollaborators, parseConfig, issuePatch, savePlan, GitHubError, allowed, allowedQuery, marker, readMarker, readDue, writeDue, writeTick, readChecklist, stripMarkers, perform, parseAction, github, runAction, reverseOf, postOnce, readHandoff, settingsOf, goLive, suggestVersion, newer, latestCrew, crewState } from '../server/core.mjs';
 import { buildHandoff, readScratch, unreadFrom, flush, queue, readOutbox } from '../scripts/notes.mjs';
 import { start } from '../server/serve.mjs';
 import { opener, readiness, hostedFor, appOn, appMissing } from '../scripts/crew.mjs';
@@ -1355,4 +1355,33 @@ test('go live from one confirmation: open the PR, merge it, publish; pressing ag
   assert.match(out.error, /aren’t passing/);
   assert.ok(!out.wait);
   assert.equal(writes.length, 0);
+});
+
+test('crew versions: one comment per person, edited when it changes, never a new board; Members knows who is behind', async () => {
+  const post = (gh, text) => postOnce(gh, repo, { cid: 'crewversion', kind: 'version', text }, { now: NOW });
+  const me = fixture().viewer.login;
+  const withMine = (v, who = me) => { const d = fixture(); d.repository.board.nodes[0].comments.nodes.push(comment(61, who, `${marker('version', { v })}\nUses crew ${v}.`)); return d; };
+  let { gh, writes } = fakeGitHub();
+  assert.equal((await post(gh, '1.8.1')).ok, true);
+  assert.deepEqual(writes.map((w) => w.slice(0, 2)), [['POST', 'issues/9/comments']]);
+  assert.equal(readMarker(writes[0][2].body).attrs.v, '1.8.1');
+  ({ gh, writes } = fakeGitHub(withMine('1.8.1')));
+  assert.equal((await post(gh, '1.8.1')).ok, true);
+  assert.equal(writes.length, 0, 'same version: nothing written');
+  assert.equal((await post(gh, '1.9.0')).ok, true);
+  assert.deepEqual(writes.map((w) => w.slice(0, 2)), [['PATCH', 'issues/comments/61']]);
+  const bare = fixture(); bare.repository.board.nodes = [];
+  ({ gh, writes } = fakeGitHub(bare));
+  assert.equal((await post(gh, '1.8.1')).ok, false);
+  assert.equal((await post(gh, '1.8 <b>')).ok, false);
+  assert.equal(writes.length, 0);
+  // The board reads it back for its author only, and it is not a note. A stranger's or a broken one is ignored.
+  const before = buildSnapshot(fixture(), repo, NOW).snap;
+  const { snap } = buildSnapshot(withMine('1.8.1'), repo, NOW);
+  assert.deepEqual(snap.team.filter((p) => p.crew).map((p) => [p.login, p.crew]), [[me, '1.8.1']]);
+  assert.equal(snap.notes.length, before.notes.length);
+  for (const d of [withMine('9.9.9', 'mallory'), withMine('nope')]) assert.equal(buildSnapshot(d, repo, NOW).snap.team.some((p) => p.crew), false);
+  const latest = latestCrew(['1.8.1', undefined, '1.10.0', '1.9.3']);
+  assert.equal(latest, '1.10.0');
+  assert.deepEqual(['1.10.0', '1.9.3', undefined].map((v) => crewState(v, latest)), ['current', 'behind', 'unknown']);
 });

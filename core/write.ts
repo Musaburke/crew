@@ -1,7 +1,7 @@
 // Doing one dashboard action for real. Read GitHub fresh, check the version the person saw, run the same rule the
 // page ran, then make the smallest GitHub change that matches. Nothing is written if any check fails.
 import { runAction, taskOf, type ActionInput } from './actions';
-import { goLive, IDEA_LABEL, recipients, settingsOf, type Ctx, type Settings, type Task, type TaskState } from './logic';
+import { goLive, IDEA_LABEL, parseVersion, recipients, settingsOf, type Ctx, type Settings, type Task, type TaskState } from './logic';
 import { marker, writeContent, writeDue, writeTick, writeWith } from './markers';
 import { BOARD_LABEL, membersOf, parseConfig, readSnapshot, type Raw } from './snapshot';
 import type { Snapshot } from './types';
@@ -340,8 +340,9 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
 /** A note from the command line (crew note) or a chat's handoff. `cid` is a random id written into the marker, so a
  * retry from the outbox finds the first try and never posts twice. Notes follow the same rules as the dashboard's.
  * A handoff mentions nobody, and edits this person's last handoff on the same task if that one is under an hour old. */
-export interface CliNote { cid: string; kind: 'note' | 'handoff'; text: string; to: string; about?: string; replyTo?: string }
+export interface CliNote { cid: string; kind: 'note' | 'handoff' | 'version'; text: string; to: string; about?: string; replyTo?: string }
 export async function postOnce(gh: GitHub, repo: Repo, n: CliNote, opts: { now?: number } = {}): Promise<Outcome> {
+  if (n.kind === 'version') return postVersion(gh, repo, n.text, opts);
   if (!/^[a-z0-9]{6,32}$/.test(n.cid)) return { ok: false, error: 'A note needs a proper id.' };
   const { snap, raw } = await readSnapshot(gh, repo, opts.now);
   const already = snap.notes.find((x) => x.cid === n.cid);
@@ -373,6 +374,21 @@ export async function postOnce(gh: GitHub, repo: Repo, n: CliNote, opts: { now?:
   const ping = pings(note.to);
   const made = await gh.rest('POST', `issues/${board}/comments`, { body: `${marker('note', { kind: 'note', to: note.to, about: note.about, reply: note.replyTo, cid: n.cid })}\n${ping}${safeText([note.title, note.text].filter(Boolean).join('\n'))}` });
   return { ok: true, activity: r.activity, id: String(made.id) };
+}
+
+/** The crew version this person runs, in one comment of theirs on the crew board, edited when it changes. No board yet:
+ * nothing is written, because a version is not worth opening an issue for. */
+async function postVersion(gh: GitHub, repo: Repo, version: string, opts: { now?: number }): Promise<Outcome> {
+  if (!parseVersion(version)) return { ok: false, error: 'That isn’t a crew version.' };
+  const { snap, raw } = await readSnapshot(gh, repo, opts.now);
+  if (!snap.team.some((p) => p.login.toLowerCase() === snap.me.toLowerCase())) return { ok: false, error: `You (${snap.me}) aren’t in this repo’s crew.json.` };
+  if (!snap.board) return { ok: false, error: 'This repo has no crew board yet.' };
+  const mine = raw.versions.get(snap.me.toLowerCase());
+  if (mine?.v === version) return { ok: true, activity: 'already up to date', id: mine.id };
+  const body = `${marker('version', { v: version })}\nUses crew ${version}. crew keeps this comment up to date for the Members page.`;
+  if (mine) { await gh.rest('PATCH', `issues/comments/${mine.id}`, { body }); return { ok: true, activity: 'updated the crew version', id: mine.id }; }
+  const made = await gh.rest('POST', `issues/${snap.board}/comments`, { body });
+  return { ok: true, activity: 'noted the crew version', id: String(made.id) };
 }
 
 /** Two chats' handoffs on one task within the hour become one: commits and changed files add up, Next and Watch out

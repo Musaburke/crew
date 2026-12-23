@@ -9,5 +9,5 @@ export { issuePatch, savePlan } from './write';
 export { allowed, allowedQuery } from './gh';
 export { marker, readMarker, readMarkers, readDue, writeDue, writeTick, readChecklist, stripMarkers } from './markers';
 export { runAction, reverseOf } from './actions';
-export { settingsOf, setSettings, goLive, mergeRelease, suggestVersion, newer, isCrewRepo, CREW_REPO } from './logic';
+export { settingsOf, setSettings, goLive, mergeRelease, suggestVersion, newer, latestCrew, crewState, isCrewRepo, CREW_REPO } from './logic';
 export { planHistory, planAt, type PlanVersion } from './plan';

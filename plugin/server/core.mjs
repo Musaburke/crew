@@ -1560,6 +1560,10 @@ function newer(a, b) {
 	for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
 	return false;
 }
+/** The newest crew anyone here is known to have: the dashboard's own version and every teammate's. */
+var latestCrew = (known) => known.reduce((best, v) => v && newer(v, best) ? v.replace(/^v/, "") : best, null);
+/** Is this person's crew the newest known one? unknown: they haven't opened a chat here with a crew that says its version. */
+var crewState = (version, latest) => !version || !parseVersion(version) ? "unknown" : latest && newer(latest, version) ? "behind" : "current";
 /** A fix only: 1.6.1. Anything new: 1.7.0. Read from the merged pull requests' titles; the lead can change it. */
 function suggestVersion(r) {
 	const base = parseVersion(r.lastTag || "") || parseVersion(r.mainVersion) || [
@@ -2033,6 +2037,14 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			colour: /^#[0-9a-f]{6}$/i.test(m.attrs.colour || "") ? m.attrs.colour.toLowerCase() : ""
 		});
 	}
+	const versionOf = /* @__PURE__ */ new Map();
+	for (const c of boardComments) {
+		const m = readMarker(c.body);
+		if (m?.kind === "version" && inCfg(c.author?.login) && parseVersion(m.attrs.v || "")) versionOf.set(lower(c.author.login), {
+			id: String(c.databaseId),
+			v: m.attrs.v
+		});
+	}
 	const admins = adminsOf(r, me);
 	const members = cfg ? membersOf(cfg, admins, new Map([...profileOf].filter(([, p]) => p.name).map(([k, p]) => [k, p.name]))) : [];
 	const team = new Map(members.map((m) => [lower(m.login), m]));
@@ -2058,6 +2070,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		thumbs: /* @__PURE__ */ new Map(),
 		ideaThumbs: /* @__PURE__ */ new Map(),
 		profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])),
+		versions: versionOf,
 		admins
 	};
 	const prsRaw = r.pullRequests?.nodes || [];
@@ -2311,7 +2324,8 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		files: [],
 		pr: null,
 		lastCommit: null,
-		avatar: `https://avatars.githubusercontent.com/${encodeURIComponent(m.login)}?size=80`
+		avatar: `https://avatars.githubusercontent.com/${encodeURIComponent(m.login)}?size=80`,
+		...versionOf.has(lower(m.login)) ? { crew: versionOf.get(lower(m.login)).v } : {}
 	}));
 	const staleMs = (cfg?.staleDays || 2) * 864e5;
 	const donePrs = (r.donePrs?.nodes || []).map((p) => ({
@@ -3660,6 +3674,7 @@ async function perform(gh, repo, a, opts = {}) {
 	}
 }
 async function postOnce(gh, repo, n, opts = {}) {
+	if (n.kind === "version") return postVersion(gh, repo, n.text, opts);
 	if (!/^[a-z0-9]{6,32}$/.test(n.cid)) return {
 		ok: false,
 		error: "A note needs a proper id."
@@ -3754,6 +3769,44 @@ async function postOnce(gh, repo, n, opts = {}) {
 		id: String(made.id)
 	};
 }
+/** The crew version this person runs, in one comment of theirs on the crew board, edited when it changes. No board yet:
+* nothing is written, because a version is not worth opening an issue for. */
+async function postVersion(gh, repo, version, opts) {
+	if (!parseVersion(version)) return {
+		ok: false,
+		error: "That isn’t a crew version."
+	};
+	const { snap, raw } = await readSnapshot(gh, repo, opts.now);
+	if (!snap.team.some((p) => p.login.toLowerCase() === snap.me.toLowerCase())) return {
+		ok: false,
+		error: `You (${snap.me}) aren’t in this repo’s crew.json.`
+	};
+	if (!snap.board) return {
+		ok: false,
+		error: "This repo has no crew board yet."
+	};
+	const mine = raw.versions.get(snap.me.toLowerCase());
+	if (mine?.v === version) return {
+		ok: true,
+		activity: "already up to date",
+		id: mine.id
+	};
+	const body = `${marker("version", { v: version })}\nUses crew ${version}. crew keeps this comment up to date for the Members page.`;
+	if (mine) {
+		await gh.rest("PATCH", `issues/comments/${mine.id}`, { body });
+		return {
+			ok: true,
+			activity: "updated the crew version",
+			id: mine.id
+		};
+	}
+	const made = await gh.rest("POST", `issues/${snap.board}/comments`, { body });
+	return {
+		ok: true,
+		activity: "noted the crew version",
+		id: String(made.id)
+	};
+}
 /** Two chats' handoffs on one task within the hour become one: commits and changed files add up, Next and Watch out
 * come from the newer chat unless it wrote none, and Uncommitted is always the newer (it is what is left now). */
 function mergeHandoff(older, newer) {
@@ -3835,4 +3888,4 @@ async function planAt(gh, sha) {
 		throw e;
 	}
 }
-export { CREW_REPO, GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, cleanTag, github, goLive, isCrewRepo, issuePatch, marker, membersOf, mergeRelease, newer, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, setSettings, settingsOf, stripMarkers, suggestVersion, withCollaborators, writeDue, writeTick };
+export { CREW_REPO, GitHubError, QUERY, allowed, allowedQuery, buildSnapshot, cleanTag, crewState, github, goLive, isCrewRepo, issuePatch, latestCrew, marker, membersOf, mergeRelease, newer, parseAction, parseConfig, perform, planAt, planHistory, postOnce, readChecklist, readDue, readHandoff, readMarker, readMarkers, readSnapshot, reverseOf, runAction, savePlan, setSettings, settingsOf, stripMarkers, suggestVersion, withCollaborators, writeDue, writeTick };

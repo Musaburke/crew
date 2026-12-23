@@ -2,6 +2,11 @@
 
 Newest first. One entry per decision: date, who, what, why. Claude adds to this when finishing a task.
 
+## 2026-12-22: Each person's crew version is one comment on the crew board
+- **Who:** Claude, for Musa to confirm
+- **What:** At session start crew writes its version in one `crew:version` comment by that person on the crew board, and edits it when the version changes (#137). Members shows it, and flags anyone behind the newest version known here: the dashboard server's own, or a teammate's. No crew board: nothing is written.
+- **Why:** GitHub is crew's only store, and only the person's own crew knows its version. The server adds its version when it answers, not the build: CI compares the committed build with the source, so a version inside it would fail every version PR.
+
 ## 2026-12-15: The dashboard's Go live runs end to end from one confirmation
 - **Who:** Musa (with Claude)
 - **What:** The Go live button (#132) asks once, in red, then the open page drives the steps: `goLive` opens the version PR, a new lead-only action `mergeRelease` merges it once its checks pass, then `goLive` with `only: "publish"` publishes once main's checks pass. The page asks again every 10 s while a step answers "wait" (checks running), stops with the reason on a failure and publishes nothing, and gives up waiting after 45 minutes. `mergeRelease` reads the PR fresh from GitHub and merges only if: it is on crew's own repo, the person is a lead, the title is "Release vX.Y.Z", the branch is `crew-release-vX-Y-Z` from the same repo (not a fork) into main, it has the `release` label, a lead opened it, all its checks passed, and its only changes are one `"version"` line in each of `package.json` and `plugin/.claude-plugin/plugin.json`. The merge is a squash of that exact commit (GitHub refuses if it moved). Closing the page loses nothing: pressing Go live again finds the already-open PR (no second one) and carries on; `only: "publish"` never opens a PR, it waits for main to show the version.

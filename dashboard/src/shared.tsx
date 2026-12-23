@@ -2,7 +2,7 @@ import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { Icon } from './Icons';
 import { PAIRS, type Note, type Person, type Task } from './demo';
 import { repoUrl, store } from './store';
-import { isFolded, sentTo } from './logic';
+import { crewState, isFolded, latestCrew, sentTo } from './logic';
 export { repoUrl };
 
 /** The signed-in person. The demo can switch it ("Viewing as"); App re-renders everything when it changes. */
@@ -208,6 +208,15 @@ function stateWord(p: Person) {
   return `Working · ${p.lastPush}`;
 }
 
+/** Which crew this person runs, and how to update when it is behind the newest one known here. */
+function CrewVersion({ p }: { p: Person }) {
+  const latest = latestCrew([store.snap.crewVersion, ...store.snap.team.map((x) => x.crew)]);
+  const state = crewState(p.crew, latest);
+  if (state === 'unknown') return <p className="crew-version">crew version not known yet</p>;
+  if (state === 'current') return <p className="crew-version">crew {p.crew}, up to date</p>;
+  return <p className="crew-version behind">crew {p.crew}, behind {latest}. {p.login === ME ? 'Tell Claude “update crew”, then reopen Claude Code.' : 'They can tell Claude “update crew”, then reopen Claude Code.'}</p>;
+}
+
 export function Card({ p, main, open, onOpen, onClose, lit, onLight, index, tasks }: {
   p: Person; main: string; open: boolean; onOpen: () => void; onClose: () => void; lit: string | null; onLight: (f: string | null) => void; index: number; tasks: Task[];
 }) {
@@ -245,6 +254,7 @@ export function Card({ p, main, open, onOpen, onClose, lit, onLight, index, task
       </div>
       {p.issue ? <p className="issue"><em>#{p.issue.number}</em>{p.issue.title}</p> : <p className="issue">No task picked up</p>}
       <p className="meta">{[p.area, p.pr && `${p.pr.draft ? 'draft ' : ''}PR #${p.pr.number}`].filter(Boolean).join(' · ')}</p>
+      <CrewVersion p={p} />
       {[...shares].map(([other, fs]) => (
         <p key={other} className="overlap">Shares {fs.length === 1 ? '1 file' : `${fs.length} files`} with {firstName(other)}</p>
       ))}

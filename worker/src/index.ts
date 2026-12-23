@@ -6,6 +6,7 @@ import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, p
 import { seal, unseal, type Session } from './session';
 import { appJwt } from './jwt';
 import { snapCache, remember } from './cache';
+import plugin from '../../plugin/.claude-plugin/plugin.json' with { type: 'json' }; // deployed from a release, so this is the live version
 import { Live, Refresher } from './live';
 import { MAX_SESSION, UA, refreshSession, tokenFrom } from './auth';
 import { readState, tokenKey } from './refresh';
@@ -165,7 +166,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     if (url.pathname === '/api/changed' && req.method === 'GET') return json(await gh.changed!(cleanTag(url.searchParams.get('etag'))), 200, extra);
     if (url.pathname === '/api/snapshot' && req.method === 'GET') {
       const r = await cachedRead(key, gh, repo, url.searchParams.has('fresh'));
-      return json(r.snap, 200, extra);
+      return json({ ...r.snap, crewVersion: plugin.version }, 200, extra);
     }
     // Earlier versions of the written plan: read only, as the person, straight from git.
     if (url.pathname === '/api/plan/history' && req.method === 'GET') return json({ versions: await planHistory(gh) }, 200, extra);
@@ -183,7 +184,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
       // No read after the response: Cloudflare would cancel it. The page asks for a fresh snapshot itself (refresh(true)).
       if (out.ok) return json(out, 200, extra);
       const r = await cachedRead(key, gh, repo, true);
-      return json({ ...out, snapshot: r.snap }, 200, extra);
+      return json({ ...out, snapshot: { ...r.snap, crewVersion: plugin.version } }, 200, extra);
     }
     return json({ error: 'No such route.' }, 404, extra);
   } catch (e) {

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { git, run, readCache, writeCache, cacheDir, issueFromBranch, loadConfig, toPosix } from './lib.mjs';
+import { git, run, readCache, writeCache, cacheDir, issueFromBranch, loadConfig, toPosix, testAs } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEEK = 7 * 86400000;
@@ -67,6 +67,17 @@ export async function flush(root, core) {
     }
   } finally { fs.rmSync(lock, { force: true }); }
   return { sent, left: readOutbox(root).length };
+}
+
+/** Tell the team which crew this computer runs (the Members page shows it): when it changed, and again once a week in
+ * case the comment was lost. One GitHub write per new version. Goes out with the outbox. */
+export function noteVersion(root, me, version, now = Date.now()) {
+  if (!me || !version || testAs()) return false;
+  const last = readCache(root, 'version-sent.json');
+  if (last && last.v === version && last.me === me && now - last.at < WEEK) return false;
+  queue(root, { cid: 'crewversion', kind: 'version', to: 'all', text: version });
+  writeCache(root, 'version-sent.json', { v: version, me, at: now });
+  return true;
 }
 
 // ---------- sessions and handoffs ----------

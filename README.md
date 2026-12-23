@@ -21,7 +21,7 @@ When two or three people each have Claude writing code in the same repo, things 
 - **A guard on every edit.** No edits, commits or pushes on `main`, no force-pushes. Before Claude changes a file in someone else's area or a shared file, it asks you (or warns, or stays quiet: say "just warn me" or "turn the area check off").
 - **Shared notes Claude reads.** Decisions, gotchas and agreed data shapes live in `docs/`, and Claude writes to them when it finishes a task.
 - **A pull request check.** Linked issue, area label, shared files and secrets, using the rules on your main branch.
-- **A status line** under your own: `crew · you #14 · Jon #12 · ⚠ clash types.ts · 1 review for you · guard ask`.
+- **A status line** under your own: `crew · you #14 · Jon #12 · ⚠ clash types.ts · 1 review for you · guard ask · crew v1.8.1`. The dashboard's Members page shows which crew version each person runs and flags anyone behind.
 
 ## Install
 

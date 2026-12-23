@@ -6,8 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { repoRoot, loadConfig, readCache, writeCache, git, run, issueFromBranch, onceEver, FENCE_END } from './lib.mjs';
-import { markSessionStart, flushLater, scratchFile } from './notes.mjs';
+import { parseJson, repoRoot, loadConfig, readCache, writeCache, git, run, issueFromBranch, onceEver, FENCE_END } from './lib.mjs';
+import { markSessionStart, flushLater, noteVersion, scratchFile } from './notes.mjs';
 import { refresh, render, digest, urgentItems } from './status.mjs';
 import { markSeen } from './nudge.mjs';
 
@@ -108,7 +108,11 @@ async function main() {
   try { if (s.branch === cfg.mainBranch && !git(['status', '--porcelain', '--untracked-files=no'], { cwd: root })) git(['merge', '--ff-only', '--quiet', `origin/${cfg.mainBranch}`], { cwd: root }); } catch {}
   // The rules come first and are never cut: a long status or digest only ever trims itself.
   // Remember where this chat started, so its handoff knows what it did; send anything left in the outbox.
-  try { markSessionStart(root, input.session_id); flushLater(root); } catch {}
+  try {
+    markSessionStart(root, input.session_id);
+    noteVersion(root, s.me, parseJson(fs.readFileSync(new URL('../.claude-plugin/plugin.json', import.meta.url), 'utf8'))?.version);
+    flushLater(root);
+  } catch {}
   const onTask = issueFromBranch(git(['branch', '--show-current'], { cwd: root }) || '');
   const rel = onTask ? path.relative(root, scratchFile(root)).replace(/\\/g, '/') : '';
   const rules = tips(cfg.mainBranch, rel.startsWith('..') ? scratchFile(root) : rel);
