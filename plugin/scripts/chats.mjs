@@ -11,10 +11,13 @@ import { git, parseJson } from './lib.mjs';
 export const LIVE = 45 * 60000;
 const MAX_FILES = 200;
 
-/** The .git folder shared by all worktrees. A worktree's own git folder names it in its "commondir" file. */
+/** The .git folder shared by all worktrees. A worktree's own git folder names it in its "commondir" file.
+ * Always the real path: on Windows git writes D:/x and Node D:\x, and the two must compare equal. */
 export function commonDir(root, gitDir = git(['rev-parse', '--absolute-git-dir'], { cwd: root })) {
   if (!gitDir) return null;
-  try { return path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()); } catch { return gitDir; }
+  let dir = path.resolve(gitDir);
+  try { dir = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()); } catch {}
+  try { return fs.realpathSync.native(dir); } catch { return dir; }
 }
 const chatsDir = (root, gitDir) => { const c = commonDir(root, gitDir); return c && path.join(c, 'crew', 'chats'); };
 const fileOf = (dir, id) => path.join(dir, `${crypto.createHash('sha256').update(String(id)).digest('hex').slice(0, 24)}.json`);
