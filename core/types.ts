@@ -17,6 +17,8 @@ export interface Person {
   pr: { number: number; checks: Checks; draft: boolean } | null;
   lastCommit: { message: string; when: string } | null;
   avatar?: string;
+  /** The crew version their Claude Code last ran here (their crew:version comment). None: not known. */
+  crew?: string;
 }
 export interface Clash { a: string; b: string; file: string }
 export interface Commit { message: string; when: string }
@@ -57,4 +59,6 @@ export interface Snapshot {
   deleteBranchOnMerge?: boolean;
   /** Go live: only on crew's own repo. */
   release?: Release;
+  /** The crew version this dashboard came with, added by the server that answers. */
+  crewVersion?: string;
 }

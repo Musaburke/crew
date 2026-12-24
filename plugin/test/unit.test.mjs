@@ -1,8 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { globToRegex, matchesAny, areaOf, issueFromBranch, branchFor, addCollaborators, isTeam } from '../scripts/lib.mjs';
 import { decide } from '../scripts/guard.mjs';
-import { checkState, issueOfPr, plannedFiles, findClashes, line } from '../scripts/status.mjs';
+import { checkState, issueOfPr, plannedFiles, findClashes, line, versionBit } from '../scripts/status.mjs';
+import { noteVersion, readOutbox } from '../scripts/notes.mjs';
 import { findSecrets, otherReviewers, blockedByReview, ruleFrom, reviewDeadlock, needsIssue, dependentWarning } from '../scripts/crew.mjs';
 
 const cfg = {
@@ -481,4 +486,27 @@ test('guard: cp, ln and install write only their destination; mv and rm change e
   assert.equal(shellWrite('cp --target-directory=docs /tmp/a', root, root), 'docs');
   assert.equal(shellWrite('mv a.txt /tmp/a', root, root), 'a.txt', 'mv takes the file away');
   assert.equal(shellWrite('rm -rf site', root, root), 'site');
+});
+
+test('versionBit: up to date, behind and unknown', () => {
+  assert.equal(versionBit('1.8.1', '1.8.1'), 'crew v1.8.1');
+  assert.equal(versionBit('1.9.0', '1.8.1'), 'crew v1.9.0');
+  assert.equal(versionBit('1.8.1', '1.9.0'), 'crew v1.8.1, 1.9.0 is out: tell Claude "update crew"');
+  assert.equal(versionBit('1.8.1', '1.10.0'), 'crew v1.8.1, 1.10.0 is out: tell Claude "update crew"');
+  assert.equal(versionBit('1.8.1', null), 'crew v1.8.1');
+  assert.equal(versionBit('1.8.1', 'junk'), 'crew v1.8.1');
+  assert.equal(versionBit(undefined, '1.9.0'), '');
+});
+
+test('noteVersion: queued once per version, again after a week, never without a login or version', () => {
+  const r = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-version-'));
+  execFileSync('git', ['init', '-q'], { cwd: r });
+  assert.equal(noteVersion(r, 'me', '1.8.1'), true);
+  assert.equal(noteVersion(r, 'me', '1.8.1'), false);
+  assert.equal(noteVersion(r, 'me', '1.9.0'), true);
+  assert.deepEqual(readOutbox(r).map((e) => [e.kind, e.text]), [['version', '1.9.0']]);
+  assert.equal(noteVersion(r, 'me', '1.9.0', Date.now() + 8 * 86400000), true);
+  assert.equal(noteVersion(r, null, '2.0.0'), false);
+  assert.equal(noteVersion(r, 'me', undefined), false);
+  fs.rmSync(r, { recursive: true, force: true });
 });

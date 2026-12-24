@@ -50,7 +50,7 @@ export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toSt
     promise.catch(() => { cache = null; });
     return promise;
   };
-  const snapshot = (fresh = false) => read(fresh).then((r) => r.snap);
+  const snapshot = (fresh = false) => read(fresh).then((r) => ({ ...r.snap, crewVersion: VERSION }));
 
   const server = http.createServer(async (req, res) => {
     last = Date.now();

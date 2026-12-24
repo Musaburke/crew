@@ -810,6 +810,12 @@ export function newer(a: string, b: string | null): boolean {
   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
   return false;
 }
+/** The newest crew anyone here is known to have: the dashboard's own version and every teammate's. */
+export const latestCrew = (known: (string | undefined)[]): string | null =>
+  known.reduce<string | null>((best, v) => (v && newer(v, best) ? v.replace(/^v/, '') : best), null);
+/** Is this person's crew the newest known one? unknown: they haven't opened a chat here with a crew that says its version. */
+export const crewState = (version: string | undefined, latest: string | null): 'current' | 'behind' | 'unknown' =>
+  !version || !parseVersion(version) ? 'unknown' : latest && newer(latest, version) ? 'behind' : 'current';
 /** A fix only: 1.6.1. Anything new: 1.7.0. Read from the merged pull requests' titles; the lead can change it. */
 export function suggestVersion(r: Pick<Release, 'lastTag' | 'mainVersion' | 'changes'>): string {
   const base = parseVersion(r.lastTag || '') || parseVersion(r.mainVersion) || [0, 0, 0];

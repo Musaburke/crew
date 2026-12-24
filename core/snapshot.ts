@@ -1,7 +1,7 @@
 // Reads one repo from GitHub in a single GraphQL call and turns it into what the dashboard shows.
 // GitHub is the only store: issues are tasks, milestones are phases, comments with crew markers are notes and
 // requests. Who did something is always the GitHub author, never what a marker claims.
-import { andList, voidOffers, settingsOf, isCrewRepo, LEVELS, IDEA_LABEL, type Idea, type Release, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
+import { andList, voidOffers, settingsOf, isCrewRepo, parseVersion, LEVELS, IDEA_LABEL, type Idea, type Release, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
 import { login as bare, readChecklist, readDue, readMarker, readWith, stripChecklist, stripMarkers } from './markers';
 import type { Activity, Checks, Clash, Detail, DonePR, Person, PR, Snapshot } from './types';
 import type { GitHub, Repo } from './gh';
@@ -29,6 +29,8 @@ export interface Raw {
   ideaThumbs: Map<number, Map<string, number>>;
   /** Each person's crew:profile comment on the board: lower-case login -> comment id. */
   profiles: Map<string, string>;
+  /** Each person's crew:version comment: lower-case login -> comment id and the version in it. */
+  versions: Map<string, { id: string; v: string }>;
   /** The people the repo makes leads: admins and maintainers. */
   admins: Set<string>;
 }
@@ -182,6 +184,12 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     const name = String(m.attrs.name || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 40);
     profileOf.set(lower(c.author.login), { id: String(c.databaseId), name, colour: /^#[0-9a-f]{6}$/i.test(m.attrs.colour || '') ? m.attrs.colour.toLowerCase() : '' });
   }
+  // Versions: each person's latest crew:version comment, written by their own crew.
+  const versionOf = new Map<string, { id: string; v: string }>();
+  for (const c of boardComments) {
+    const m = readMarker(c.body);
+    if (m?.kind === 'version' && inCfg(c.author?.login) && parseVersion(m.attrs.v || '')) versionOf.set(lower(c.author.login), { id: String(c.databaseId), v: m.attrs.v });
+  }
   const admins = adminsOf(r, me);
   const members = cfg ? membersOf(cfg, admins, new Map([...profileOf].filter(([, p]) => p.name).map(([k, p]) => [k, p.name]))) : [];
   const team = new Map(members.map((m) => [lower(m.login), m]));
@@ -198,7 +206,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     return { number: m.number, title: m.title, due, goal: m.description || '', ...(made && (!due || made <= due) ? { start: made } : {}) };
   });
 
-  const raw: Raw = { issues: new Map(), config: cfg, reactions: new Map(), thumbs: new Map(), ideaThumbs: new Map(), profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])), admins };
+  const raw: Raw = { issues: new Map(), config: cfg, reactions: new Map(), thumbs: new Map(), ideaThumbs: new Map(), profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])), versions: versionOf, admins };
   const prsRaw: any[] = r.pullRequests?.nodes || [];
   const issues: any[] = r.issues?.nodes || [];
   if (issues.length >= 100) problems.push('Showing the 100 most recently changed issues only.');
@@ -332,7 +340,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   const prs: PR[] = [];
   const detail: Record<string, Detail> = {};
   const people = new Map<string, Person>();
-  members.forEach((m, idx) => people.set(lower(m.login), { login: m.login, name: m.name, role: m.role, colour: profileOf.get(lower(m.login))?.colour || PALETTE[idx % PALETTE.length], state: 'idle', lastPush: '', issue: null, area: [].concat((cfg!.people[idx].area as any) || []).join(', '), files: [], pr: null, lastCommit: null, avatar: `https://avatars.githubusercontent.com/${encodeURIComponent(m.login)}?size=80` }));
+  members.forEach((m, idx) => people.set(lower(m.login), { login: m.login, name: m.name, role: m.role, colour: profileOf.get(lower(m.login))?.colour || PALETTE[idx % PALETTE.length], state: 'idle', lastPush: '', issue: null, area: [].concat((cfg!.people[idx].area as any) || []).join(', '), files: [], pr: null, lastCommit: null, avatar: `https://avatars.githubusercontent.com/${encodeURIComponent(m.login)}?size=80`, ...(versionOf.has(lower(m.login)) ? { crew: versionOf.get(lower(m.login))!.v } : {}) }));
   const staleMs = (cfg?.staleDays || 2) * 86400000;
 
   const donePrs: DonePR[] = (r.donePrs?.nodes || []).map((p: any) => ({

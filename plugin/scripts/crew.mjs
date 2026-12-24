@@ -8,7 +8,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir } from './lib.mjs';
-import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf } from './status.mjs';
+import { commonDir } from './chats.mjs';
+import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf, chatsHere, readWaits, waitWords } from './status.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN = path.resolve(HERE, '..');
@@ -41,7 +42,7 @@ const commands = {
   async status() {
     need(root);
     const s = await refresh(root, { fetch: !flag('no-fetch') });
-    say(flag('json') ? JSON.stringify(s, null, 2) : render(s));
+    say(flag('json') ? JSON.stringify({ ...s, chats: chatsHere(root) }, null, 2) : render(s, { chats: chatsHere(root) }));
   },
 
   async refresh() {
@@ -93,12 +94,18 @@ const commands = {
   async start() {
     const cfg = need(root);
     const n = Number(pos[0]);
-    if (!n) fail('Usage: crew start <issue number> [--ok-clash]');
+    if (!n) fail('Usage: crew start <issue number> [--worktree] [--ok-clash] [--ok-blocked]');
     const me = myLogin(root) || fail("Not signed in to GitHub. Run: crew login (it prints a code to paste in the browser)");
     const dirty = git(['status', '--porcelain'], { cwd: root });
     // Changes made on main before the task existed come along to the new branch; work on another task never does.
     const onMainNow = git(['branch', '--show-current'], { cwd: root }) === cfg.mainBranch;
-    if (dirty && !onMainNow) fail(`You have uncommitted changes on another branch. Commit or pause that work first:\n${dirty}`);
+    const apart = flag('worktree'); // a folder of its own, so a chat working in this one keeps its branch and files
+    if (dirty && !onMainNow && !apart) fail(`You have uncommitted changes on another branch. Commit or pause that work first:\n${dirty}`);
+    // Starting here switches the branch of this folder. If another of the person's chats is at work in it, that chat's
+    // next edits would land on this new branch. Only checked when crew knows which chat is asking.
+    const chat = process.env.CLAUDE_CODE_SESSION_ID;
+    const busy = !apart && !flag('same-folder') && chat ? chatsHere(root).find((c) => c.id !== chat && c.root === root) : null;
+    if (busy) fail(`Another of your chats is working in this folder on ${busy.branch || 'no branch'} (last edit ${relativeTime(busy.at)}: ${Object.keys(busy.files).slice(0, 3).join(', ')}). Starting #${n} here would switch the branch under it.\nRun start ${n} --worktree to give this task a folder of its own. If that chat is finished, run it again with --same-folder.`, 3);
     let carried = false;
     const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root) || fail(`Could not read issue #${n}.`);
     if (issue.state !== 'OPEN') fail(`#${n} is ${issue.state.toLowerCase()}.`);
@@ -126,6 +133,7 @@ const commands = {
       const pr = pr0;
       const branch = pr?.headRefName || (git(['branch', '--list', `*/${n}-*`, '--format=%(refname:short)'], { cwd: root }) || '').split('\n')[0];
       if (branch) {
+        if (apart) fail(`#${n} is already yours, on ${branch}. --worktree is only for a new task. For a folder of its own: git worktree add <folder> ${branch}`);
         sh('git', ['fetch', 'origin'], root);
         const sw = sh('git', ['switch', branch], root);
         if (!sw.ok) fail(sw.err);
@@ -144,6 +152,7 @@ const commands = {
     const helping = pr0 && !flag('take-over') && assigned.some(same) && !same(ownerOf(cfg, pr0));
     if (helping) {
       const owner = ownerOf(cfg, pr0);
+      if (apart) fail(`You help on #${n}, on ${pr0.headRefName}. --worktree is only for a new task. For a folder of its own: git worktree add <folder> ${pr0.headRefName}`);
       sh('git', ['fetch', 'origin'], root);
       const sw = sh('git', ['switch', pr0.headRefName], root);
       if (!sw.ok) fail(`You help on #${n}, which ${nameOf(cfg, owner)} owns, but switching to their branch ${pr0.headRefName} failed: ${sw.err}`);
@@ -165,6 +174,11 @@ const commands = {
       fail(c.ok ? `Only a lead can take over someone's task directly. Asked ${nameOf(cfg, to)} on #${n} instead. Once they unassign themselves, run start ${n} again.` : `Only a lead can take over someone's task, and asking on #${n} failed: ${c.err}`, 7);
     }
 
+    if (!flag('ok-blocked')) {
+      const waits = (await readWaits(root, repoName(root), n))?.get(n);
+      if (waits) fail(`#${n} waits for ${waitWords(waits)}, still open. Building on it now can mean doing it twice. Pick another task, or run start ${n} again with --ok-blocked if the user wants to start anyway.`, 3);
+    }
+
     if (!flag('ok-clash')) {
       const s = await collect(root);
       const planned = plannedFiles(issue.body);
@@ -172,26 +186,37 @@ const commands = {
       if (hits.length) fail(`Clash: ${hits.map((h) => `${h.p.name} is already changing ${h.files.join(', ')}`).join('; ')}.\nPick another issue, wait for their PR, or agree with them first. Re-run with --ok-clash once agreed.`, 3);
     }
 
-    if (dirty) {
+    if (dirty && !apart) {
       const st = sh('git', ['stash', 'push', '--include-untracked', '-m', `crew: carried to #${n}`], root);
       if (!st.ok) fail(`You have uncommitted changes on ${main} and crew could not set them aside: ${st.err}`);
       carried = true;
     }
+    const carried0 = carried;
     const putBack = () => { if (carried) { const p = sh('git', ['stash', 'pop'], root); carried = false; return p; } return null; };
-    let r = sh('git', ['switch', main], root); if (!r.ok) { putBack(); fail(r.err); }
-    r = sh('git', ['pull', '--ff-only', 'origin', main], root); if (!r.ok) { putBack(); fail(`Could not update ${main}: ${r.err}`); }
     const branch = branchFor(me, n, issue.title);
     // An earlier start that failed half way left this branch behind: reuse it rather than fail on switch -c.
     const exists = Boolean(git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: root }));
-    r = sh('git', exists ? ['switch', branch] : ['switch', '-c', branch], root); if (!r.ok) { putBack(); fail(r.err); }
+    let r;
+    let dir = root; // where the task's branch is checked out
+    if (apart) {
+      const home = path.dirname(commonDir(root)); // the main folder, even when this chat is in a worktree itself
+      dir = path.join(path.dirname(home), `${path.basename(home)}-${n}`);
+      if (fs.existsSync(dir)) fail(`${dir} already exists. If it is left from an earlier try, remove it (git worktree remove "${dir}"), then run start ${n} --worktree again.`);
+      r = sh('git', ['fetch', 'origin', main], root); if (!r.ok) fail(`Could not fetch ${main}: ${r.err}`);
+      r = sh('git', ['worktree', 'add', ...(exists ? [dir, branch] : ['--no-track', '-b', branch, dir, `origin/${main}`])], root); if (!r.ok) fail(`Could not make a folder for #${n}: ${r.err}`);
+    } else {
+      r = sh('git', ['switch', main], root); if (!r.ok) { putBack(); fail(r.err); }
+      r = sh('git', ['pull', '--ff-only', 'origin', main], root); if (!r.ok) { putBack(); fail(`Could not update ${main}: ${r.err}`); }
+      r = sh('git', exists ? ['switch', branch] : ['switch', '-c', branch], root); if (!r.ok) { putBack(); fail(r.err); }
+    }
     const popped = putBack();
     if (popped && !popped.ok) say(`Your uncommitted changes from ${main} clashed with ${branch} when crew moved them. They are safe in git stash; resolve the conflict markers, then run git stash drop.`);
-    const ahead = Number(git(['rev-list', '--count', `origin/${main}..HEAD`], { cwd: root }) || 0);
+    const ahead = Number(git(['rev-list', '--count', `origin/${main}..HEAD`], { cwd: dir }) || 0);
     // An empty commit so the draft PR can open before any code exists: everyone sees the claim at once.
-    if (!ahead) sh('git', ['commit', '--allow-empty', '-m', `Start #${n}: ${issue.title}`], root);
+    if (!ahead) sh('git', ['commit', '--allow-empty', '-m', `Start #${n}: ${issue.title}`], dir);
     pushReady();
-    r = sh('git', ['push', '-u', 'origin', branch], root);
-    if (!r.ok) fail(`The branch ${branch} is made on your computer, but the push failed, so nothing is claimed on GitHub yet: ${r.err}\nFix that (are you online and signed in?), then run start ${n} again: it reuses the branch.`);
+    r = sh('git', ['push', '-u', 'origin', branch], dir);
+    if (!r.ok) fail(`The branch ${branch} is made on your computer, but the push failed, so nothing is claimed on GitHub yet: ${r.err}\nFix that (are you online and signed in?), then ${apart ? `run git push -u origin ${branch} in ${dir}, or remove that folder (git worktree remove) and ` : ''}run start ${n} again: it reuses the branch.`);
     const area = issue.labels.map((l) => l.name).find((l) => l.startsWith('area:'));
     // A lead's take-over replaces the old owner; a normal claim adds me.
     const edit = ['issue', 'edit', String(n), '--add-assignee', '@me', '--add-label', 'doing', '--remove-label', 'paused'];
@@ -202,7 +227,7 @@ const commands = {
     const body = `Closes #${n}\n\nWork in progress. crew opened this draft when the task started, so the team can see it. Commits land here as the work goes.`;
     const prArgs = ['pr', 'create', '--draft', '--title', issue.title, '--body', body, '--base', main, '--head', branch];
     if (area) prArgs.push('--label', area);
-    const pr = sh('gh', prArgs, root);
+    const pr = sh('gh', prArgs, dir);
     // Two people starting at the same moment both pass the check above. Whoever opened their PR first keeps it.
     if (pr.ok && !lead) {
       const lost = raceLoser(ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author,createdAt', '--limit', '100'], root) || [], n, me, cfg);
@@ -213,7 +238,7 @@ const commands = {
         fail(`${nameOf(cfg, lost.owner)} started #${n} a moment before you (PR #${lost.number}), so crew undid your claim: your draft PR is closed and you are unassigned. Your branch ${branch} is still on your computer. Pick another task, or talk to ${nameOf(cfg, lost.owner)}.`, 3);
       }
     }
-    say(`Started #${n} ${issue.title}\n- Branch: ${branch}${exists ? ' (reused from an earlier try)' : ''}\n- Draft PR: ${pr.ok ? pr.out : `not opened (${pr.err})`}${dirty ? `\n- Your uncommitted changes from ${main} came along to this branch.` : ''}`);
+    say(`Started #${n} ${issue.title}\n- Branch: ${branch}${exists ? ' (reused from an earlier try)' : ''}\n- Draft PR: ${pr.ok ? pr.out : `not opened (${pr.err})`}${carried0 ? `\n- Your uncommitted changes from ${main} came along to this branch.` : ''}${apart ? `\n- Folder: ${dir}\n- Work only in that folder from now on (cd there, and use its paths for every edit). It is a fresh checkout: install packages first if the project needs them. After the merge: git worktree remove "${dir}"` : ''}`);
     await refresh(root, { fetch: false });
   },
 
@@ -641,12 +666,23 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
       for (const t of ph.tasks || []) {
         if (!t.title) problems.push(`A task in "${ph.title}" has no title.`);
         if (t.assignee && !team.has(String(t.assignee).toLowerCase())) problems.push(`"${t.title}": ${t.assignee} isn't in crew.json.`);
+        if (t.after !== undefined && (!Array.isArray(t.after) || t.after.some((x) => typeof x !== 'string'))) problems.push(`"${t.title}": "after" must be a list of task titles.`);
         if (t.due && !date(t.due)) problems.push(`"${t.title}": the date must be YYYY-MM-DD.`);
       }
     });
+    // "after": the tasks this one waits for, by title. Each must be in this plan or already open.
+    const key = (x) => String(x || '').trim().toLowerCase();
+    const all = p.phases.flatMap((ph) => ph.tasks || []);
+    const links = all.filter((t) => Array.isArray(t.after) && t.after.length);
+    const inPlan = new Map(all.map((t) => [key(t.title), t]));
+    const loops = (t, seen = []) => (seen.includes(t) ? t === seen[0] : [].concat(t.after || []).some((x) => inPlan.has(key(x)) && loops(inPlan.get(key(x)), [...seen, t])));
+    for (const t of links) if (loops(t)) problems.push(`"${t.title}" waits for itself, through its "after" list.`);
     if (problems.length) fail(`Nothing was created. Fix these first:\n- ${problems.join('\n- ')}`);
     const milestones = parseJson(run('gh', ['api', `repos/${repo}/milestones?state=all&per_page=100`], { cwd: root, timeout: 20000 })) || [];
     const openIssues = parseJson(run('gh', ['issue', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title'], { cwd: root, timeout: 20000 })) || [];
+    const numberOf = new Map(openIssues.map((x) => [key(x.title), x.number]));
+    const lost = links.flatMap((t) => t.after.filter((x) => !inPlan.has(key(x)) && !numberOf.has(key(x))).map((x) => `"${t.title}" waits for "${x}", which is not in this plan or among the open issues.`));
+    if (lost.length) fail(`Nothing was created. Fix these first:\n- ${lost.join('\n- ')}`);
     const made = { phases: 0, tasks: 0, reused: 0 };
     const lines = [];
     for (const ph of p.phases) {
@@ -666,10 +702,18 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
         const r = sh('gh', args, root);
         if (!r.ok) fail(`Stopped at "${t.title}": ${r.err.split('\n')[0]}\nCreated so far:\n${lines.join('\n')}`);
         made.tasks++;
+        numberOf.set(key(t.title), Number(r.out.split('/').pop()));
         lines.push(`  - #${r.out.split('/').pop()} ${t.title}${t.assignee ? ` (${nameOf(cfg, t.assignee)})` : ''}`);
       }
     }
     void me;
+    // GitHub's own "blocked by" links, once every task has its number. It wants the blocker's id, not its number.
+    for (const t of links) for (const x of t.after) {
+      const a = numberOf.get(key(t.title)), b = numberOf.get(key(x));
+      const id = a && b ? run('gh', ['api', `repos/${repo}/issues/${b}`, '--jq', '.id'], { cwd: root }) : null;
+      const r = /^\d+$/.test(id || '') ? sh('gh', ['api', '-X', 'POST', `repos/${repo}/issues/${a}/dependencies/blocked_by`, '-F', `issue_id=${id}`], root) : { ok: false, err: 'could not read the task it waits for' };
+      lines.push(r.ok || /already/i.test(r.err) ? `  #${a} ${t.title} waits for #${b} ${x}` : `  "${t.title}" could not be linked to "${x}": ${r.err.split('\n')[0]}`);
+    }
     say(`Created ${made.phases} phase${made.phases === 1 ? '' : 's'} and ${made.tasks} task${made.tasks === 1 ? '' : 's'}${made.reused ? ` (${made.reused} already there, kept)` : ''}. They show in the dashboard within 30 seconds.\n${lines.join('\n')}${docLine ? `\n${docLine}` : ''}`);
   },
 
@@ -914,6 +958,7 @@ Commands:
   catchup           what changed since you were last here
   clash <issue>     would this issue clash with anyone's open work?
   start <issue>     claim it: branch, push, draft PR (or resume your own)
+                    [--worktree] in a folder of its own, for a second chat at the same time
   pause [note]      push and leave a handover note (refuses to push secrets)
   finish            catch up with main, run checks, mark PR ready, ask for review
                     (asks before running new or changed crew.json commands: --trust-commands)

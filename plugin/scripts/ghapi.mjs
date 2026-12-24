@@ -170,7 +170,9 @@ async function api(pos, o, gh) {
   const target = pos[0];
   const method = String(o.X || o.method || (o.f || o.F || o.field || o['raw-field'] ? 'POST' : 'GET')).toUpperCase();
   const fields = {};
-  for (const kv of [...all(o.f), ...all(o['raw-field']), ...all(o.F), ...all(o.field)]) { const i = kv.indexOf('='); fields[kv.slice(0, i)] = kv.slice(i + 1); }
+  for (const kv of [...all(o.f), ...all(o['raw-field'])]) { const i = kv.indexOf('='); fields[kv.slice(0, i)] = kv.slice(i + 1); }
+  // -F, as in gh: whole numbers, true, false and null go as themselves, not as text.
+  for (const kv of [...all(o.F), ...all(o.field)]) { const i = kv.indexOf('='), v = kv.slice(i + 1); fields[kv.slice(0, i)] = /^(-?\d+|true|false|null)$/.test(v) ? JSON.parse(v) : v; }
   const accept = all(o.H).map((h) => /^accept:\s*(.+)$/i.exec(h)?.[1]).find(Boolean);
   let data;
   if (target === 'graphql') {

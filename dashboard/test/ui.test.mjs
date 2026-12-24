@@ -783,6 +783,16 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- members: which crew each person runs, and who is behind ---
+{
+  const { page, ctx, errors } = await fresh('#members');
+  const v = await page.locator('.team .crew-version').allTextContents();
+  check('members: up to date, behind and not known are each said', v.length === 3 && v[0] === 'crew version not known yet' && v[1] === 'crew 1.8.1, up to date' && v[2].startsWith('crew 1.7.2, behind 1.8.1.'), JSON.stringify(v));
+  check('members: only the person behind is flagged', (await page.locator('.crew-version.behind').count()) === 1);
+  check('members: no errors', errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
 // --- settings: members see them locked; a lead saves, and turning a check off asks first ---
 {
   const { page, ctx, errors } = await fresh('#settings');

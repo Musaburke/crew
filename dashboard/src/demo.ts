@@ -23,6 +23,7 @@ export const demoTeam: Person[] = [
   },
   {
     login: 'jon',
+    crew: '1.8.1',
     name: 'Jon',
     role: 'lead',
     colour: '#9fd0b4',
@@ -36,6 +37,7 @@ export const demoTeam: Person[] = [
   },
   {
     login: 'priya',
+    crew: '1.7.2',
     name: 'Priya',
     role: 'member',
     colour: '#d9a6c4',

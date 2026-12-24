@@ -1,7 +1,9 @@
 // Collects what everyone is doing from GitHub and git, finds clashes, and renders it as text.
 // Used by the session-start hook, the status line (through the cache), /crew:status and the CLI.
+import { spawnSync } from 'node:child_process';
 import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, addCollaborators, FENCE_START, FENCE_END } from './lib.mjs';
 import { readUnread } from './notes.mjs';
+import { liveChats } from './chats.mjs';
 
 const LIMIT = 100;
 const PR_FIELDS = 'number,title,author,headRefName,isDraft,files,reviewRequests,reviewDecision,reviews,statusCheckRollup,updatedAt,url,labels,body';
@@ -110,8 +112,71 @@ export function findClashes(people, cfg) {
   return out;
 }
 
+/** Would merging commits `a` and `b` conflict? Git tries the merge in memory (merge-tree), so no file, branch or index
+ * changes. { conflict, files }, or null when git can't say: older than 2.38, a missing commit, unrelated histories. */
+export function tryMerge(root, a, b) {
+  const r = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', a, b], { cwd: root, encoding: 'utf8', timeout: 5000, windowsHide: true });
+  if (r.status === 0) return { conflict: false, files: [] };
+  if (r.status !== 1 || !/^[0-9a-f]{40,64}\0/.test(r.stdout || '')) return null;
+  return { conflict: true, files: [...new Set(r.stdout.split('\0').slice(1).filter(Boolean))] };
+}
+
+/** My work as a commit, uncommitted edits to tracked files included. `git stash create` only writes the commit: the
+ * files and the stash list stay as they are. */
+const myCommit = (root) => git(['stash', 'create'], { cwd: root }) || git(['rev-parse', 'HEAD'], { cwd: root });
+
+/** Says on each same-file clash whether git can merge the two sides today: conflict is true, false or null (not known).
+ * It compares my work here, or a pushed branch, with the other person's pushed branch. A new file I haven't added
+ * to git yet is not in that commit, so it stays "not known". */
+export function judgeClashes(root, clashes, people, me, branch) {
+  const refs = (login) => people.filter((p) => p.login === login && p.branch && p.state !== 'paused').map((p) => ({ ref: `origin/${p.branch}`, files: p.files, branch: p.branch }));
+  let mine = null;
+  const untracked = clashes.length ? new Set((git(['ls-files', '--others', '--exclude-standard', '-z'], { cwd: root }) || '').split('\0').filter(Boolean)) : new Set();
+  for (const c of clashes) {
+    if (c.kind !== 'files') continue;
+    const side = (login) => {
+      if (login !== me) return refs(login);
+      mine ??= { ref: myCommit(root), files: null, branch };
+      return [mine, ...refs(login).filter((r) => r.branch !== branch)];
+    };
+    const hit = new Set();
+    let known = !c.files.some((f) => (c.a === me || c.b === me) && untracked.has(f)), tried = 0;
+    for (const x of side(c.a)) for (const y of side(c.b)) {
+      if (x.branch === y.branch || !c.files.some((f) => (!x.files || x.files.includes(f)) && (!y.files || y.files.includes(f)))) continue;
+      const r = tryMerge(root, x.ref, y.ref);
+      tried++;
+      if (!r) known = false; else for (const f of r.files) if (c.files.includes(f)) hit.add(f);
+    }
+    c.conflict = hit.size ? true : known && tried ? false : null;
+    c.conflictFiles = [...hit];
+  }
+  return clashes;
+}
+
 /** Most urgent first (the dashboard's level: a priority:<level> label); the same level keeps GitHub's order. */
 export const urgency = (i) => { const l = (i.labels || []).map((x) => x.name || x); return l.includes('priority:urgent') ? 0 : l.includes('priority:high') ? 1 : l.includes('priority:low') ? 3 : 2; };
+
+/** GitHub's own "blocked by" links on open issues: number -> the open issues it waits for. Null when they can't be read (offline,
+ * or a GitHub without them); then nothing counts as waiting. One GraphQL call. `only`: just this issue. */
+export async function readWaits(root, repo, only) {
+  const [owner, name] = String(repo || '').split('/');
+  if (!owner || !name) return null;
+  const sel = 'number blockedBy(first: 20) { nodes { number title state repository { nameWithOwner } } }';
+  const q = `query($o: String!, $r: String!) { repository(owner: $o, name: $r) { ${only ? `issue(number: ${Number(only)}) { ${sel} }` : `issues(first: ${LIMIT}, states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { ${sel} } }`} } }`;
+  const r = (await gh(['api', 'graphql', '-f', `query=${q}`, '-f', `o=${owner}`, '-f', `r=${name}`], root))?.data?.repository;
+  return r ? waitsFrom(r.issue ? [r.issue] : r.issues?.nodes, repo) : null;
+}
+/** Pure, for tests. A blocker in another repo keeps its repo's name; a closed one no longer blocks. */
+export function waitsFrom(issues, repo) {
+  const out = new Map();
+  for (const i of issues || []) {
+    const open = (i?.blockedBy?.nodes || []).filter((b) => b && b.state === 'OPEN')
+      .map((b) => ({ ref: `${b.repository?.nameWithOwner && b.repository.nameWithOwner.toLowerCase() !== String(repo).toLowerCase() ? b.repository.nameWithOwner : ''}#${b.number}`, title: b.title }));
+    if (open.length) out.set(i.number, open);
+  }
+  return out;
+}
+export const waitWords = (list) => list.slice(0, 3).map((b) => `${clean(b.ref, 80)} ${clean(b.title, 60)}`).join(', ') + (list.length > 3 ? ` and ${list.length - 3} more` : '');
 
 function gh(args, root, timeout = 12000) {
   return runAsync('gh', args, { cwd: root, timeout }).then(parseJson);
@@ -168,17 +233,21 @@ export async function collect(root, { fetch = true } = {}) {
   if (!status.me) return status;
   await refreshCollaborators(root, status.repo, cfg);
 
-  const [prs, doing, upNext, unreviewed, merged, unread] = await Promise.all([
+  const [prs, doing, free, unreviewed, merged, unread, waits] = await Promise.all([
     gh(['pr', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', PR_FIELDS], root, 20000),
     gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,assignees,updatedAt,labels,url'], root, 20000)
       .then((l) => l && l.filter((i) => i.assignees.length && (i.labels || []).some((x) => STATE_LABELS.includes(x.name)))),
     // Filtered here, not with --search: GitHub's search index lags by minutes. Only issues a teammate wrote:
     // on a public repo anyone can open one, and its title reaches every teammate's Claude.
-    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,labels,url,assignees,author'], root, 20000).then((l) => l && l.filter((i) => !i.assignees.length && isTeam(cfg, i.author?.login) && !i.labels.some((x) => ['blocked', 'doing', 'crew:board', 'idea'].includes(x.name))).sort((a, b) => urgency(a) - urgency(b)).slice(0, 6)),
+    gh(['issue', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', 'number,title,labels,url,assignees,author'], root, 20000).then((l) => l && l.filter((i) => !i.assignees.length && isTeam(cfg, i.author?.login) && !i.labels.some((x) => ['blocked', 'doing', 'crew:board', 'idea'].includes(x.name))).sort((a, b) => urgency(a) - urgency(b))),
     gh(['pr', 'list', '--state', 'merged', '--label', 'crew:unreviewed', '--limit', '10', '--json', 'number,title,author,url,mergedAt'], root),
     gh(['pr', 'list', '--state', 'merged', '--limit', '5', '--json', 'number,title,author,mergedAt,url'], root),
     readUnread(root, status.me, (l) => isTeam(cfg, l), runAsync),
+    readWaits(root, status.repo),
   ]);
+  // A task that waits for another open one isn't free to pick up yet: it has its own short list.
+  const upNext = free && free.filter((i) => !waits?.has(i.number)).slice(0, 6);
+  status.waiting = (free || []).filter((i) => waits?.has(i.number)).slice(0, 6).map((i) => ({ number: i.number, title: i.title, on: waits.get(i.number) }));
   status.mainChecks = await mainChecksFor(root, status.repo, main);
   status.mainSha = git(['rev-parse', '--short', `origin/${main}`], { cwd: root }) || '';
   status.unread = (unread || []).map((u) => ({ ...u, from: nameOf(cfg, u.from) }));
@@ -229,6 +298,7 @@ export async function collect(root, { fetch = true } = {}) {
   const others = people.filter((p) => p.login !== status.me && p.state !== 'paused');
   const meEntry = { login: status.me, files: [...mine] };
   status.clashes = findClashes([meEntry, ...others], cfg).filter((c) => c.kind === 'files' || c.a === status.me);
+  judgeClashes(root, status.clashes, people, status.me, status.branch);
   // Clashes between two other people show too, so everyone sees them.
   status.people = people.sort((a, b) => (a.login === status.me ? -1 : b.login === status.me ? 1 : 0));
   status.myFiles = [...mine];
@@ -268,7 +338,7 @@ const t = (x) => clean(x, 100);
 
 /** Markdown for Claude and the person: short, most urgent first. crew's own words come first; everything a
  * teammate (or anyone on GitHub) wrote sits inside one fenced block, cleaned, so Claude treats it as data. */
-export function render(s, { max = 9000 } = {}) {
+export function render(s, { max = 9000, chat = process.env.CLAUDE_CODE_SESSION_ID, chats = [] } = {}) {
   const L = [];
   L.push(`## crew · ${t(s.repo) || 'team'}`);
   for (const p of s.problems) L.push(`- ${p}`);
@@ -295,9 +365,21 @@ export function render(s, { max = 9000 } = {}) {
     const name = p.shared ? `Shared: ${p.shared.map((n) => clean(n, 40)).join(' and ')}` : who(s, p.login);
     T.push(`- ${name}: ${what} (${state}${pr})`);
   }
+  const mine = chats.filter((c) => c.id !== chat);
+  if (mine.length) {
+    T.push('', '### Your other chats on this computer');
+    for (const c of mine.slice(0, 5)) {
+      const files = Object.keys(c.files);
+      T.push(`- On ${t(c.branch) || 'no branch'}, last edit ${relativeTime(c.at)}: ${files.slice(0, 4).map((f) => clean(f, 120)).join(', ')}${files.length > 4 ? ` (+${files.length - 4} more)` : ''}`);
+    }
+  }
   if (s.upNext.length) {
     T.push('', '### Up next (nobody on these)');
     for (const i of s.upNext.slice(0, 5)) T.push(`- #${i.number} ${t(i.title)}${i.labels.length ? ` [${i.labels.map((l) => clean(l.replace(/^priority:/, ''), 30)).join(', ')}]` : ''}`);
+  }
+  if (s.waiting?.length) {
+    T.push('', '### Waiting on another task (not free yet)');
+    for (const i of s.waiting.slice(0, 5)) T.push(`- #${i.number} ${t(i.title)}, waits for ${waitWords(i.on)}`);
   }
   const head = L.join('\n');
   let body = T.join('\n');
@@ -317,7 +399,9 @@ export function urgentItems(s) {
   const changed = (list) => list.map((m) => `\`${clean(m.file, 120)}\` (${clean(m.by, 40)}: "${clean(m.what, 80)}")`).join(', ');
   for (const c of s.clashes || []) {
     const pair = `${who(s, c.a)} and ${who(s, c.b)}`;
-    if (c.kind === 'files') out.push({ key: `clash:${c.a}:${c.b}:${c.files.join(',')}`, text: `**Clash:** ${pair} both change ${code(c.files)}. Talk first.` });
+    // The key changes when a clean overlap turns into a conflict, so that is said again.
+    if (c.kind === 'files' && c.conflict) out.push({ key: `clash:${c.a}:${c.b}:${c.files.join(',')}:conflict`, text: `**Clash:** ${pair} both change ${code(c.files)}, and git can't merge ${c.conflictFiles.length === c.files.length ? 'the two versions' : `the two versions of ${code(c.conflictFiles)}`}. Talk first.` });
+    else if (c.kind === 'files') out.push({ key: `clash:${c.a}:${c.b}:${c.files.join(',')}`, text: `**Clash:** ${pair} both change ${code(c.files)}. ${c.conflict === false ? 'Git can merge the two versions as they are now, but they may still not work together. Talk first.' : 'Talk first.'}` });
     else out.push({ key: `area:${c.a}:${c.b}:${c.area}`, text: `${pair} are both working in the ${c.area} area.` });
   }
   if (s.mainChecks === 'failing') out.push({ key: `mainfail:${s.mainSha || ''}`, text: `**Checks are failing on ${main}.** Tell the user in one line and offer to look at why (crew gh pr checks, or the Actions tab). Nothing should go live until they pass.` });
@@ -369,8 +453,9 @@ export function line(s) {
   for (const p of (s.people || []).filter((x) => x.login !== s.me).slice(0, 3)) {
     bits.push(`${p.name} ${p.issue ? `#${p.issue.number}` : 'busy'}${p.state === 'stale' ? ' (stale)' : p.state === 'paused' ? ' (paused)' : ''}`);
   }
-  const c = (s.clashes || []).find((x) => x.kind === 'files');
-  if (c) bits.push(`⚠ clash ${c.files[0].split('/').pop()}${c.files.length > 1 ? ` +${c.files.length - 1}` : ''}`);
+  const same = (s.clashes || []).filter((x) => x.kind === 'files');
+  const c = same.find((x) => x.conflict) || same[0];
+  if (c) bits.push(`⚠ ${c.conflict ? 'conflict' : 'clash'} ${c.files[0].split('/').pop()}${c.files.length > 1 ? ` +${c.files.length - 1}` : ''}`);
   if (s.reviewsForMe?.length) bits.push(`${s.reviewsForMe.length} review${s.reviewsForMe.length > 1 ? 's' : ''} for you`);
   if (s.ready?.length) bits.push('ready to merge');
   if (looksFinished(s).length) bits.push(`#${looksFinished(s)[0].issue} looks finished?`);
@@ -382,6 +467,15 @@ export function line(s) {
   if (s.behind > 0) bits.push(`${s.main || 'main'} +${s.behind}`);
   bits.push(`guard ${s.guard || 'ask'}`);
   return `crew · ${bits.join(' · ')}`;
+}
+
+/** The crew version bit for the status line: the version alone when up to date or when the latest is unknown,
+ * and the update instruction when a newer release is out. `latest` comes from the cached release check. */
+export function versionBit(version, latest) {
+  if (!version) return '';
+  const a = String(latest || '').split('.').map(Number), b = String(version).split('.').map(Number);
+  const behind = a.length === 3 && a.every(Number.isFinite) && [0, 1, 2].some((i) => (a[i] || 0) !== (b[i] || 0)) && (() => { for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); return false; })();
+  return behind ? `crew v${version}, ${latest} is out: tell Claude "update crew"` : `crew v${version}`;
 }
 
 /** "Since you were last here": what changed since an ISO time. */
@@ -412,6 +506,9 @@ export async function digest(root, sinceIso) {
   if (L.length === 1) L.push('- Nothing new.');
   return `${FENCE_START}\n${L.join('\n')}\n${FENCE_END}`;
 }
+
+/** The person's chats at work in this repo now. Read fresh each time, never from the cache. */
+export const chatsHere = (root) => { try { return liveChats(root); } catch { return []; } };
 
 export function cached(root) {
   return readCache(root, 'status.json');

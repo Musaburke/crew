@@ -415,3 +415,128 @@ test('plan --doc: a lead saves the written plan to main through GitHub; a member
   assert.match(no.out, /Only a lead/);
   assert.equal(no.calls.some((c) => c.includes('PUT')), false);
 });
+
+test('status: a same-file clash says whether git can merge it, uncommitted edits included, and touches nothing', { skip }, async () => {
+  const { judgeClashes, urgentItems, line, tryMerge } = await import('../scripts/status.mjs');
+  const r = repo('conflict');
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`);
+  const put = (at, text) => fs.writeFileSync(path.join(r, 'x.txt'), lines.map((l, i) => (i === at ? text : l)).join('\n'));
+  put(-1); g(r, 'add', '-A'); g(r, 'commit', '-qm', 'x'); g(r, 'push', '-q');
+  g(r, 'switch', '-qc', 'ali/2-b'); put(2, 'ali'); g(r, 'commit', '-qam', 'ali'); g(r, 'push', '-q', '-u', 'origin', 'ali/2-b');
+  g(r, 'switch', '-qc', 'me/1-a', 'main');
+  const people = [{ login: 'ali', name: 'Ali', branch: 'ali/2-b', files: ['x.txt'], state: 'working' }];
+  const judge = (files = ['x.txt']) => judgeClashes(r, [{ a: 'me', b: 'ali', files, kind: 'files' }], people, 'me', 'me/1-a')[0];
+  put(25, 'mine far away');
+  const clean = judge();
+  assert.equal(clean.conflict, false);
+  put(2, 'mine, same line'); // not committed
+  const before = g(r, 'status', '--porcelain');
+  const bad = judge();
+  assert.equal(bad.conflict, true);
+  assert.deepEqual(bad.conflictFiles, ['x.txt']);
+  assert.equal(g(r, 'status', '--porcelain'), before);
+  assert.equal(g(r, 'stash', 'list'), '');
+  // A new file git doesn't know yet can't be compared: said as not known, never as clean.
+  fs.writeFileSync(path.join(r, 'new.txt'), 'n'); put(25, 'far');
+  assert.equal(judge(['x.txt', 'new.txt']).conflict, null);
+  assert.equal(tryMerge(r, 'HEAD', 'origin/nope'), null);
+  const s = (c) => ({ me: 'me', branch: 'me/1-a', main: 'main', people, clashes: [c] });
+  const [a, b] = [urgentItems(s(clean))[0], urgentItems(s(bad))[0]];
+  assert.match(a.text, /Git can merge the two versions as they are now/);
+  assert.match(b.text, /git can't merge the two versions/);
+  assert.notEqual(a.key, b.key);
+  assert.match(line(s(bad)), /⚠ conflict x\.txt/);
+  assert.match(line(s(clean)), /⚠ clash x\.txt/);
+});
+
+test('start: won\'t switch the branch under another of your chats; --worktree gives the task its own folder', { skip }, () => {
+  const r = repo('start-apart');
+  const chats = path.join(r, '.git', 'crew', 'chats');
+  fs.mkdirSync(chats, { recursive: true });
+  fs.writeFileSync(path.join(chats, 'a.json'), JSON.stringify({ id: 'other', root: r, branch: 'me/1-x', at: Date.now(), files: { 'a.txt': Date.now() } }));
+  g(r, 'switch', '-qc', 'me/1-x');
+  fs.writeFileSync(path.join(r, 'crew.json'), `${fs.readFileSync(path.join(r, 'crew.json'), 'utf8')}\n`); // the other chat's unsaved work
+  const routes = [issue(), { match: 'pr list', out: [] }, { match: 'pr create', out: 'https://github.com/o/r/pull/9' }];
+  g(r, 'stash'); // a clean folder, so only the other chat stands in the way
+  const env = { CLAUDE_CODE_SESSION_ID: 'mine' };
+  const no = crew(r, ['start', '5', '--ok-clash'], routes, { env });
+  assert.equal(no.code, 3, no.out);
+  assert.match(no.out, /Another of your chats is working in this folder on me\/1-x/);
+  assert.ok(!has(no.calls, 'issue', 'edit'));
+  g(r, 'stash', 'pop');
+  const yes = crew(r, ['start', '5', '--ok-clash', '--worktree'], routes, { env });
+  assert.equal(yes.code, 0, yes.out);
+  const dir = path.join(tmp, 'start-apart-5');
+  assert.ok(yes.out.includes(`Folder: ${dir}`), yes.out);
+  assert.doesNotMatch(yes.out, /came along/);
+  assert.equal(g(dir, 'branch', '--show-current'), 'me/5-flight-search');
+  assert.equal(g(dir, 'rev-parse', '--abbrev-ref', '@{u}'), 'origin/me/5-flight-search');
+  assert.ok(has(yes.calls, 'pr', 'create', '--draft'));
+  // The first folder is exactly as it was.
+  assert.equal(g(r, 'branch', '--show-current'), 'me/1-x');
+  assert.match(g(r, 'status', '--porcelain'), /crew\.json/);
+  // The chat itself, or one that said the other is finished, starts here as always.
+  g(r, 'checkout', '-q', '--', 'crew.json');
+  const same = crew(r, ['start', '5', '--ok-clash', '--same-folder'], [issue([], { title: 'Other name' }), ...routes.slice(1)], { env });
+  assert.equal(same.code, 0, same.out);
+  assert.equal(g(r, 'branch', '--show-current'), 'me/5-other-name');
+});
+
+const waits = (nodes) => ({ match: 'api graphql -f query=query($o: String!, $r: String!) { repository(owner: $o, name: $r) { issue', out: { data: { repository: nodes } } });
+const by = (number, title, state = 'OPEN', nameWithOwner = 'o/r') => ({ number, title, state, repository: { nameWithOwner } });
+
+test('blocked by: a task that waits leaves Up next, and comes back when its blocker closes', { skip }, () => {
+  const r = repo('waits');
+  g(r, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+  const free = (number, title) => ({ number, title, labels: [], url: 'u', assignees: [], author: { login: 'ali' } });
+  const routes = (nodes) => [{ match: 'pr list', out: [] }, { match: 'issue list --state open --limit 100 --json number,title,labels', out: [free(5, 'Results page'), free(6, 'Search form'), free(7, 'Footer')] }, waits(nodes)];
+  const status = (nodes) => crew(r, ['status', '--no-fetch'], routes(nodes)).out;
+  const out = status({ issues: { nodes: [{ number: 5, blockedBy: { nodes: [by(6, 'Search form'), by(3, 'Old', 'CLOSED')] } }, { number: 7, blockedBy: { nodes: [by(2, 'Design', 'OPEN', 'o/design')] } }] } });
+  const next = out.slice(out.indexOf('### Up next'), out.indexOf('### Waiting'));
+  assert.match(next, /#6 Search form/);
+  assert.doesNotMatch(next, /#5|#7/);
+  assert.match(out, /### Waiting on another task \(not free yet\)\n- #5 Results page, waits for #6 Search form\n- #7 Footer, waits for o\/design#2 Design/);
+  assert.match(out, /Suggested next step: free to pick up: #6 Search form\./);
+  const done = status({ issues: { nodes: [{ number: 5, blockedBy: { nodes: [by(6, 'Search form', 'CLOSED')] } }] } });
+  assert.match(done, /#5 Results page/);
+  assert.doesNotMatch(done, /Waiting on/);
+  assert.match(status(null), /#5 Results page/); // links unreadable: nothing is held back
+});
+
+test('start: a task waiting on another says so and claims nothing; --ok-blocked goes on', { skip }, () => {
+  const r = repo('start-blocked');
+  // crew reads the repo's name from the address, so the local origin sits in a folder that reads as one on GitHub.
+  const bare = path.join(tmp, 'github.com', 'o', 'r.git');
+  fs.mkdirSync(path.dirname(bare), { recursive: true });
+  fs.renameSync(path.join(tmp, 'start-blocked.git'), bare);
+  g(r, 'remote', 'set-url', 'origin', bare);
+  const routes = [issue(), { match: 'pr list', out: [] }, { match: 'pr create', out: 'https://github.com/o/r/pull/9' }, waits({ issue: { number: 5, blockedBy: { nodes: [by(4, 'Flight API')] } } })];
+  const no = crew(r, ['start', '5', '--ok-clash'], routes);
+  assert.equal(no.code, 3, no.out);
+  assert.match(no.out, /#5 waits for #4 Flight API, still open/);
+  assert.ok(!has(no.calls, 'issue', 'edit'));
+  assert.equal(g(r, 'branch', '--show-current'), 'main');
+  const yes = crew(r, ['start', '5', '--ok-clash', '--ok-blocked'], routes);
+  assert.equal(yes.code, 0, yes.out);
+  assert.ok(has(yes.calls, 'pr', 'create', '--draft'));
+});
+
+test('plan: "after" links tasks on GitHub; a wrong title or a loop creates nothing', { skip }, () => {
+  const r = repo('plan-after');
+  g(r, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+  const file = path.join(tmp, 'plan-after.json');
+  const plan = (tasks) => { fs.writeFileSync(file, JSON.stringify({ phases: [{ title: 'One', due: '2027-01-10', tasks }] })); return crew(r, ['plan', '--file', file], [
+    { match: 'api repos/o/r/milestones?', out: [{ title: 'One' }] }, { match: 'issue list', out: [{ number: 3, title: 'Design' }] },
+    { match: 'issue create --title Results', out: 'https://github.com/o/r/issues/11' }, { match: 'issue create --title Form', out: 'https://github.com/o/r/issues/12' },
+    { match: 'api repos/o/r/issues/12 --jq', out: '9012' }, { match: 'api repos/o/r/issues/3 --jq', out: '9003' }]); };
+  const ok = plan([{ title: 'Results', after: ['form', 'Design'] }, { title: 'Form' }]);
+  assert.equal(ok.code, 0, ok.out);
+  assert.match(ok.out, /#11 Results waits for #12 form\n  #11 Results waits for #3 Design/);
+  for (const id of ['issue_id=9012', 'issue_id=9003']) assert.ok(has(ok.calls, 'POST', 'repos/o/r/issues/11/dependencies/blocked_by', '-F', id), id);
+  for (const [tasks, why] of [[[{ title: 'Results', after: ['Nope'] }], /waits for "Nope", which is not in this plan/], [[{ title: 'A', after: ['B'] }, { title: 'B', after: ['A'] }], /"A" waits for itself/], [[{ title: 'A', after: 'B' }, { title: 'B' }], /must be a list/]]) {
+    const no = plan(tasks);
+    assert.notEqual(no.code, 0);
+    assert.match(no.out, why);
+    assert.ok(!has(no.calls, 'issue', 'create'));
+  }
+});
