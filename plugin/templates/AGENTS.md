@@ -10,5 +10,5 @@ Several people build in this repo at the same time, each with their own AI assis
 5. **Push often.** A draft PR opens when you start; push after each working step so the team sees progress.
 6. **Name it, not just its number.** Say an issue or PR with its title ("#36 New collaborators join the team"), never "#36" alone.
 7. **Write it down.** Decisions go in `docs/decisions.md`, gotchas in `docs/notes.md`, agreed data shapes in `docs/contract.md`. Read all three before starting.
-8. **Finish and review.** Merge the latest main, run the checks, mark the PR ready and ask a teammate to review (`crew finish`). The author merges once approved (`crew merge`).
+8. **Finish and review.** Merge the latest main, run the checks, mark the PR ready and ask a teammate to review, unless `crew.json` has `review: off` (`crew finish`). The author merges once approved (`crew merge`).
 9. **No force-pushes**, ever, on a branch someone else uses.
