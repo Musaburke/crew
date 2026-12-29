@@ -393,6 +393,8 @@ for (const w of [1440, 390, 700]) {
     const [a, b] = [...el.children].map((g) => [...g.children].map((i) => i.getBoundingClientRect()));
     return b[0].left - a[a.length - 1].right >= 1.8 * (a[1].left - a[0].right);
   }));
+  // On a slow machine the cards are still easing in here. Playwright then retries the hover and scrolls the card, and a scroll hides the tip.
+  await page.evaluate(() => Promise.all(document.getAnimations().filter((x) => x.effect.getComputedTiming().endTime !== Infinity).map((x) => x.finished.catch(() => {}))));
   await page.locator('.ov-bars span').first().hover();
   check('overview: hovering a bar names its task', /^#\d+ /.test((await page.locator('.ov-tip b').textContent()) || ''));
   const squares = () => page.locator('.ov-squares i').evaluateAll((l) => l.map((x) => `${x.className}`).join());
