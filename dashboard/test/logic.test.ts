@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addDays, assign, can, cancelOffer, respondOffer, cleanTitle, createTask, historyText, isDate, phaseless, phaseStatus, planPhases, postNote, prGroup, setDue, setLevel, levelRank, setPhase, undoChange, voidOffers, type Ctx, type Note, type PrLite, type Task } from '../../core/logic.ts';
+import { addDays, assign, can, cancelOffer, respondOffer, cleanTitle, createTask, historyText, isDate, phaseless, phaseStatus, planPhases, postNote, prGroup, awaitsMe, setDue, setLevel, levelRank, setPhase, undoChange, voidOffers, type Ctx, type Note, type PrLite, type Task } from '../../core/logic.ts';
 
 const ctx: Ctx = {
   today: '2026-12-05',
@@ -535,4 +535,12 @@ test('setLevel: members can’t change someone else’s or a free task; leads ca
 
 test('levelRank: urgent, high, normal, low', () => {
   assert.deepEqual(['low', null, 'urgent', 'high'].sort((a, b) => levelRank(a as never) - levelRank(b as never)), ['urgent', 'high', null, 'low']);
+});
+
+test('a review waits on everyone asked, not only the first, and not on a draft', () => {
+  const pr = { draft: false, reviewer: 'jon', reviewers: ['jon', 'amira'] };
+  assert.equal(awaitsMe(pr, 'amira'), true);
+  assert.equal(awaitsMe(pr, 'priya'), false);
+  assert.equal(awaitsMe({ ...pr, draft: true }, 'amira'), false);
+  assert.equal(awaitsMe({ draft: false, reviewer: 'amira' }, 'amira'), true);
 });

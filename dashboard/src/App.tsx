@@ -11,13 +11,13 @@ import { History, Ideas, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, P
 import { Tour } from './Tour';
 import { How } from './How';
 import { Setup, setupHidden, showSetup } from './Setup';
-import { byBacking, undoChange, voidOffers, type Change, type Ctx as LCtx, type Idea, type Phase } from './logic';
+import { andList, awaitsMe, byBacking, undoChange, voidOffers, type Change, type Ctx as LCtx, type Idea, type Phase } from './logic';
 import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
 import { applied, boardChanged, currentRepo, goLive, HOSTED, loadRepos, loadSnapshot, readSince, sendAction, subscribe, type Repos } from './api';
-import { Avatar, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, setMe, smooth } from './shared';
+import { Avatar, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, repoUrl, setMe, smooth } from './shared';
 import { Profile } from './Profile';
 
 export { Logo };
@@ -463,12 +463,15 @@ export function App() {
     return () => document.removeEventListener('click', onClick);
   }, [go]);
 
+  // Reviews asked of the signed-in person and not given yet: the banner and the PRs count, until they review.
+  const waiting = settings?.review === 'off' ? [] : DATA.prs.filter((p) => awaitsMe(p, ME));
+  const waitingBy = andList([...new Set(waiting.map((p) => firstName(p.by)))]);
   const counts: Partial<Record<Page, { n: number; tone?: 'accent' }>> = {
     overview: { n: needsYou(tasks, notes, DATA).length, tone: 'accent' },
     mine: { n: tasks.filter((t) => (t.assignee === ME || t.helpers?.includes(ME)) && t.state !== 'done').length },
     tasks: { n: tasks.filter((t) => t.state !== 'done').length },
     ideas: { n: ideas.length },
-    prs: { n: DATA.prs.length },
+    prs: waiting.length ? { n: waiting.length, tone: 'accent' } : { n: DATA.prs.length },
     members: { n: DATA.team.length },
     notes: { n: notesForMe(notes, tasks).length, tone: 'accent' },
   };
@@ -485,7 +488,7 @@ export function App() {
     <a key={p} href={`#${p}`} className="nav-item" aria-current={route.page === p ? 'page' : undefined}>
       <Icon name={p} />
       <span>{TITLES[p]}</span>
-      {counts[p] && counts[p]!.n > 0 && <span className={`pill${counts[p]!.tone ? ' ' + counts[p]!.tone : ''}`}>{counts[p]!.n}</span>}
+      {counts[p] && counts[p]!.n > 0 && <span className={`pill${counts[p]!.tone ? ' ' + counts[p]!.tone : ''}`}>{counts[p]!.n}{p === 'prs' && waiting.length > 0 && <span className="sr-only"> waiting for your review</span>}</span>}
     </a>
   );
   const repoKey = `${snap.repo.owner}/${snap.repo.name}`;
@@ -584,6 +587,12 @@ export function App() {
         </header>
 
         <main id="main" className="main" tabIndex={-1} key={`${route.page}-${viewAs}`}>
+          {waiting.length > 0 && (
+            <div className="problem glass review-wait" role="status">
+              <span><b>{waitingBy} {waitingBy.includes(' and ') ? 'are' : 'is'} waiting for your review</b>{waiting.length === 1 ? `: #${waiting[0].number} ${waiting[0].title}` : `: ${waiting.length} pull requests`}</span>
+              <a className="btn small" href={waiting.length === 1 ? `${repoUrl()}/pull/${waiting[0].number}` : '#prs'}>Open</a>
+            </div>
+          )}
           {snap.problems.map((p) => <p key={p} className="problem glass" role="status">{p}</p>)}
           {page}
         </main>
