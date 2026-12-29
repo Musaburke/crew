@@ -11,6 +11,7 @@ import { Live, Refresher } from './live';
 import { MAX_SESSION, UA, refreshSession, tokenFrom } from './auth';
 import { readState, tokenKey } from './refresh';
 import { signed, repoOf, readCapped } from './webhook';
+import { IMAGE_ID_RE, IMAGE_MAX_BYTES, imageKey, sniff } from './images';
 import { parseReport, fileReport, ReportError, REPORT_MAX_BYTES } from './report';
 
 export { Live, Refresher };
@@ -32,6 +33,9 @@ export interface Env {
   /** One refresh per GitHub refresh token, across every Worker instance (refresh.ts). */
   REFRESH?: DurableObjectNamespace<Refresher>;
   WEBHOOK_SECRET?: string;
+  /** Images in messages (images.ts). Without it, uploading is off. */
+  IMAGES?: KVNamespace;
+  UPLOAD_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> };
 }
 
 // Styles allow 'unsafe-inline': React sets style={} on elements (bar widths, colours), which CSP counts as inline style.
@@ -119,6 +123,8 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   const site = req.headers.get('sec-fetch-site');
   if (url.pathname === '/api/live') return live(req, env, url, origin);
   if (url.pathname === '/api/report') return report(req, env);
+  // An <img> can't send the x-crew header, so reading an image has its own checks (below).
+  if (url.pathname === '/api/image' && req.method === 'GET') return showImage(req, env, url, site);
   if (url.pathname !== '/api/installed') {
     if (req.headers.get('x-crew') !== '1' || (origin && origin !== url.origin) || (site && site !== 'same-origin')) return json({ error: 'Not from the dashboard.' }, 403);
   }
@@ -136,8 +142,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     const now = Date.now();
     if (now - lookups.at > 60000) { lookups.at = now; lookups.n = 0; }
     if (++lookups.n > MAX_LOOKUPS) return json({ error: 'Too many lookups. Try again in a minute.' }, 429);
-    const res = await fetch(`https://api.github.com/repos/${repo.owner}/${repo.name}/installation`, { headers: { authorization: `Bearer ${await appJwt(env.GITHUB_APP_ID, env.GITHUB_APP_KEY)}`, accept: 'application/vnd.github+json', 'user-agent': UA } });
-    const v = res.ok;
+    const v = await installed(env, repo);
     remember(installs, k, { at: Date.now(), v }, MAX_INSTALLS);
     return json({ installed: v });
   }
@@ -171,6 +176,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     // Earlier versions of the written plan: read only, as the person, straight from git.
     if (url.pathname === '/api/plan/history' && req.method === 'GET') return json({ versions: await planHistory(gh) }, 200, extra);
     if (url.pathname === '/api/plan/version' && req.method === 'GET') return json({ text: await planAt(gh, url.searchParams.get('sha') || '') }, 200, extra);
+    if (url.pathname === '/api/image' && req.method === 'POST') return await upload(req, env, got.s, repo, extra);
     if (url.pathname === '/api/action' && req.method === 'POST') {
       const raw = await readCapped(req.body, 64 * 1024);
       if (!raw) return json({ ok: false, error: 'That change is too big.' }, 413, extra);
@@ -198,6 +204,56 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     const msg = /Could not resolve to a Repository/i.test(String((e as Error)?.message)) ? 'You can’t see that repo, or crew isn’t installed on it.' : 'Something went wrong reading GitHub. Try again in a moment.';
     return json({ ok: false, error: msg }, 502, extra);
   }
+}
+
+// A yes to "can this person see the repo?", kept for a minute so a thread of pictures is one GitHub call, not ten.
+const seen = new Map<string, { at: number }>();
+
+/** One image. Signed in, and able to see the repo on GitHub right now (within a minute). Never usable as a page. */
+async function showImage(req: Request, env: Env, url: URL, site: string | null): Promise<Response> {
+  if (site === 'cross-site') return json({ error: 'Not from the dashboard.' }, 403);
+  if (await limited(env.API_LIMIT, ip(req))) return json({ error: 'Too many requests. Wait a minute and try again.' }, 429);
+  const got = await session(req, env);
+  if (!got) return json({ error: 'Sign in with GitHub to see this image.' }, 401);
+  const extra: Record<string, string> = got.set ? { 'set-cookie': got.set } : {};
+  const repo = parseRepo(url.searchParams.get('repo'));
+  const id = url.searchParams.get('id') || '';
+  if (!repo || !IMAGE_ID_RE.test(id)) return json({ error: 'No such image.' }, 404, extra);
+  const k = `${await hash(got.s.a)}:${repo.owner}/${repo.name}`.toLowerCase();
+  if (!(Date.now() - (seen.get(k)?.at || 0) < 60000)) {
+    try { await ghUser(got.s.a, `/repos/${repo.owner}/${repo.name}`); }
+    catch { return json({ error: 'You can’t see that repo.' }, 403, extra); }
+    remember(seen, k, { at: Date.now() }, MAX_INSTALLS);
+  }
+  const hit = await env.IMAGES?.getWithMetadata<{ type: string }>(imageKey(repo, id), 'arrayBuffer');
+  if (!hit?.value) return json({ error: 'No such image.' }, 404, extra);
+  return new Response(hit.value, { headers: { ...SECURITY, 'content-type': sniff(new Uint8Array(hit.value)) || 'application/octet-stream', 'content-security-policy': "default-src 'none'; sandbox", 'cross-origin-resource-policy': 'same-origin', 'cache-control': 'private, max-age=300', ...extra } });
+}
+
+/** Store one image for a repo. Only someone who can push there, and only where crew is installed: otherwise anyone
+ * signed in could fill the free storage from a repo of their own, or through someone's public one. */
+async function upload(req: Request, env: Env, s: Session, repo: { owner: string; name: string }, extra: Record<string, string>): Promise<Response> {
+  const no = (error: string, status: number) => json({ ok: false, error }, status, extra);
+  if (!env.IMAGES) return no('Could not upload: images aren’t set up on this dashboard.', 503);
+  if (await limited(env.UPLOAD_LIMIT, s.l)) return no('Too many uploads. Wait a minute and try again.', 429);
+  const on: any = await ghUser(s.a, `/repos/${repo.owner}/${repo.name}`);
+  if (!on?.permissions?.push) return no('Only people who can push to this repo can add images.', 403);
+  if (!(await installed(env, repo))) return no('crew isn’t installed on that repo.', 403);
+  if (Number(req.headers.get('content-length') || 0) > IMAGE_MAX_BYTES) return no('That image is over 5 MB.', 413);
+  const raw = await readCapped(req.body, IMAGE_MAX_BYTES);
+  if (!raw) return no('That image is over 5 MB.', 413);
+  const type = sniff(new Uint8Array(raw));
+  if (!type) return no('Only PNG, JPEG, GIF and WebP images can be added.', 415);
+  const id = randomHex(16);
+  try { await env.IMAGES.put(imageKey(repo, id), raw, { metadata: { type, by: s.l } }); }
+  catch { return no('Could not upload the image. Crew’s free image storage is full, or has had all the uploads it takes today.', 503); }
+  return json({ ok: true, id }, 201, extra);
+}
+
+/** Is the crew App on this repo? Asked as the App. Throws nothing: an unclear answer is a no. */
+async function installed(env: Env, repo: { owner: string; name: string }) {
+  const res = await fetch(`https://api.github.com/repos/${repo.owner}/${repo.name}/installation`, { headers: { authorization: `Bearer ${await appJwt(env.GITHUB_APP_ID, env.GITHUB_APP_KEY)}`, accept: 'application/vnd.github+json', 'user-agent': UA } });
+  return res.ok;
 }
 
 async function hash(s: string) {
