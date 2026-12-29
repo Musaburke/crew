@@ -11,6 +11,7 @@ import { GoLive } from './GoLive';
 import { Markdown } from './Markdown';
 import { useModal } from './useModal';
 import { store } from './store';
+import { Attached, plain, Rich, useAttach, withImage } from './Images';
 import { agoWord, Avatar, checkWord, isNew, taskNo, colourOf, daysUntil, dueTone, dueWord, firstName, ME, nameOf, notesForMe, PageHead, PanelHead, FoldBody, FoldHead, useFold, repoUrl, stateWords } from './shared';
 
 export type Go = (route: string, opts?: { replace?: boolean }) => void;
@@ -51,7 +52,7 @@ export function needsYou(tasks: Task[], notes: Note[], d: Data) {
     items.push({ key: `d${t.number}`, text: `${firstName(t.declined!.by)} said no to taking #${t.number} ${t.title}${t.declined!.reason ? `: ${t.declined!.reason}` : '.'}`, tone: 'accent', to: 'mine' });
   }
   for (const pr of d.settings?.review === 'off' ? [] : d.prs) if (awaitsMe(pr, ME)) items.push({ key: `r${pr.number}`, text: `${firstName(pr.by)} asked you to review PR #${pr.number}, ${pr.title}.`, tone: 'main', to: 'prs' });
-  for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, text: `${firstName(n.who)} ${n.kind === 'decision' ? 'wrote down a decision' : n.to === 'all' ? 'left the team a note' : 'left you a note'}: ${n.title}${/[.?!…]$/.test(n.title) ? '' : '.'}`, tone: 'main', to: 'notes' });
+  for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, text: `${firstName(n.who)} ${n.kind === 'decision' ? 'wrote down a decision' : n.to === 'all' ? 'left the team a note' : 'left you a note'}: ${plain(n.title)}${/[.?!…]$/.test(n.title) ? '' : '.'}`, tone: 'main', to: 'notes' });
   for (const c of d.clashes) if (c.a === ME || c.b === ME) items.push({ key: `c${c.file}`, text: `You and ${firstName(c.a === ME ? c.b : c.a)} both change ${c.file.split('/').pop()}. Talk first?`, tone: 'accent', to: 'members' });
   if (d.mainChecks === 'failing') items.push({ key: 'mainfail', text: 'Checks are failing on main. Fix them before anyone builds on it (or goes live).', tone: 'late', to: 'prs' });
   for (const p of d.team) if (p.state === 'stale' && p.login !== ME) items.push({ key: `s${p.login}`, text: `${p.name}’s ${p.issue ? p.issue.title.toLowerCase() : 'work'} has had no push for a while.`, tone: 'accent', to: `members/${p.login}` });
@@ -274,10 +275,11 @@ function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
   const handoff = about.filter((n) => n.kind === 'handoff').sort((a, b) => a.ago - b.ago)[0];
   const shown = all ? msgs : msgs.slice(-5);
   const root = [...roots].sort((a, b) => a.ago - b.ago)[0];
+  const attach = useAttach((token) => setText((v) => withImage(v, token)), setError, c.live);
   const others = [t.assignee, ...(t.helpers || [])].filter((l): l is string => Boolean(l) && l !== ME && inTeamList(c.data, l));
   const send = (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim()) return;
+    if (!text.trim() || attach.busy) return;
     const err = c.act({ name: 'postNote', text, to: others.length ? others.join(',') : 'all', about: `#${t.number}`, ...(root ? { replyTo: root.id } : {}) });
     if (err) setError(err);
     else { setText(''); setError(''); }
@@ -291,7 +293,7 @@ function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
           {shown.map((n) => (
             <li key={n.key} className={n.who === ME ? 'mine' : ''} style={{ ['--c' as string]: colourOf(n.who, c.main) }}>
               <span className="talk-who"><b>{n.who === ME ? 'You' : firstName(n.who)}</b> · {n.ago ? agoWord(n.ago) : 'just now'}{n.github && <> · <a className="talk-gh" href={`${repoUrl()}/issues/${t.number}#issuecomment-${n.key.slice(1)}`} target="_blank" rel="noreferrer">on GitHub</a></>}</span>
-              <span className="talk-text">{n.text}</span>
+              <span className="talk-text"><Rich text={n.text} /></span>
             </li>
           ))}
         </ul>
@@ -299,10 +301,12 @@ function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
       {t.state !== 'done' && (
         <form className="talk-box" onSubmit={send}>
           <label className="sr-only" htmlFor={`talk-${t.number}`}>Message about #{t.number}</label>
-          <textarea id={`talk-${t.number}`} className="text-field" rows={2} value={text} maxLength={4000} onChange={(e) => { setText(e.target.value); setError(''); }}
+          <textarea id={`talk-${t.number}`} className="text-field" rows={2} value={text} maxLength={4000} onPaste={attach.onPaste} onChange={(e) => { setText(e.target.value); setError(''); }}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); }}
             placeholder={others.length ? `Message ${andList(others.map(firstName))}` : 'Message the team about this task'} />
-          <button className="btn small" type="submit" disabled={!text.trim()}>Send</button>
+          <button className="btn small" type="submit" disabled={!text.trim() || attach.busy}>Send</button>
+          {attach.button}
+          <Attached text={text} />
         </form>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -1246,7 +1250,7 @@ const NOTE_TABS = [
 /** What a thread is about, as a heading: the task or branch it's about, else what the first note said. */
 const threadSubject = (n: Note, tasks: Task[]) => {
   const t = n.about?.startsWith('#') ? tasks.find((x) => `#${x.number}` === n.about) : null;
-  return t ? `#${t.number} ${t.title}` : n.about?.startsWith('branch:') ? `Branch ${n.about.slice(7)}` : n.deleted ? 'Deleted note' : n.title;
+  return t ? `#${t.number} ${t.title}` : n.about?.startsWith('branch:') ? `Branch ${n.about.slice(7)}` : n.deleted ? 'Deleted note' : plain(n.title);
 };
 /** Who is in a thread: "Jon, Amira and you". */
 const threadPeople = (people: string[]) => andList([...people.filter((l) => l !== ME).map(firstName), ...(people.includes(ME) ? ['you'] : [])]);
@@ -1284,8 +1288,8 @@ function NoteCard({ n, c, replies, sent, onOpen }: { n: Note; c: Ctx; replies: N
           </div>
           {n.kind === 'handoff' && <span className="kind-icon"><Icon name="handoff" size={16} /></span>}
         </div>
-        <h3>{n.title}</h3>
-        {n.text && <p>{n.text}</p>}
+        <h3><Rich text={n.title} /></h3>
+        {n.text && <p><Rich text={n.text} /></p>}
         {n.handoff && (
           <dl className="handoff-body">
             <dt>Done</dt><dd>{n.handoff.done}</dd>
@@ -1297,7 +1301,7 @@ function NoteCard({ n, c, replies, sent, onOpen }: { n: Note; c: Ctx; replies: N
       {last && (
         <button type="button" className="last-reply" onClick={() => onOpen()}>
           <Avatar login={last.who} main={c.main} size={22} />
-          <span className="last-words"><b>{whoWrote(last)}</b> {last.deleted ? <i>{goneWord(last)}</i> : [last.title, last.text].filter(Boolean).join(' ')}</span>
+          <span className="last-words"><b>{whoWrote(last)}</b> {last.deleted ? <i>{goneWord(last)}</i> : plain([last.title, last.text].filter(Boolean).join(' '))}</span>
           <span className="last-count">{replies.length === 1 ? 'Open thread' : `All ${replies.length} replies`}</span>
         </button>
       )}
@@ -1375,9 +1379,10 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
+  const attach = useAttach((token) => setText((v) => withImage(v, token)), setError, c.live);
   const send = (e?: FormEvent) => {
     e?.preventDefault();
-    if (!text.trim()) return;
+    if (!text.trim() || attach.busy) return;
     const err = c.act({ name: 'postNote', text, to: 'all', replyTo: n.id }, undefined, { quiet: true });
     if (err) setError(err);
     else { setText(''); setError(''); }
@@ -1392,7 +1397,7 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
         <div className="thread-head">
           <div>
             <h2 id="thread-title">{threadSubject(n, c.tasks)}</h2>
-            <p>{n.about && !n.deleted ? `Started with “${n.title}” · ` : ''}{threadPeople(people)} · {replies.length} {replies.length === 1 ? 'reply' : 'replies'}</p>
+            <p>{n.about && !n.deleted ? `Started with “${plain(n.title)}” · ` : ''}{threadPeople(people)} · {replies.length} {replies.length === 1 ? 'reply' : 'replies'}</p>
           </div>
           <button type="button" className="close" onClick={onClose}>Close</button>
         </div>
@@ -1405,7 +1410,7 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
                   {!m.deleted && <Like n={m} c={c} />}
                   {canDelete(m) && <button type="button" className="msg-delete" onClick={() => c.act({ name: 'deleteNote', id: m.id })} aria-label={`Delete ${m.who === ME ? 'your' : `${whoWrote(m)}’s`} ${i === 0 ? 'note' : 'reply'}`}>Delete</button>}</span>
                 {m.deleted ? <p className="note-gone">{goneWord(m)}</p> : <>
-                  {i === 0 ? <><p className="msg-title">{m.title}</p>{m.text && <p>{m.text}</p>}</> : <p>{[m.title, m.text].filter(Boolean).join('\n')}</p>}
+                  {i === 0 ? <><p className="msg-title"><Rich text={m.title} /></p>{m.text && <p><Rich text={m.text} /></p>}</> : <p><Rich text={[m.title, m.text].filter(Boolean).join('\n')} /></p>}
                   {m.handoff && (
                     <dl className="handoff-body">
                       <dt>Done</dt><dd>{m.handoff.done}</dd>
@@ -1421,9 +1426,11 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
         {n.deleted ? <p className="panel-note thread-closed">This note was deleted, so it can’t take replies.</p> : (
           <form className="thread-reply" onSubmit={send}>
             <textarea ref={box} className="text-field" rows={1} value={text} placeholder={`Reply to ${people.filter((l) => l !== ME).map((l) => firstName(l)).join(', ') || 'the thread'}`} aria-label="Reply" aria-invalid={!!error}
-              onChange={(e) => { setText(e.target.value); setError(''); }}
+              onPaste={attach.onPaste} onChange={(e) => { setText(e.target.value); setError(''); }}
               onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(); }} />
-            <button className="btn small" type="submit" disabled={!text.trim()}>Send</button>
+            <button className="btn small" type="submit" disabled={!text.trim() || attach.busy}>Send</button>
+            {attach.button}
+            <Attached text={text} />
             {error && <p className="form-error" role="alert">{error}</p>}
           </form>
         )}
@@ -1440,8 +1447,10 @@ export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<C
   const [about, setAbout] = useState(start.about || '');
   const [error, setError] = useState('');
   const task = c.tasks.find((t) => `#${t.number}` === about);
+  const attach = useAttach((token) => setText((v) => withImage(v, token)), setError, c.live);
   const post = (e: FormEvent) => {
     e.preventDefault();
+    if (attach.busy) return;
     if (!text.trim()) { setError('Write the note first.'); return; }
     const err = c.act({ name: 'postNote', text, to, ...(about ? { about } : {}) });
     if (err) setError(err);
@@ -1458,17 +1467,19 @@ export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<C
     <ModalCard id="note-card-title" title={title} className="note-box" onClose={onClose} onSubmit={post}
       actions={<>
         <span className={`count${text.length > 4000 ? ' over' : ''}`}>{text.length ? `${text.length} / 4000` : ''}</span>
+        {attach.button}
         <span className="spacer" />
         <button className="btn-quiet small" type="button" onClick={onClose}>Cancel</button>
-        <button className="btn small" type="submit" disabled={!text.trim()}>{start.ask ? 'Send' : 'Post note'}</button>
+        <button className="btn small" type="submit" disabled={!text.trim() || attach.busy}>{start.ask ? 'Send' : 'Post note'}</button>
       </>}>
       <div className="note-controls task-card-row">
         <div className="labelled"><span>To <Req /></span><Select label="To" value={to} options={toOptions} onChange={setTo} multi /></div>
         <div className="labelled"><span>About <Opt /></span><Select label="About" value={about} options={aboutOptions} onChange={setAbout} /></div>
       </div>
       <label className="labelled"><span>Note <Req /></span>
-        <textarea className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={5} autoFocus aria-label="Note" aria-invalid={!!error}
+        <textarea className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={5} autoFocus aria-label="Note" aria-invalid={!!error} onPaste={attach.onPaste}
           placeholder={start.ask ? 'What should change, and why? The first line is the title.' : 'The first line is the title.'} /></label>
+      <Attached text={text} />
       <p className="task-card-note">The whole team can see every note. People in To also get a GitHub notification.</p>
       {error && <p className="form-error" role="alert">{error}</p>}
     </ModalCard>
@@ -1538,8 +1549,8 @@ export function Notes(c: Ctx) {
                   <span className="thread-faces" aria-hidden="true">{people.slice(0, 3).map((l) => <Avatar key={l} login={l} main={c.main} size={26} />)}</span>
                   <span className="thread-words">
                     <b>{threadSubject(n, tasks)}</b>
-                    <span className="thread-context">{n.about?.startsWith('#') && !n.deleted ? `“${n.title}” · ` : ''}{n.who === ME ? 'You' : firstName(n.who)} started it · {threadPeople(people)}</span>
-                    <span>Latest, {last.who === ME ? 'you' : whoWrote(last)}: {last.deleted ? <i>{goneWord(last)}</i> : [last.title, last.text].filter(Boolean).join(' ')}</span>
+                    <span className="thread-context">{n.about?.startsWith('#') && !n.deleted ? `“${plain(n.title)}” · ` : ''}{n.who === ME ? 'You' : firstName(n.who)} started it · {threadPeople(people)}</span>
+                    <span>Latest, {last.who === ME ? 'you' : whoWrote(last)}: {last.deleted ? <i>{goneWord(last)}</i> : plain([last.title, last.text].filter(Boolean).join(' '))}</span>
                   </span>
                   <span className="thread-meta">
                     <span>{agoWord(lastAgo(n, rs)) || 'just now'}</span>
@@ -1580,7 +1591,7 @@ export function History(c: Ctx) {
   c.tasks.forEach((t) => (t.history || []).forEach((h, i) => entries.push({ key: `t${t.number}-${i}`, when: h.when, by: h.by || null, text: historyText(h, nm), kind: 'task', task: t.number })));
   c.notes.forEach((n) => entries.push({
     key: `n${n.id}`, when: new Date(Date.parse(`${store.snap.today}T18:00:00Z`) - n.ago * 60000).toISOString(), by: n.who, kind: 'note',
-    text: n.deleted ? 'wrote a note, since deleted' : `${n.kind === 'handoff' ? 'left a handoff' : n.kind === 'decision' ? 'wrote down a decision' : n.replyTo ? 'replied to a note' : 'left a note'}${n.to !== 'all' ? ` ${toWords(n.to).replace(/^to/, 'for')}` : ''}: ${n.title}`,
+    text: n.deleted ? 'wrote a note, since deleted' : `${n.kind === 'handoff' ? 'left a handoff' : n.kind === 'decision' ? 'wrote down a decision' : n.replyTo ? 'replied to a note' : 'left a note'}${n.to !== 'all' ? ` ${toWords(n.to).replace(/^to/, 'for')}` : ''}: ${plain(n.title)}`,
   }));
   // Deleting is a change too: History keeps who did it.
   c.notes.filter((n) => n.deleted && n.deletedBy).forEach((n) => entries.push({ key: `d${n.id}`, when: new Date(Date.parse(`${store.snap.today}T18:00:00Z`) - n.ago * 60000 + 1000).toISOString(), by: n.deletedBy!, kind: 'note', text: n.deletedBy === n.who ? 'deleted a note' : `deleted ${firstName(n.who)}’s note` }));

@@ -144,3 +144,8 @@ export function goLive(on: { changed: () => void; opened: () => void }): () => v
   open();
   return () => { stop = true; liveUp = false; clearTimeout(timer); clearInterval(pinger); ws?.close(); };
 }
+
+/** Images in messages (hosted only). A note holds only `[image:<id>]`; the picture stays with crew, per repo. */
+export const imageSrc = (id: string) => `/api/image?repo=${encodeURIComponent(currentRepo())}&id=${id}`;
+export const uploadImage = (file: Blob) =>
+  call<{ id: string }>('/api/image', { method: 'POST', body: file, headers: { 'content-type': file.type || 'application/octet-stream' } }).then((r) => r.id);
