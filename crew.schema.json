@@ -6,6 +6,7 @@
   "type": "object",
   "properties": {
     "$schema": { "type": "string" },
+    "mode": { "enum": ["team", "solo"], "default": "team", "description": "team, or solo: one person whose own chats claim tasks from each other, with no review and no teammate steps." },
     "mainBranch": { "type": "string", "default": "main", "description": "The branch nobody edits directly." },
     "people": {
       "type": "array",

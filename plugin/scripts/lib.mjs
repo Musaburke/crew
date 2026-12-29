@@ -117,6 +117,10 @@ export function declinedHere(root) {
   return Boolean(d[remote]?.declined || d[root]?.declined);
 }
 
+/** crew.json "mode": team (the default, and what anything unknown means) or solo (one person, several chats). */
+export const MODES = ['team', 'solo'];
+export const isSolo = (cfg) => cfg?.mode === 'solo';
+
 /** crew.json "review": off (nobody has to approve), teammate (anyone else on the team), lead (a lead). */
 export const REVIEW_MODES = ['off', 'teammate', 'lead'];
 
@@ -133,7 +137,9 @@ export function loadConfig(root) {
   cfg.shared = Array.isArray(cfg.shared) ? cfg.shared : [];
   cfg.commands = cfg.commands && typeof cfg.commands === 'object' ? cfg.commands : {};
   cfg.staleDays = Number.isFinite(cfg.staleDays) ? cfg.staleDays : 2;
-  cfg.review = REVIEW_MODES.includes(cfg.review) ? cfg.review : 'teammate'; // who must approve a PR before it merges
+  cfg.mode = MODES.includes(cfg.mode) ? cfg.mode : 'team';
+  cfg.review = REVIEW_MODES.includes(cfg.review) ? cfg.review : isSolo(cfg) ? 'off' : 'teammate'; // who must approve a PR before it merges
+  if (isSolo(cfg)) return cfg; // a team of one stays one, whoever else can push to the repo
   return addCollaborators(cfg, readCache(root, 'collaborators.json'));
 }
 
