@@ -1,7 +1,6 @@
 import { createPortal } from 'react-dom';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useModal } from './useModal';
-import { Fence } from './Fence';
 import { Select } from './fields';
 import { Icon } from './Icons';
 import { justUpdated, watchUpdates } from './update';
@@ -17,7 +16,7 @@ import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../.
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
 import { applied, boardChanged, currentRepo, goLive, HOSTED, loadRepos, loadSnapshot, readSince, sendAction, subscribe, type Repos } from './api';
-import { Avatar, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, setMe, smooth } from './shared';
+import { Avatar, Backdrop, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, savedLook, setMe, smooth, wearLook, type Look } from './shared';
 import { Profile } from './Profile';
 
 export { Logo };
@@ -71,7 +70,7 @@ export function Live() {
   if (snap) return <App />;
   return (
     <>
-      <Fence mode="low" />
+      <Backdrop look={savedLook()} />
       <main className="loading" aria-live="polite">
         <Logo size={34} />
         {error ? <><h1>The dashboard couldn’t load</h1><p>{error}</p><div className="loading-actions"><button type="button" className="btn small" onClick={() => location.reload()}>Try again</button>{HOSTED && <a className="btn-quiet small" href="/app?pick">Pick another repo</a>}</div></> : <p>Loading your team from GitHub…</p>}
@@ -88,7 +87,7 @@ function RepoPicker() {
   const now = currentRepo();
   return (
     <>
-      <Fence mode="low" />
+      <Backdrop look={savedLook()} />
       <main className="loading repo-pick" aria-live="polite">
         <Logo size={34} />
         {error ? <><h1>Couldn’t load your repos</h1><p>{error}</p><button type="button" className="btn small" onClick={() => location.reload()}>Try again</button></>
@@ -169,13 +168,15 @@ export function App() {
     return forced;
   });
   const [colours, setColours] = useState<{ main: string; accent: string }>(savedColours);
+  const [look, setLook] = useState<Look>(savedLook);
+  useLayoutEffect(() => { wearLook(look); localStorage.setItem('crew:look', JSON.stringify(look)); }, [look]);
   const [intro] = useState(() => !sessionStorage.getItem('crew:intro'));
   const [settled, setSettled] = useState(!intro);
   const toastTimer = useRef(0);
 
   useEffect(() => {
-    document.documentElement.style.setProperty('--main', colours.main);
-    document.documentElement.style.setProperty('--accent', colours.accent);
+    document.documentElement.style.setProperty('--pm', colours.main);
+    document.documentElement.style.setProperty('--pa', colours.accent);
     localStorage.setItem('crew:colours', JSON.stringify(colours));
   }, [colours]);
   useEffect(() => { if (!live) localStorage.setItem('crew:viewAs', viewAs); }, [viewAs, live]);
@@ -507,7 +508,7 @@ export function App() {
     askChange: (t) => writeNote(t.assignee || 'all', `#${t.number}`, true),
     writeNote: (to, about) => writeNote(to, about),
     noteAbout: (t) => { const on = [t.assignee, ...(t.helpers || [])].filter((l): l is string => Boolean(l) && l !== ME); writeNote(on.length ? on.join(',') : 'all', `#${t.number}`); },
-    openTask: setSheet,
+    openTask: setSheet, newTask: () => setNewTask(true),
   };
   // Choosing any pair counts as picking your colours, the default one included.
   const pickColours = (m: string, a: string) => { setColours({ main: m, accent: a }); localStorage.setItem('crew:colours-picked', '1'); setPicked(true); };
@@ -529,7 +530,7 @@ export function App() {
 
   return (
     <>
-      <Fence mode="low" />
+      <Backdrop look={look} />
       {intro && <div className={`fence-veil${settled ? ' gone' : ''}`} aria-hidden="true" />}
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
 
@@ -568,8 +569,8 @@ export function App() {
                   <span className="me-words"><span className="me-label">Signed in as</span><b className="me-name">{me.name}</b></span>
                 </button>
               ) : <><Avatar login={me.login} main={colours.main} size={30} /><div className="me-words"><span className="me-label">Viewing as</span>{viewAsSelect}</div></>}
-              <button className="swatch" aria-label="Choose your colours" aria-expanded={picker === 'side'} onClick={() => setPicker((v) => (v === 'side' ? null : 'side'))} />
-              {picker === 'side' && <ColourPicker className="up" main={colours.main} accent={colours.accent} onPick={pickColours} onClose={() => setPicker(null)} />}
+              <button className="swatch" aria-label="How crew looks: mode, background and colours" aria-expanded={picker === 'side'} onClick={() => setPicker((v) => (v === 'side' ? null : 'side'))} />
+              {picker === 'side' && <ColourPicker className="up" main={colours.main} accent={colours.accent} onPick={pickColours} look={look} onLook={setLook} onClose={() => setPicker(null)} />}
             </div>
           </div>
         </aside>
@@ -579,8 +580,8 @@ export function App() {
           <span className="mobile-title">{TITLES[route.page]}</span>
           {!live && <span className="sample">sample data</span>}
           {live && HOSTED && <a className="mobile-repo" href="/app?pick" aria-label={`${snap.repo.owner}/${snap.repo.name}: switch repo`}><span>{snap.repo.name}</span><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg></a>}
-          <button className="swatch" aria-label="Choose your colours" aria-expanded={picker === 'top'} onClick={() => setPicker((v) => (v === 'top' ? null : 'top'))} />
-          {picker === 'top' && <ColourPicker className="down" main={colours.main} accent={colours.accent} onPick={pickColours} onClose={() => setPicker(null)} />}
+          <button className="swatch" aria-label="How crew looks: mode, background and colours" aria-expanded={picker === 'top'} onClick={() => setPicker((v) => (v === 'top' ? null : 'top'))} />
+          {picker === 'top' && <ColourPicker className="down" main={colours.main} accent={colours.accent} onPick={pickColours} look={look} onLook={setLook} onClose={() => setPicker(null)} />}
         </header>
 
         <main id="main" className="main" tabIndex={-1} key={`${route.page}-${viewAs}`}>
@@ -631,7 +632,7 @@ export function App() {
         </>
       )}
 
-      {profile && <Profile me={me} colours={colours} onColours={pickColours} act={act} onClose={() => setProfile(false)} setupHidden={setupGone} showSetup={() => { bringSetup(); setProfile(false); go('overview'); }} />}
+      {profile && <Profile me={me} look={look} onLook={setLook} colours={colours} onColours={pickColours} act={act} onClose={() => setProfile(false)} setupHidden={setupGone} showSetup={() => { bringSetup(); setProfile(false); go('overview'); }} />}
 
       {/* On the body, not in the page: a confirm can open over the thread panel, which also sits outside the page. */}
       {confirm && createPortal(

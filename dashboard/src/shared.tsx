@@ -1,4 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { Fence } from './Fence';
 import { Icon } from './Icons';
 import { PAIRS, type Note, type Person, type Task } from './demo';
 import { repoUrl, store } from './store';
@@ -16,7 +17,7 @@ export function Logo({ size = 26 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 30 30" aria-hidden="true">
       {cols.map((h, i) => (
-        <rect key={i} x={1 + i * 5.8} y={30 - h * 28} width="4.6" height={h * 28} rx="1" fill={i === 2 ? 'url(#lg)' : '#e9e9ec'}
+        <rect key={i} x={1 + i * 5.8} y={30 - h * 28} width="4.6" height={h * 28} rx="1" fill={i === 2 ? 'url(#lg)' : 'currentColor'}
           style={{ ['--to' as string]: (peak[i] / h).toFixed(3), ['--k' as string]: Math.abs(i - 2) }} />
       ))}
       <defs>
@@ -41,7 +42,7 @@ export function Avatar({ login, main, size = 30 }: { login: string | null; main:
   const c = colourOf(login, main);
   const src = login ? person(login)?.avatar : undefined;
   return (
-    <span className="avatar" style={{ width: size, height: size, background: `color-mix(in oklab, ${c} 30%, #1a1a1d)`, ['--ring' as string]: c }} aria-hidden="true">
+    <span className="avatar" style={{ width: size, height: size, background: `color-mix(in oklab, ${c} 30%, light-dark(#ffffff, #1a1a1d))`, ['--ring' as string]: c }} aria-hidden="true">
       {login ? firstName(login)[0] : '?'}
       {src && <img src={src} alt="" width={size} height={size} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.hidden = true; }} />}
     </span>
@@ -156,30 +157,60 @@ export function calm(hex: string) {
   return hslToHex(h, Math.min(s, 0.62), Math.min(0.82, Math.max(0.64, l)));
 }
 
-export function ColourPicker({ main, accent, onPick, onClose, className = '' }: { main: string; accent: string; onPick: (m: string, a: string) => void; onClose: () => void; className?: string }) {
+/** Everything about how crew looks for you, in one menu on the colour circle: mode, background, colours. */
+export type Look = { mode: 'dark' | 'light'; bg: 'full' | 'calm' };
+/** Saved on this device. Dark with the full background until you choose. */
+export function savedLook(): Look {
+  try {
+    const l = JSON.parse(localStorage.getItem('crew:look') || '');
+    return { mode: l?.mode === 'light' ? 'light' : 'dark', bg: l?.bg === 'calm' ? 'calm' : 'full' };
+  } catch { return { mode: 'dark', bg: 'full' }; }
+}
+/** Put the look on the page. The sign-in page never calls this: it stays dark. */
+export function wearLook(l: Look) {
+  const r = document.documentElement;
+  r.dataset.mode = l.mode;
+  r.dataset.bg = l.bg;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', l.mode === 'light' ? '#f4f5f8' : '#0a0a0b');
+}
+/** What sits behind every dashboard page: the fence, plus a soft wash of your colours in light mode. Calm: neither. */
+export function Backdrop({ look }: { look: Look }) {
+  if (look.bg === 'calm') return null;
+  return <>{look.mode === 'light' && <div className="wash" aria-hidden="true" />}<Fence mode="low" still={look.mode === 'light'} /></>;
+}
+
+export function ColourPicker({ main, accent, onPick, onClose, className = '', look, onLook }: { look: Look; onLook: (l: Look) => void; main: string; accent: string; onPick: (m: string, a: string) => void; onClose: () => void; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const away = (e: PointerEvent) => { if (ref.current && !ref.current.contains(e.target as Node) && !(e.target as HTMLElement).closest('.swatch')) onClose(); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('pointerdown', away);
-    ref.current?.querySelector<HTMLElement>('button.on, button')?.focus();
-    return () => document.removeEventListener('pointerdown', away);
+    document.addEventListener('keydown', esc);
+    ref.current?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
+    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', esc); };
   }, [onClose]);
   return (
-    <div ref={ref} className={`picker glass ${className}`} role="dialog" aria-label="Your colours">
-      <p className="picker-title">Your colours</p>
+    <div ref={ref} className={`picker glass ${className}`} role="dialog" aria-label="How crew looks">
+      <p className="picker-title" id="pick-mode">Mode</p>
+      <div className="seg" role="group" aria-labelledby="pick-mode">
+        {(['dark', 'light'] as const).map((m) => <button key={m} type="button" aria-pressed={look.mode === m} onClick={() => onLook({ ...look, mode: m })}>{m === 'dark' ? 'Dark' : 'Light'}</button>)}
+      </div>
+      <p className="picker-title" id="pick-bg">Background</p>
+      <div className="seg" role="group" aria-labelledby="pick-bg">
+        {(['full', 'calm'] as const).map((b) => <button key={b} type="button" aria-pressed={look.bg === b} onClick={() => onLook({ ...look, bg: b })}>{b === 'full' ? 'Full' : 'Calm'}</button>)}
+      </div>
+      <p className="picker-title">Colours</p>
       <div className="pairs">
         {PAIRS.map((p) => (
-          <button key={p.name} className={`pair${p.main === main && p.accent === accent ? ' on' : ''}`} onClick={() => onPick(p.main, p.accent)}>
-            <span style={{ background: `conic-gradient(${p.main} 0 50%, ${p.accent} 50% 100%)` }} />
-            {p.name}
-          </button>
+          <button key={p.name} type="button" className="pair" title={p.name} aria-label={p.name} aria-pressed={p.main === main && p.accent === accent}
+            style={{ background: `linear-gradient(135deg, ${p.main} 50%, ${p.accent} 50%)` }} onClick={() => onPick(p.main, p.accent)} />
         ))}
       </div>
+      <p className="picker-title">Or your own</p>
       <div className="custom">
         <label>Main <input type="color" value={main} onChange={(e) => onPick(calm(e.target.value), accent)} /></label>
         <label>Accent <input type="color" value={accent} onChange={(e) => onPick(main, calm(e.target.value))} /></label>
       </div>
-      <p className="picker-note">Custom colours are softened so they stay readable. Your teammates keep their own.</p>
     </div>
   );
 }

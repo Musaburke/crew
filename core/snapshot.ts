@@ -3,7 +3,7 @@
 // requests. Who did something is always the GitHub author, never what a marker claims.
 import { andList, voidOffers, settingsOf, isCrewRepo, parseVersion, LEVELS, IDEA_LABEL, type Idea, type Release, type HistoryItem, type Member, type Note, type Offer, type Phase, type Task, type TaskState } from './logic';
 import { login as bare, readChecklist, readDue, readMarker, readWith, stripChecklist, stripMarkers } from './markers';
-import type { Activity, Checks, Clash, Detail, DonePR, Person, PR, Snapshot } from './types';
+import type { Activity, Checks, Clash, Detail, DonePR, OldTask, Person, PR, Snapshot } from './types';
 import type { GitHub, Repo } from './gh';
 
 export const PALETTE = ['#8fb8e8', '#9fd0b4', '#d9a6c4', '#e0c08a', '#7fd3d6', '#b8d08f', '#ee9a86', '#cfd6df'];
@@ -214,6 +214,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   const prFor = (n: number) => prsRaw.find((p) => issueOfBranch(p.headRefName) === n || closes(p.body) === n);
   const tasks: Task[] = [];
   const activity: Activity[] = [];
+  const oldTasks: OldTask[] = [];
   const notes: Note[] = [];
   const ideas: Idea[] = [];
 
@@ -242,7 +243,10 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     const pr = prFor(i.number);
     const state: TaskState = i.state === 'CLOSED' ? 'done' : labels.includes('crew:review') || (pr && !pr.isDraft) ? 'review' : labels.includes('doing') ? 'doing' : labels.includes('paused') ? 'paused' : 'todo';
     // Closed tasks older than 30 days stay off the board.
-    if (state === 'done' && i.closedAt && now - Date.parse(i.closedAt) > 30 * 86400000) continue;
+    if (state === 'done' && i.closedAt && now - Date.parse(i.closedAt) > 30 * 86400000) {
+      oldTasks.push({ number: i.number, title: i.title, who: (i.assignees?.nodes || []).map((a: any) => canon(a.login)).filter(Boolean) as string[], when: i.closedAt });
+      continue;
+    }
 
     // History: GitHub's own events, plus crew's request markers, in time order.
     const history: HistoryItem[] = [{ when: i.createdAt, text: 'created it', by: canon(i.author?.login) || undefined }];
@@ -347,6 +351,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     number: p.number, title: p.title, merged: Boolean(p.merged), when: p.mergedAt || p.closedAt,
     by: canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName))! : canon(p.author?.login) || p.author?.login || '?',
     ...(p.mergedBy?.login ? { mergedBy: canon(p.mergedBy.login) || p.mergedBy.login } : {}),
+    ...(issueOfBranch(p.headRefName) ? { task: issueOfBranch(p.headRefName)! } : {}),
   })).sort((a: DonePR, b: DonePR) => b.when.localeCompare(a.when));
 
   for (const p of prsRaw) {
@@ -404,7 +409,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   activity.sort((a, b) => a.ago - b.ago);
 
   const snap: Snapshot = {
-    repo, me: canon(me) || me, today, team: [...people.values()], tasks: voidOffers(tasks, { today, team: members, phases }), ideas, notes, phases, prs, donePrs, clashes, detail,
+    repo, me: canon(me) || me, today, team: [...people.values()], tasks: voidOffers(tasks, { today, team: members, phases }), ideas, notes, phases, prs, donePrs, oldTasks, clashes, detail,
     activity: activity.slice(0, 40), planDoc: r.plan?.text || '', branches: (r.refs?.nodes || []).map((b: any) => b.name), board: boardIssue?.number ?? null, problems,
     ...(cfg ? { settings: settingsOf(jsonOf(r.crew?.text)) } : {}),
     ...(isCrewRepo(repo.owner, repo.name) && r.pluginJson ? { release: releaseOf(r, donePrs) } : {}),

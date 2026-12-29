@@ -3,7 +3,7 @@ import type { HistoryItem, Note, Phase, Task } from './logic';
 export type { Note, Phase, Task, TaskState } from './logic';
 
 export type { Activity, Clash, Commit, Detail, DonePR, Person, PR, State } from '../../core/types';
-import type { Activity, Clash, Detail, DonePR, Person, PR } from '../../core/types';
+import type { Activity, Clash, Detail, DonePR, OldTask, Person, PR } from '../../core/types';
 
 export const demoRepo = { owner: 'sample-team', name: 'flight-finder' };
 
@@ -99,6 +99,12 @@ export const demoDonePRs: DonePR[] = [
   { number: 10, title: 'Try a second price provider', by: 'jon', merged: false, when: before(70) },
   { number: 8, title: 'Site layout and header', by: 'jon', merged: true, when: before(96), mergedBy: 'jon' },
 ];
+
+/** Finished before the board's 30 days, or outside any phase: only the Overview calendar shows these. */
+export const demoOldTasks: OldTask[] = ([
+  [7, 'Pick a name', 'priya', '2026-11-30'], [6, 'Compare flight APIs', 'jon', '2026-11-27'], [5, 'First sketch of the results page', 'amira', '2026-11-26'], [4, 'Set up the repo', 'jon', '2026-11-24'],
+  [3, 'Write the plan', 'amira', '2026-11-20'], [2, 'Ask five travellers', 'priya', '2026-11-18'], [1, 'Agree what we are building', 'jon', '2026-11-18'],
+] as const).map(([number, title, who, when]) => ({ number, title, who: [who], when }));
 
 export const demoUpNext = [
   { number: 15, title: 'Price alerts by email', area: 'search' },
