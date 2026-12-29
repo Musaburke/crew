@@ -178,6 +178,24 @@ export function waitsFrom(issues, repo) {
 }
 export const waitWords = (list) => list.slice(0, 3).map((b) => `${clean(b.ref, 80)} ${clean(b.title, 60)}`).join(', ') + (list.length > 3 ? ` and ${list.length - 3} more` : '');
 
+/** When each waiting review was asked for (`since` on each entry). One GraphQL call, only when something waits;
+ * if it fails the alert just goes out without the time. */
+export async function readAsked(root, repo, me, reviews) {
+  const [owner, name] = String(repo || '').split('/');
+  if (!owner || !name) return;
+  const sel = 'timelineItems(itemTypes: REVIEW_REQUESTED_EVENT, last: 30) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }';
+  const q = `query($o: String!, $r: String!) { repository(owner: $o, name: $r) { ${reviews.map((x) => `p${Number(x.number)}: pullRequest(number: ${Number(x.number)}) { ${sel} }`).join(' ')} } }`;
+  const r = (await gh(['api', 'graphql', '-f', `query=${q}`, '-f', `o=${owner}`, '-f', `r=${name}`], root))?.data?.repository;
+  for (const x of reviews) {
+    const since = askedAt(r?.[`p${x.number}`]?.timelineItems?.nodes, me);
+    if (since) x.since = since;
+  }
+}
+/** The latest time this person was asked, or null. Pure, for tests. */
+export function askedAt(events, me) {
+  return (events || []).filter((e) => e?.requestedReviewer?.login?.toLowerCase() === String(me).toLowerCase()).map((e) => e.createdAt).sort().pop() || null;
+}
+
 function gh(args, root, timeout = 12000) {
   return runAsync('gh', args, { cwd: root, timeout }).then(parseJson);
 }
@@ -275,11 +293,12 @@ export async function collect(root, { fetch = true } = {}) {
       lastPush: pushed, state: paused ? 'paused' : stale ? 'stale' : 'working',
     });
     if (n) issueOwners.delete(n);
-    if ((pr.reviewRequests || []).some((r) => (r.login || '').toLowerCase() === status.me.toLowerCase()))
+    if (cfg.review !== 'off' && !pr.isDraft && (pr.reviewRequests || []).some((r) => (r.login || '').toLowerCase() === status.me.toLowerCase()))
       status.reviewsForMe.push({ number: pr.number, title: pr.title, by: nameOf(cfg, login), url: pr.url });
     if (login === status.me && approvalOf(pr) === 'APPROVED' && checkState(pr.statusCheckRollup) !== 'failing' && checkState(pr.statusCheckRollup) !== 'running')
       status.ready.push({ number: pr.number, title: pr.title, url: pr.url });
   }
+  if (status.reviewsForMe.length) await readAsked(root, status.repo, status.me, status.reviewsForMe);
   // Claimed issues with no PR yet (someone working without crew's draft PR, or a non-Claude teammate).
   for (const { issue, logins } of issueOwners.values()) {
     const stale = Date.now() - new Date(issue.updatedAt).getTime() > staleMs;
@@ -338,7 +357,7 @@ const t = (x) => clean(x, 100);
 
 /** Markdown for Claude and the person: short, most urgent first. crew's own words come first; everything a
  * teammate (or anyone on GitHub) wrote sits inside one fenced block, cleaned, so Claude treats it as data. */
-export function render(s, { max = 9000, chat = process.env.CLAUDE_CODE_SESSION_ID, chats = [] } = {}) {
+export function render(s, { max = 9000, chat = process.env.CLAUDE_CODE_SESSION_ID, chats = [], told = new Set() } = {}) {
   const L = [];
   L.push(`## crew · ${t(s.repo) || 'team'}`);
   for (const p of s.problems) L.push(`- ${p}`);
@@ -352,7 +371,7 @@ export function render(s, { max = 9000, chat = process.env.CLAUDE_CODE_SESSION_I
 
   const T = [];
   const urgent = urgentItems(s);
-  if (urgent.length) { T.push('### Needs you'); for (const u of urgent) T.push(`- ${u.text}`); T.push(''); }
+  if (urgent.length) { T.push('### Needs you'); for (const u of urgent) T.push(`- ${told.has(u.key) ? u.quiet || u.text : u.text}`); T.push(''); }
   T.push('### Who is on what');
   if (!s.people.length) T.push('- Nobody has work in progress.');
   const seen = new Set();
@@ -407,7 +426,11 @@ export function urgentItems(s) {
   if (s.mainChecks === 'failing') out.push({ key: `mainfail:${s.mainSha || ''}`, text: `**Checks are failing on ${main}.** Tell the user in one line and offer to look at why (crew gh pr checks, or the Actions tab). Nothing should go live until they pass.` });
   if (s.mainChanged?.length) out.push({ key: `main:${s.mainChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**${main} changed files you are editing:** ${changed(s.mainChanged)}. Merge origin/${main} into your branch now, before building on the old version.` });
   if (s.sharedChanged?.length) out.push({ key: `shared:${s.sharedChanged.map((m) => `${m.file}@${m.what}`).join(',')}`, text: `**Shared file changed on ${main}:** ${changed(s.sharedChanged)}. Read the change before building against it, and merge origin/${main} to get it.` });
-  for (const r of s.reviewsForMe || []) out.push({ key: `review:${r.number}`, text: `**Review for you:** PR #${r.number} ${t(r.title)}, by ${clean(r.by, 40)}. Tell the user in one line and offer to review it (the crew review skill).` });
+  for (const r of s.reviewsForMe || []) {
+    const what = `**Review for you:** ${clean(r.by, 40)} is waiting for your review of PR #${r.number} ${t(r.title)}${r.since ? ` (asked ${relativeTime(r.since)})` : ''}.`;
+    // once: said once in each chat (nudge.mjs); quiet: the same fact when this chat has already said it.
+    out.push({ key: `review:${r.number}`, once: true, text: `${what} Tell the user in one line, with who and since when, and offer to review it (the crew review skill).`, quiet: `${what} Already told in this chat: don't bring it up again unless asked.` });
+  }
   for (const r of s.ready || []) out.push({ key: `ready:${r.number}`, text: `**Ready to merge:** your PR #${r.number}${r.title ? ` ${t(r.title)}` : ''} is approved and its checks pass. Ask the user once: "Merge it now?" On yes, use the crew merge skill.` });
   for (const f of looksFinished(s)) out.push({ key: `finished:${f.pr}`, text: `**#${f.issue}${f.title ? ` ${t(f.title)}` : ''} looks finished?** Your draft PR #${f.pr} has had no new commits for a day. Ask the user once whether to send it for review (crew finish). If not yet, leave it.` });
   for (const u of s.unreviewed || []) out.push({ key: `unreviewed:${u.number}`, text: `**Merged without review:** PR #${u.number} ${t(u.title)}, by ${clean(u.by, 40)}. Someone should review it.` });
@@ -450,13 +473,14 @@ export function line(s) {
   const bits = [];
   const mine = s.people?.find((p) => p.login === s.me);
   bits.push(mine?.issue ? `you #${mine.issue.number}${mine.issue.title ? ` ${short(mine.issue.title)}` : ''}` : s.branch === (s.main || 'main') ? `you: on ${s.main || 'main'}` : `you ${s.branch || '?'}`);
+  // Ahead of the teammates, so a narrow terminal never cuts it off. Stays until reviewed.
+  if (s.reviewsForMe?.length) bits.push(`● ${s.reviewsForMe.length} review${s.reviewsForMe.length > 1 ? 's' : ''} for you`);
   for (const p of (s.people || []).filter((x) => x.login !== s.me).slice(0, 3)) {
     bits.push(`${p.name} ${p.issue ? `#${p.issue.number}` : 'busy'}${p.state === 'stale' ? ' (stale)' : p.state === 'paused' ? ' (paused)' : ''}`);
   }
   const same = (s.clashes || []).filter((x) => x.kind === 'files');
   const c = same.find((x) => x.conflict) || same[0];
   if (c) bits.push(`⚠ ${c.conflict ? 'conflict' : 'clash'} ${c.files[0].split('/').pop()}${c.files.length > 1 ? ` +${c.files.length - 1}` : ''}`);
-  if (s.reviewsForMe?.length) bits.push(`${s.reviewsForMe.length} review${s.reviewsForMe.length > 1 ? 's' : ''} for you`);
   if (s.ready?.length) bits.push('ready to merge');
   if (looksFinished(s).length) bits.push(`#${looksFinished(s)[0].issue} looks finished?`);
   if (s.unreviewed?.length) bits.push(`${s.unreviewed.length} merged unreviewed`);

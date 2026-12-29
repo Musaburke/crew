@@ -427,6 +427,9 @@ for (const w of [1440, 390, 700]) {
   await page.locator('.task-toggle').first().hover(); await page.waitForTimeout(300);
   check('look: a hovered task title stays dark in light mode', await page.locator('.task-toggle .row-main b').first().evaluate((el) => getComputedStyle(el).color.match(/\d+/g).slice(0, 3).every((n) => Number(n) < 60)));
   await page.evaluate(() => { location.hash = '#overview'; });
+  await page.locator('.ov-hello button:text-is("New task")').click();
+  check('look: the button strip in a form is light in light mode', await page.locator('.task-card .form-actions').evaluate((el) => !getComputedStyle(el).backgroundImage.includes('20, 20, 24')));
+  await page.keyboard.press('Escape');
   await page.evaluate(() => localStorage.removeItem('crew:look')); await page.reload(); await page.waitForTimeout(500);
   const steps = async () => page.locator('.setup-list li').count();
   const before = await steps();

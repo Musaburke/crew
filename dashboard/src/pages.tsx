@@ -2,7 +2,7 @@ import type React from 'react';
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { DatePicker, Select, type Option } from './fields';
 import { Icon } from './Icons';
-import { andList, can, heirOf, LEVELS, levelRank, levelWord, type Level, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Release, type Settings, type Ctx as LCtx, type Idea, type Phase, type PhaseStatus, type PrGroup } from './logic';
+import { andList, awaitsMe, can, heirOf, LEVELS, levelRank, levelWord, type Level, onTask, HELPERS_MAX, daysBetween, recipients, sentTo, GOAL_MAX, historyText, isFolded, phaseless, phaseStatus, planPhases, prGroup, REASON_MAX, STATES, TITLE_MAX, type Actor, type Release, type Settings, type Ctx as LCtx, type Idea, type Phase, type PhaseStatus, type PrGroup } from './logic';
 import type { ActionInput } from '../../core/actions';
 import { type Activity, type Clash, type DonePR, type Note, type Person, type PR, type Task } from './demo';
 import { createPortal } from 'react-dom';
@@ -54,7 +54,7 @@ export function needsYou(tasks: Task[], notes: Note[], d: Data) {
   for (const t of tasks.filter((t) => t.declined?.from === ME && !t.offer && daysBetween(t.declined.when.slice(0, 10), store.snap.today) <= 3)) {
     items.push({ key: `d${t.number}`, title: `#${t.number} ${t.title}`, why: `${firstName(t.declined!.by)} said no to taking it${t.declined!.reason ? `: ${t.declined!.reason}` : ''}`, to: 'mine' });
   }
-  for (const pr of d.prs) if (pr.reviewer === ME) items.push({ key: `r${pr.number}`, title: `PR #${pr.number} ${pr.title}`, why: `${firstName(pr.by)} asked you to review it`, to: 'prs' });
+  for (const pr of d.settings?.review === 'off' ? [] : d.prs) if (awaitsMe(pr, ME)) items.push({ key: `r${pr.number}`, title: `PR #${pr.number} ${pr.title}`, why: `${firstName(pr.by)} asked you to review it`, to: 'prs' });
   for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, title: n.title, why: `${firstName(n.who)} ${n.kind === 'decision' ? 'wrote down a decision' : n.to === 'all' ? 'left the team a note' : 'left you a note'}`, to: 'notes' });
   for (const c of d.clashes) if (c.a === ME || c.b === ME) items.push({ key: `c${c.file}`, title: c.file.split('/').pop()!, why: `You and ${firstName(c.a === ME ? c.b : c.a)} are both changing it. Talk first`, to: 'members' });
   if (d.mainChecks === 'failing') items.push({ key: 'mainfail', title: 'Checks are failing on main', why: 'Fix them before anyone builds on it or goes live', to: 'prs' });
@@ -913,7 +913,7 @@ export function PRs({ main, data, sub }: Ctx) {
                   <Avatar login={pr.by} main={main} size={26} />
                   <div className="row-main">
                     <b>#{pr.number} {pr.title}</b>
-                    <span>{nameOf(pr.by)} · {pr.draft ? 'draft, still being built' : pr.review === 'approved' ? 'approved' : pr.reviewer ? `review asked from ${pr.reviewer === ME ? 'you' : firstName(pr.reviewer)}` : 'no reviewer yet'}</span>
+                    <span>{nameOf(pr.by)} · {pr.draft ? 'draft, still being built' : pr.review === 'approved' ? 'approved' : pr.reviewer ? `review asked from ${awaitsMe(pr, ME) ? 'you' : firstName(pr.reviewer)}` : 'no reviewer yet'}</span>
                   </div>
                   <span className={`state ${checkWord[pr.checks][1]}`}>{checkWord[pr.checks][0]}</span>
                   <a className="row-go" href={`${repoUrl()}/pull/${pr.number}`} aria-label={`Open PR #${pr.number} on GitHub`}>›</a>

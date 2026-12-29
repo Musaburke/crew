@@ -22,7 +22,7 @@ const safeText = (s: string) => s.replace(/<!--/g, '&lt;!--').replace(/-->/g, '-
 const pings = (to: string) => recipients(to).map((l) => `@${l} `).join('');
 const PIN = 'mutation PinBoard($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }';
 
-const b64 = (text: string) => { const bytes = new TextEncoder().encode(text); let bin = ''; for (const x of bytes) bin += String.fromCharCode(x); return btoa(bin); };
+export const b64 = (text: string) => { const bytes = new TextEncoder().encode(text); let bin = ''; for (const x of bytes) bin += String.fromCharCode(x); return btoa(bin); };
 /** Save docs/plan.md on main as one commit. When main is protected, the same change goes on a crew-plan-* branch
  * with a pull request instead. Returns the PR number in that case. `expected`: the plan the change was made from;
  * if main says something else now, a teammate saved in between and nothing is written. */
@@ -37,7 +37,7 @@ const CLASH: Record<'plan' | 'settings', string> = {
  * Never last-write-wins: the file on main must still be what the change was made from (`expected`), the save names
  * the version it read, and when GitHub refuses, main is read again: if the file moved, it was a teammate's save
  * (refused, nothing written); if not, main is protected (a pull request built on that same version). */
-async function saveFile(gh: GitHub, main: string, f: { path: 'docs/plan.md' | 'crew.json'; kind: 'plan' | 'settings'; text: string; message: string; expected?: string }, me: string, now = Date.now()): Promise<{ pr?: number }> {
+export async function saveFile(gh: GitHub, main: string, f: { path: 'docs/plan.md' | 'crew.json'; kind: 'plan' | 'settings'; text: string; message: string; expected?: string }, me: string, now = Date.now()): Promise<{ pr?: number }> {
   const read = async (ref: string) => {
     try { const g = await gh.rest('GET', `contents/${f.path}?ref=${ref}`); return { sha: String(g?.sha || ''), text: typeof g?.content === 'string' ? unb64(g.content) : null }; } catch (e) { if (e instanceof GitHubError && e.status === 404) return null; throw e; }
   };
@@ -132,7 +132,7 @@ async function mergeReleasePr(gh: GitHub, main: string, n: number, isLead: (logi
   return { ok: true, version: v, merged: true };
 }
 
-const unb64 = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s+/g, '')), (c) => c.charCodeAt(0)));
+export const unb64 = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s+/g, '')), (c) => c.charCodeAt(0)));
 /** Team settings, written into crew.json as GitHub has it right now. Only staleDays, checks and review change; every other
  * line of the file stays as it is. The lead check runs again on this fresh copy, so a stale page can't slip past it. */
 async function saveSettings(gh: GitHub, main: string, next: Settings, seen: Settings, raw: Raw, team: Map<string, string>, me: string, message: string): Promise<{ pr?: number } | { error: string }> {

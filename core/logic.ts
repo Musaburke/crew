@@ -642,11 +642,15 @@ export function undoChange(current: Task[], before: Task[], after: Task[], actor
 }
 
 // ---------- pull requests ----------
-export interface PrLite { number: number; draft: boolean; checks: 'passing' | 'running' | 'failing'; review: 'approved' | 'waiting' | 'changes'; reviewer: string | null }
+export interface PrLite { number: number; draft: boolean; checks: 'passing' | 'running' | 'failing'; review: 'approved' | 'waiting' | 'changes'; reviewer: string | null; reviewers?: string[] }
+/** A review this person has been asked for and not given yet (GitHub drops them from the list once they review). */
+export function awaitsMe(pr: Pick<PrLite, 'draft' | 'reviewer' | 'reviewers'>, me: string) {
+  return !pr.draft && (pr.reviewers ?? [pr.reviewer]).includes(me);
+}
 export type PrGroup = 'review' | 'ready' | 'approvedNotGreen' | 'waiting' | 'drafts';
 /** The one group a pull request shows in on the PR page. Every PR lands in exactly one. */
 export function prGroup(pr: PrLite, me: string): PrGroup {
-  if (pr.reviewer === me && !pr.draft) return 'review';
+  if (awaitsMe(pr, me)) return 'review';
   if (pr.draft) return 'drafts';
   if (pr.review === 'approved') return pr.checks === 'passing' ? 'ready' : 'approvedNotGreen';
   return 'waiting';
