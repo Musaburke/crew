@@ -11,7 +11,7 @@ import { GoLive } from './GoLive';
 import { Markdown } from './Markdown';
 import { useModal } from './useModal';
 import { store } from './store';
-import { Attached, plain, Rich, useAttach, withImage } from './Images';
+import { plain, Rich, useAttach } from './Images';
 import { agoWord, Avatar, checkWord, isNew, taskNo, colourOf, daysUntil, dueTone, dueWord, firstName, ME, nameOf, notesForMe, PageHead, PanelHead, FoldBody, FoldHead, useFold, repoUrl, stateWords } from './shared';
 
 export type Go = (route: string, opts?: { replace?: boolean }) => void;
@@ -275,14 +275,14 @@ function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
   const handoff = about.filter((n) => n.kind === 'handoff').sort((a, b) => a.ago - b.ago)[0];
   const shown = all ? msgs : msgs.slice(-5);
   const root = [...roots].sort((a, b) => a.ago - b.ago)[0];
-  const attach = useAttach((token) => setText((v) => withImage(v, token)), setError, c.live);
+  const attach = useAttach(setError, c.live);
   const others = [t.assignee, ...(t.helpers || [])].filter((l): l is string => Boolean(l) && l !== ME && inTeamList(c.data, l));
   const send = (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim() || attach.busy) return;
-    const err = c.act({ name: 'postNote', text, to: others.length ? others.join(',') : 'all', about: `#${t.number}`, ...(root ? { replyTo: root.id } : {}) });
+    if ((!text.trim() && !attach.any) || attach.busy) return;
+    const err = c.act({ name: 'postNote', text: attach.compose(text), to: others.length ? others.join(',') : 'all', about: `#${t.number}`, ...(root ? { replyTo: root.id } : {}) });
     if (err) setError(err);
-    else { setText(''); setError(''); }
+    else { setText(''); setError(''); attach.clear(); }
   };
   return (
     <Block icon="notes" title="Talk" count={msgs.length || undefined}>
@@ -304,9 +304,9 @@ function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
           <textarea id={`talk-${t.number}`} className="text-field" rows={2} value={text} maxLength={4000} onPaste={attach.onPaste} onChange={(e) => { setText(e.target.value); setError(''); }}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); }}
             placeholder={others.length ? `Message ${andList(others.map(firstName))}` : 'Message the team about this task'} />
-          <button className="btn small" type="submit" disabled={!text.trim() || attach.busy}>Send</button>
+          <button className="btn small" type="submit" disabled={(!text.trim() && !attach.any) || attach.busy}>Send</button>
           {attach.button}
-          <Attached text={text} />
+          {attach.previews}
         </form>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -1379,13 +1379,13 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
-  const attach = useAttach((token) => setText((v) => withImage(v, token)), setError, c.live);
+  const attach = useAttach(setError, c.live);
   const send = (e?: FormEvent) => {
     e?.preventDefault();
-    if (!text.trim() || attach.busy) return;
-    const err = c.act({ name: 'postNote', text, to: 'all', replyTo: n.id }, undefined, { quiet: true });
+    if ((!text.trim() && !attach.any) || attach.busy) return;
+    const err = c.act({ name: 'postNote', text: attach.compose(text), to: 'all', replyTo: n.id }, undefined, { quiet: true });
     if (err) setError(err);
-    else { setText(''); setError(''); }
+    else { setText(''); setError(''); attach.clear(); }
   };
   const people = [...new Set([n.who, ...replies.map((r) => r.who)])];
   const msgs = [n, ...replies];
@@ -1428,9 +1428,9 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
             <textarea ref={box} className="text-field" rows={1} value={text} placeholder={`Reply to ${people.filter((l) => l !== ME).map((l) => firstName(l)).join(', ') || 'the thread'}`} aria-label="Reply" aria-invalid={!!error}
               onPaste={attach.onPaste} onChange={(e) => { setText(e.target.value); setError(''); }}
               onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(); }} />
-            <button className="btn small" type="submit" disabled={!text.trim() || attach.busy}>Send</button>
+            <button className="btn small" type="submit" disabled={(!text.trim() && !attach.any) || attach.busy}>Send</button>
             {attach.button}
-            <Attached text={text} />
+            {attach.previews}
             {error && <p className="form-error" role="alert">{error}</p>}
           </form>
         )}
@@ -1447,12 +1447,12 @@ export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<C
   const [about, setAbout] = useState(start.about || '');
   const [error, setError] = useState('');
   const task = c.tasks.find((t) => `#${t.number}` === about);
-  const attach = useAttach((token) => setText((v) => withImage(v, token)), setError, c.live);
+  const attach = useAttach(setError, c.live);
   const post = (e: FormEvent) => {
     e.preventDefault();
     if (attach.busy) return;
-    if (!text.trim()) { setError('Write the note first.'); return; }
-    const err = c.act({ name: 'postNote', text, to, ...(about ? { about } : {}) });
+    if (!text.trim() && !attach.any) { setError('Write the note first.'); return; }
+    const err = c.act({ name: 'postNote', text: attach.compose(text), to, ...(about ? { about } : {}) });
     if (err) setError(err);
     else onClose();
   };
@@ -1470,7 +1470,7 @@ export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<C
         {attach.button}
         <span className="spacer" />
         <button className="btn-quiet small" type="button" onClick={onClose}>Cancel</button>
-        <button className="btn small" type="submit" disabled={!text.trim() || attach.busy}>{start.ask ? 'Send' : 'Post note'}</button>
+        <button className="btn small" type="submit" disabled={(!text.trim() && !attach.any) || attach.busy}>{start.ask ? 'Send' : 'Post note'}</button>
       </>}>
       <div className="note-controls task-card-row">
         <div className="labelled"><span>To <Req /></span><Select label="To" value={to} options={toOptions} onChange={setTo} multi /></div>
@@ -1479,7 +1479,7 @@ export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<C
       <label className="labelled"><span>Note <Req /></span>
         <textarea className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={5} autoFocus aria-label="Note" aria-invalid={!!error} onPaste={attach.onPaste}
           placeholder={start.ask ? 'What should change, and why? The first line is the title.' : 'The first line is the title.'} /></label>
-      <Attached text={text} />
+      {attach.previews}
       <p className="task-card-note">The whole team can see every note. People in To also get a GitHub notification.</p>
       {error && <p className="form-error" role="alert">{error}</p>}
     </ModalCard>

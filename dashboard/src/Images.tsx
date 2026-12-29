@@ -19,15 +19,17 @@ export function Rich({ text }: { text: string }) {
   })}</>;
 }
 
-/** Paste and "Add image" for a message box. `add` puts the finished token into the box's text. */
-export function useAttach(add: (token: string) => void, setError: (e: string) => void, on: boolean) {
+/** Paste and "Add image" for a message box. Attached pictures sit beside the text, never in it: `compose` adds their
+ * tokens to the message as it is sent. */
+export function useAttach(setError: (e: string) => void, on: boolean) {
   const [busy, setBusy] = useState(false);
+  const [ids, setIds] = useState<string[]>([]);
   const input = useRef<HTMLInputElement>(null);
   const enabled = on && HOSTED;
   const send = async (file: File) => {
     if (file.size > MAX_BYTES) { setError('That image is over 5 MB.'); return; }
     setBusy(true); setError('');
-    try { add(`[image:${await uploadImage(file)}]`); }
+    try { const id = await uploadImage(file); setIds((v) => [...v, id]); }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
@@ -44,14 +46,16 @@ export function useAttach(add: (token: string) => void, setError: (e: string) =>
       <button type="button" className="link-btn attach" disabled={busy} onClick={() => input.current?.click()}>{busy ? 'Uploading…' : 'Add image'}</button>
     </>
   ) : null;
-  return { onPaste, button, busy };
-}
-
-/** The box's text with a token added on its own line. */
-export const withImage = (text: string, token: string) => `${text}${text && !text.endsWith('\n') ? '\n' : ''}${token}`;
-
-/** Small previews of what is attached, under the box. */
-export function Attached({ text }: { text: string }) {
-  const tokens = text.match(TOKEN);
-  return tokens && HOSTED ? <div className="attached"><Rich text={tokens.join('')} /></div> : null;
+  const previews = ids.length ? (
+    <div className="attached">
+      {ids.map((id) => (
+        <span key={id} className="attached-one">
+          <img src={imageSrc(id)} alt="Attached image" />
+          <button type="button" className="link-btn quiet" onClick={() => setIds((v) => v.filter((x) => x !== id))}>Remove</button>
+        </span>
+      ))}
+    </div>
+  ) : null;
+  const compose = (text: string) => [text.trim(), ...ids.map((id) => `[image:${id}]`)].filter(Boolean).join('\n');
+  return { onPaste, button, previews, busy, any: ids.length > 0, compose, clear: () => setIds([]) };
 }
