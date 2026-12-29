@@ -45,15 +45,24 @@ const ROUTES: [string, RegExp][] = [
   ['GET', /^git\/ref\/heads\/[\w./-]+$/],
   ['POST', /^git\/refs$/],
   ['POST', /^pulls$/],
+  // Removing crew from a repo (remove.ts): crew's own files, on a crew-remove-* branch only, then its labels.
+  ['GET', /^contents\/(\.github\/(workflows\/crew-check\.yml|pull_request_template\.md|ISSUE_TEMPLATE\/task\.md)|AGENTS\.md|CLAUDE\.md|\.claude\/settings\.json|docs\/(contract|decisions|notes|plan)\.md|crew\.json)\?ref=crew-remove-[a-z0-9-]+$/],
+  ['PUT', /^contents\/(AGENTS\.md|CLAUDE\.md|\.claude\/settings\.json)$/],
+  ['DELETE', /^contents\/(\.github\/(workflows\/crew-check\.yml|pull_request_template\.md|ISSUE_TEMPLATE\/task\.md)|AGENTS\.md|CLAUDE\.md|\.claude\/settings\.json|docs\/(contract|decisions|notes|plan)\.md|crew\.json)$/],
+  ['GET', /^labels\?per_page=100$/],
+  ['DELETE', /^labels\/(doing|paused|area%3Ashared|crew%3A(unreviewed|review|board)|priority%3A(urgent|high|low))$/],
 ];
-/** A new branch or pull request is only ever crew's own crew-plan-*, crew-settings-* or crew-release-* branch. */
-const PLAN_BRANCH = /^crew-(plan|settings|release)-[a-z0-9-]{1,60}$/;
+/** A new branch or pull request is only ever crew's own crew-plan-*, crew-settings-* or crew-release-* or crew-remove-* branch. */
+const PLAN_BRANCH = /^crew-(plan|settings|release|remove)-[a-z0-9-]{1,60}$/;
 const RELEASE_BRANCH = /^crew-release-v\d+-\d+-\d+$/;
+const REMOVE_BRANCH = /^crew-remove-[a-z0-9-]{1,60}$/;
 const VERSION_FILE = /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json$/;
 const MERGE_KEYS = ['sha', 'merge_method', 'commit_title'];
 const RELEASE_KEYS = ['tag_name', 'target_commitish', 'name', 'generate_release_notes'];
 const bodyOk = (method: string, path: string, body: any) =>
-  method === 'POST' && path === 'git/refs' ? typeof body?.ref === 'string' && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, '')) && body.ref.startsWith('refs/heads/')
+  // Deleting a file, or editing the shared ones, only ever happens on a removal branch: never on main.
+  (method === 'DELETE' && path.startsWith('contents/')) || (method === 'PUT' && /^contents\/(AGENTS\.md|CLAUDE\.md|\.claude\/settings\.json)$/.test(path)) ? typeof body?.branch === 'string' && REMOVE_BRANCH.test(body.branch)
+  : method === 'POST' && path === 'git/refs' ? typeof body?.ref === 'string' && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, '')) && body.ref.startsWith('refs/heads/')
     : method === 'POST' && path === 'pulls' ? typeof body?.head === 'string' && PLAN_BRANCH.test(body.head)
       // The plan and crew.json: on main, or on their own crew-plan-* / crew-settings-* branch; never on another crew
       // branch (a release branch, someone's plan), and only a plain branch name.
@@ -69,7 +78,7 @@ const bodyOk = (method: string, path: string, body: any) =>
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
 export const allowed = (method: string, path: string, body?: unknown) => ROUTES.some(([m, re]) => m === method && re.test(path)) && bodyOk(method, path, body);
 /** Going live touches crew's own releases: never any other repo, whatever a page or a bug asks for. */
-export const releaseRoute = (path: string, body?: any) => path === 'releases' || /^pulls(\/\d+(\/files)?)?(\?|$)/.test(path) || /^pulls\/\d+\/merge$/.test(path) || /^commits\/[0-9a-f]{40}\//.test(path) || VERSION_FILE.test(path.replace(/\?.*$/, ''))
+export const releaseRoute = (path: string, body?: any) => path === 'releases' || /^pulls(\/\d+(\/files)?(\?|$)|\?)/.test(path) || /^pulls\/\d+\/merge$/.test(path) || /^commits\/[0-9a-f]{40}\//.test(path) || VERSION_FILE.test(path.replace(/\?.*$/, ''))
   || (path === 'git/refs' && /^refs\/heads\/crew-release-/.test(String(body?.ref))) || (path === 'pulls' && /^crew-release-/.test(String(body?.head)));
 export const CREW_REPO = { owner: 'Musaburke', name: 'crew' };
 const crewRepo = (r: Repo) => r.owner.toLowerCase() === CREW_REPO.owner.toLowerCase() && r.name.toLowerCase() === CREW_REPO.name.toLowerCase();
