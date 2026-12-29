@@ -145,7 +145,9 @@ export function addCollaborators(cfg, list) {
   if (!logins.length) return cfg;
   const live = new Set(logins.map((l) => l.toLowerCase()));
   if (list.whole) cfg.people = cfg.people.filter((p) => live.has(String(p.github || '').toLowerCase()));
-  for (const l of logins) if (!personByLogin(cfg, l)) cfg.people.push({ name: l, github: l });
+  // Someone who took themselves off the team (crew.json's `left`) stays off, write access or not.
+  const gone = new Set((Array.isArray(cfg.left) ? cfg.left : []).map((l) => String(l).toLowerCase()));
+  for (const l of logins) if (!gone.has(l.toLowerCase()) && !personByLogin(cfg, l)) cfg.people.push({ name: l, github: l });
   return cfg;
 }
 

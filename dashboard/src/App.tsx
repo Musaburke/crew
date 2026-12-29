@@ -1,3 +1,4 @@
+import { RepoPicker } from './RepoPicker';
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useModal } from './useModal';
@@ -16,7 +17,7 @@ import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
-import { applied, boardChanged, currentRepo, goLive, HOSTED, loadRepos, loadSnapshot, readSince, sendAction, subscribe, type Repos } from './api';
+import { applied, boardChanged, currentRepo, goLive, HOSTED, loadSnapshot, readSince, sendAction, subscribe } from './api';
 import { Avatar, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, setMe, smooth } from './shared';
 import { Profile } from './Profile';
 
@@ -75,39 +76,6 @@ export function Live() {
       <main className="loading" aria-live="polite">
         <Logo size={34} />
         {error ? <><h1>The dashboard couldn’t load</h1><p>{error}</p><div className="loading-actions"><button type="button" className="btn small" onClick={() => location.reload()}>Try again</button>{HOSTED && <a className="btn-quiet small" href="/app?pick">Pick another repo</a>}</div></> : <p>Loading your team from GitHub…</p>}
-      </main>
-    </>
-  );
-}
-
-/** Hosted page: choose which repo to open. Only repos the crew App is installed on, that this person can see. */
-function RepoPicker() {
-  const [data, setData] = useState<Repos | null>(null);
-  const [error, setError] = useState('');
-  useEffect(() => { loadRepos().then(setData).catch((e: Error) => setError(e.message)); }, []);
-  const now = currentRepo();
-  return (
-    <>
-      <Fence mode="low" />
-      <main className="loading repo-pick" aria-live="polite">
-        <Logo size={34} />
-        {error ? <><h1>Couldn’t load your repos</h1><p>{error}</p><button type="button" className="btn small" onClick={() => location.reload()}>Try again</button></>
-          : !data ? <p>Finding your repos…</p>
-          : <>
-            <h1>{data.repos.length ? 'Pick a repo' : 'No repos yet'}</h1>
-            <p>{data.repos.length ? `Signed in as ${data.login}. These are the repos crew is installed on that you can see.` : `Signed in as ${data.login}. A repo admin installs crew on the team’s repo once; then it shows here for everyone on it.`}</p>
-            {data.repos.length > 0 && (
-              <ul className="repo-list">
-                {data.repos.map((r) => {
-                  const full = `${r.owner}/${r.name}`;
-                  return <li key={full}><a href={`/app?repo=${encodeURIComponent(full)}`} aria-current={full === now ? 'true' : undefined}><span className="repo-owner">{r.owner} /</span> <b>{r.name}</b>{r.private && <span className="sample">private</span>}</a></li>;
-                })}
-              </ul>
-            )}
-            <div className="loading-actions">
-              <a className={data.repos.length ? 'btn-quiet small' : 'btn small'} href={data.install}>Install crew on a repo</a>
-            </div>
-          </>}
       </main>
     </>
   );
