@@ -5,8 +5,8 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { git, repoRoot, loadConfig, areaOf, toPosix, guardMode, myPerson, readCache, writeCache, relativeTime } from './lib.mjs';
-import { commonDir, liveChats, noteEdit } from './chats.mjs';
+import { git, repoRoot, loadConfig, areaOf, toPosix, guardMode, myPerson, readCache, writeCache, relativeTime, isSolo, issueFromBranch, clean } from './lib.mjs';
+import { commonDir, liveChats, noteEdit, claimTask, touchClaims } from './chats.mjs';
 
 export function decide(input, ctx) {
   const { branch, cfg, rel, mode, mine } = ctx;
@@ -418,7 +418,26 @@ function judge(input, root, skip) {
   const asks = out?.asked || (out?.overlap && `${branch}:${out.overlap}`);
   if (asks) writeCache(root, 'overlap-asked.json', { keys: [...asked, asks].slice(-200) });
   if (rel && out?.hookSpecificOutput?.permissionDecision !== 'deny') noteEdit(root, input.session_id, { rel, branch }, { gitDir });
-  return out;
+  return isSolo(cfg) ? soloClaim(input, root, { cfg, branch, rel, gitDir, asked, out }) : out;
+}
+
+/** Solo mode: an edit on a task's branch claims that task for this chat. When another live chat has it, the first such
+ * edit asks. It only ever adds a question: whatever the guard already said stands. */
+function soloClaim(input, root, { cfg, branch, rel, gitDir, asked, out }) {
+  const id = input.session_id;
+  const said = out?.hookSpecificOutput?.permissionDecision;
+  touchClaims(root, id, { gitDir });
+  const n = issueFromBranch(branch);
+  if (!id || !rel || !n || said === 'deny' || branch === cfg.mainBranch) return out;
+  const title = (readCache(root, 'status.json')?.people || []).find((p) => p.issue?.number === n)?.issue.title;
+  const c = claimTask(root, id, { number: n, title, branch }, { gitDir });
+  const mode = guardMode(root);
+  const key = `claim:${n}:${c.by?.id}:${id}`;
+  if (c.ok || !c.by || mode === 'off' || said || asked.has(key)) return out;
+  writeCache(root, 'overlap-asked.json', { keys: [...(readCache(root, 'overlap-asked.json')?.keys || []), key].slice(-200) });
+  const why = `another of your chats has task #${n}${c.by.title ? ` ${clean(c.by.title, 80)}` : ''}, which this branch is for. Two chats on one task overwrite each other: pick another task, or go on only if that chat is finished.`;
+  if (mode === 'warn') return { ...(out || {}), warn: out?.warn ? `${out.warn} Also, ${why}` : why };
+  return { ...(out || {}), hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why}` } };
 }
 
 /** The repo folder an edit is judged in: the session's own, or, for a file in another worktree of the same repo, that

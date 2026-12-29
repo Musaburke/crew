@@ -2,6 +2,13 @@
 
 Newest first. One entry per decision: date, who, what, why. Claude adds to this when finishing a task.
 
+## 2026-12-29: Solo mode: one person's chats claim tasks from each other
+- **Who:** Musa (grill, 22 Dec), built by Claude overnight
+- **What:** crew.json `"mode": "solo"` (#139); left out, or anything else, means team. Setup asks "team or solo". In solo, `crew start` first claims the task for that chat in `<shared .git>/crew/claims/<issue>.json`, and a second chat is refused, also when it would only resume. An edit on a task's branch claims that task too, and the guard asks once when another live chat has it. A claim ends with the chat, on pause or merge, or after 45 minutes without a tool call. Solo has no review, no collaborators joining, no version comment, no "since you were last here" digest. `crew idea` saves or lists issues labelled `idea`. Notes stay in `docs/notes.md`. Solo setup changes no settings file: the status line is only offered.
+- **Why:** GitHub sees one login, so two chats of one person looked like one and the second simply resumed the first one's task. The claim is made before anything changes on GitHub or in git, under a lock, and a claim that can't be saved is refused rather than allowed. Team repos never make or read a claim; tests check that.
+- **Cost:** the session-start text on the same sample board is 1,583 characters (about 400 tokens) in solo, against 2,904 for a team's first chat of the day and 1,838 after that. The hooks add no text unless there is something to say.
+- **Limit:** claims are per clone on one computer. Two clones, or a second computer, don't see each other's. Files a shell command writes don't claim or ask. The guard asks once: after a yes, or with the guard on warn or off, the second chat can go on editing that branch. Only `crew start` is a hard stop.
+
 ## 2026-12-22: Task order uses GitHub's own "blocked by" links
 - **Who:** built on the replay branch, for Musa to confirm
 - **What:** A free task with an open blocker leaves Up next for its own "Waiting on another task" list. `crew start` stops on it unless given `--ok-blocked`. In a plan file, `"after": ["title"]` makes the links. When the links can't be read, nothing counts as blocked.
@@ -82,6 +89,11 @@ Newest first. One entry per decision: date, who, what, why. Claude adds to this 
 - **Who:**
 - **What:**
 - **Why:** -->
+
+## 2026-12-29: Hide or remove a repo from the repo screen (#153)
+
+- **What:** Hide is kept in the browser, per GitHub login, and changes nothing on GitHub. Remove depends on what GitHub says at that moment (checked in the Worker on every request). A repo admin (GitHub `ADMIN`, not maintain, not a crew lead), or someone who is the whole team, deletes crew: a `crew-remove-*` pull request takes out crew.json, the crew check, crew's part of AGENTS.md, CLAUDE.md and .claude/settings.json, and templates still exactly as setup wrote them. The team's docs stay unless "also delete board, notes, labels" is ticked; then the board is closed and crew's labels deleted straight away. Anyone else leaves: their login goes in crew.json `left`, so write access doesn't add them back.
+- **Why:** Deleting files should be something a person reads and merges. Without `left`, a collaborator who removed themselves would be on the team again at once.
 
 ## 2026-12-29: A waiting review shows until reviewed, and is said once per chat
 - **Who:** Musa (overnight run, #150)

@@ -1,9 +1,9 @@
 // Collects what everyone is doing from GitHub and git, finds clashes, and renders it as text.
 // Used by the session-start hook, the status line (through the cache), /crew:status and the CLI.
 import { spawnSync } from 'node:child_process';
-import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, addCollaborators, FENCE_START, FENCE_END } from './lib.mjs';
+import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, addCollaborators, isSolo, FENCE_START, FENCE_END } from './lib.mjs';
 import { readUnread } from './notes.mjs';
-import { liveChats } from './chats.mjs';
+import { chatMap } from './chats.mjs';
 
 const LIMIT = 100;
 const PR_FIELDS = 'number,title,author,headRefName,isDraft,files,reviewRequests,reviewDecision,reviews,statusCheckRollup,updatedAt,url,labels,body';
@@ -249,7 +249,7 @@ export async function collect(root, { fetch = true } = {}) {
   status.main = main;
   status.repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
   if (!status.me) return status;
-  await refreshCollaborators(root, status.repo, cfg);
+  if (isSolo(cfg)) status.mode = 'solo'; else await refreshCollaborators(root, status.repo, cfg);
 
   const [prs, doing, free, unreviewed, merged, unread, waits] = await Promise.all([
     gh(['pr', 'list', '--state', 'open', '--limit', String(LIMIT), '--json', PR_FIELDS], root, 20000),
@@ -372,8 +372,8 @@ export function render(s, { max = 9000, chat = process.env.CLAUDE_CODE_SESSION_I
   const T = [];
   const urgent = urgentItems(s);
   if (urgent.length) { T.push('### Needs you'); for (const u of urgent) T.push(`- ${told.has(u.key) ? u.quiet || u.text : u.text}`); T.push(''); }
-  T.push('### Who is on what');
-  if (!s.people.length) T.push('- Nobody has work in progress.');
+  T.push(s.mode === 'solo' ? '### In progress' : '### Who is on what');
+  if (!s.people.length) T.push(s.mode === 'solo' ? '- Nothing.' : '- Nobody has work in progress.');
   const seen = new Set();
   for (const p of s.people) {
     if (p.shared && p.issue && seen.has(p.issue.number)) continue;
@@ -389,11 +389,13 @@ export function render(s, { max = 9000, chat = process.env.CLAUDE_CODE_SESSION_I
     T.push('', '### Your other chats on this computer');
     for (const c of mine.slice(0, 5)) {
       const files = Object.keys(c.files);
-      T.push(`- On ${t(c.branch) || 'no branch'}, last edit ${relativeTime(c.at)}: ${files.slice(0, 4).map((f) => clean(f, 120)).join(', ')}${files.length > 4 ? ` (+${files.length - 4} more)` : ''}`);
+      const tasks = (c.tasks || []).map((x) => `#${x.number}${x.title ? ` ${t(x.title)}` : ''}`).join(', ');
+      if (!files.length) T.push(`- ${tasks} on ${t(c.branch) || 'a new branch'}, last active ${relativeTime(c.at)}, no file changed yet`);
+      else T.push(`- ${tasks ? `${tasks}, on` : 'On'} ${t(c.branch) || 'no branch'}, last edit ${relativeTime(c.at)}: ${files.slice(0, 4).map((f) => clean(f, 120)).join(', ')}${files.length > 4 ? ` (+${files.length - 4} more)` : ''}`);
     }
   }
   if (s.upNext.length) {
-    T.push('', '### Up next (nobody on these)');
+    T.push('', s.mode === 'solo' ? '### Up next' : '### Up next (nobody on these)');
     for (const i of s.upNext.slice(0, 5)) T.push(`- #${i.number} ${t(i.title)}${i.labels.length ? ` [${i.labels.map((l) => clean(l.replace(/^priority:/, ''), 30)).join(', ')}]` : ''}`);
   }
   if (s.waiting?.length) {
@@ -532,7 +534,7 @@ export async function digest(root, sinceIso) {
 }
 
 /** The person's chats at work in this repo now. Read fresh each time, never from the cache. */
-export const chatsHere = (root) => { try { return liveChats(root); } catch { return []; } };
+export const chatsHere = (root) => { try { return chatMap(root); } catch { return []; } };
 
 export function cached(root) {
   return readCache(root, 'status.json');

@@ -2,6 +2,7 @@
 // - crew's local server: the address carries a one-time key (?k=...), kept for this tab only.
 // - the hosted page (Cloudflare Worker): signed in with GitHub through an encrypted cookie; the repo comes from ?repo=.
 import type { ActionInput } from '../../core/actions';
+import type { RemovePlan, RemoveResult } from '../../core/remove';
 import type { Snapshot } from '../../core/types';
 
 /** The key comes once in the address crew opens (?k=...), is kept for this tab only, and leaves the address. */
@@ -30,7 +31,7 @@ export function currentRepo(): string {
 export const signInHref = (repo = currentRepo()) => `/auth/login${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`;
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const repo = HOSTED ? currentRepo() : '';
+  const repo = HOSTED && !/[?&]repo=/.test(path) ? currentRepo() : '';
   const url = repo ? `${path}${path.includes('?') ? '&' : '?'}repo=${encodeURIComponent(repo)}` : path;
   let res: Response;
   try {
@@ -98,6 +99,10 @@ export const loadPlanVersion = (sha: string) => call<{ text: string }>(`/api/pla
 /** Hosted only: the repos this person can open (the crew App is installed on them), and where to install it. */
 export type Repos = { login: string; repos: { owner: string; name: string; private: boolean }[]; install: string };
 export const loadRepos = () => call<Repos>('/api/repos');
+// The repo screen names the repo it acts on: it isn't the one the page is showing.
+const forRepo = (repo: string) => `/api/remove?repo=${encodeURIComponent(repo)}`;
+export const loadRemovePlan = (repo: string) => call<RemovePlan>(forRepo(repo));
+export const sendRemove = (repo: string, body: { mode: string; confirm: string; extras: boolean }) => call<RemoveResult>(forRepo(repo), { method: 'POST', body: JSON.stringify(body) });
 export async function signOut() {
   await fetch('/auth/logout', { method: 'POST', headers: { 'x-crew': '1' }, credentials: 'same-origin' }).catch(() => {});
   sessionStorage.removeItem('crew:repo');

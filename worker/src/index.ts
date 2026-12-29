@@ -3,6 +3,7 @@
 // see repos they can already see on GitHub, and only where the App is installed.
 // Nothing is stored on the server: the tokens live in an encrypted, HttpOnly cookie in the person's own browser.
 import { github, readSnapshot, perform, parseAction, GitHubError, planHistory, planAt, cleanTag } from '../../core/server';
+import { removeCrew, removePlan } from '../../core/remove';
 import { seal, unseal, type Session } from './session';
 import { appJwt } from './jwt';
 import { snapCache, remember } from './cache';
@@ -166,6 +167,17 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     if (!repo) return json({ error: 'Pick a repo first.' }, 400, extra);
     // Every call runs as the person, with their own token: GitHub itself decides what they may see and change.
     const gh = github(token, repo, (u, i) => fetch(u, i));
+    // The repo screen's Remove: what this person may do (GET), then do it (POST). Permission is read from GitHub both times.
+    if (url.pathname === '/api/remove' && req.method === 'GET') return json(await removePlan(gh, repo), 200, extra);
+    if (url.pathname === '/api/remove' && req.method === 'POST') {
+      const raw = await readCapped(req.body, 1024);
+      let body: any = null;
+      try { body = JSON.parse(new TextDecoder().decode(raw!)); } catch { /* not understood, below */ }
+      if (typeof body?.mode !== 'string') return json({ ok: false, error: 'That change wasn’t understood.' }, 400, extra);
+      const out = await removeCrew(gh, repo, { mode: body.mode, confirm: typeof body.confirm === 'string' ? body.confirm : '', extras: body.extras === true });
+      snaps.drop(`${await hash(token)}:${repo.owner}/${repo.name}`.toLowerCase());
+      return json(out, 200, extra);
+    }
     const key = `${await hash(token)}:${repo.owner}/${repo.name}`.toLowerCase();
     // "Anything changed?": a 304 from GitHub when nothing has, which costs nothing. The page reads the whole board only on a yes.
     if (url.pathname === '/api/changed' && req.method === 'GET') return json(await gh.changed!(cleanTag(url.searchParams.get('etag'))), 200, extra);
