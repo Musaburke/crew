@@ -1028,6 +1028,19 @@ for (const w of [1440, 390, 700]) {
   await ctx.close();
 }
 
+// --- long titles ---
+for (const w of [1440, 390]) {
+  const { page, ctx } = await fresh('#tasks', '', w);
+  const b = page.locator('#task-12 .row-main b');
+  await b.evaluate((el) => { el.firstChild.textContent = `#12 ${'A very long task name that keeps going '.repeat(5)}${'unbroken'.repeat(20)}`; });
+  const cut = () => b.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  check(`long title ${w}: one line when closed`, await cut());
+  await page.click('#task-12 .task-toggle');
+  check(`long title ${w}: whole title when open`, !(await cut()));
+  check(`long title ${w}: no sideways scroll`, !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)));
+  await ctx.close();
+}
+
 await browser.close();
 server.kill();
 console.log(`\n${pass} passed, ${fail} failed`);
