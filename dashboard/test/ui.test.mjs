@@ -423,6 +423,10 @@ for (const w of [1440, 390, 700]) {
   check('look: an outside click closes the menu', (await page.locator('.picker').count()) === 0);
   await page.reload(); await page.waitForTimeout(500);
   check('look: kept after a reload', await page.evaluate(() => document.documentElement.dataset.mode === 'light' && !document.querySelector('.fence')));
+  await page.evaluate(() => { location.hash = '#tasks'; });
+  await page.locator('.task-toggle').first().hover(); await page.waitForTimeout(300);
+  check('look: a hovered task title stays dark in light mode', await page.locator('.task-toggle .row-main b').first().evaluate((el) => getComputedStyle(el).color.match(/\d+/g).slice(0, 3).every((n) => Number(n) < 60)));
+  await page.evaluate(() => { location.hash = '#overview'; });
   await page.evaluate(() => localStorage.removeItem('crew:look')); await page.reload(); await page.waitForTimeout(500);
   const steps = async () => page.locator('.setup-list li').count();
   const before = await steps();

@@ -556,7 +556,7 @@ textarea.text-field { height: auto; min-height: 96px; padding: 14px 16px; resize
 .task.open { background: rgb(var(--tint) / 0.025); }
 .task-line { display: flex; align-items: center; gap: 12px; padding: 10px 6px; }
 .task-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 4px; border: 0; border-radius: 10px; background: none; color: inherit; text-align: left; cursor: pointer; }
-.task-toggle:hover .row-main b { color: #fff; }
+.task-toggle:hover .row-main b { color: light-dark(#000000, #ffffff); }
 /* Open: the whole title, however long. */
 .task.open .row-main b { overflow: visible; overflow-wrap: anywhere; white-space: normal; }
 .task-toggle:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
