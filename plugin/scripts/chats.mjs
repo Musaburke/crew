@@ -128,16 +128,21 @@ export function touchClaims(root, id, { gitDir, now = Date.now() } = {}) {
   }
 }
 
-/** Let go of this chat's claims: all of them, or one task. */
+/** The id a plain terminal claims with: new every time, since nothing tells two terminals apart. */
+export const terminalId = () => `terminal-${process.pid}-${Date.now()}`;
+
+/** Let go of this chat's claims: all of them, or one task. With no chat id (a plain terminal) and a task, that task's
+ * claim goes if a terminal made it, never a chat's. */
 export function releaseClaims(root, id, number) {
   try {
     const dir = claimsDir(root);
-    if (!id || !dir || !fs.existsSync(dir)) return;
+    if ((!id && !number) || !dir || !fs.existsSync(dir)) return;
     withClaims(root, undefined, () => {
       for (const name of fs.readdirSync(dir)) {
         if (!/^\d+\.json$/.test(name) || (number && name !== `${number}.json`)) continue;
         const f = path.join(dir, name);
-        if (parseJson(fs.readFileSync(f, 'utf8'))?.id === id) fs.rmSync(f, { force: true });
+        const by = String(parseJson(fs.readFileSync(f, 'utf8'))?.id || '');
+        if (id ? by === id : by.startsWith('terminal-')) fs.rmSync(f, { force: true });
       }
     });
   } catch {}

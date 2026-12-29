@@ -2,7 +2,7 @@
 
 Things the rest of the team's Claudes should know: API quirks, rate limits, env vars, setup steps, odd bugs. Newest first, with the date.
 
-- **2026-12-29 · Solo claims:** a claim's age is its file's modified time, so keeping it alive never recreates a released one. `crew start` without `CLAUDE_CODE_SESSION_ID` (a plain terminal) counts as a new chat every time: running it again within 45 minutes needs `--take-over`.
+- **2026-12-29 · Solo claims:** a claim's age is its file's modified time, so keeping it alive never recreates a released one. `crew start` without `CLAUDE_CODE_SESSION_ID` (a plain terminal) counts as a new chat every time: running it again within 45 minutes needs `--take-over`, unless `pause` came first.
 - **2026-12-22 · Own chats:** each chat that edits a file has one small file in `<shared .git>/crew/chats`, written by the guard and removed by the SessionEnd hook or after 45 minutes without an edit. Only edits through Claude's file tools are seen, not files a shell command writes. `crew start` knows which chat is asking from `CLAUDE_CODE_SESSION_ID`; without it, it skips the check.
 - **2026-12-13 · Hosted dashboard tests:** the 8 audit findings are now normal tests in `worker/test/audit-findings.test.ts` (no more `CREW_AUDIT=1`). Webhook tests that check the 25 MB size cap must send an `x-hub-signature-256` header, because an unsigned request is now refused with 401 before its body is read. `/api/installed` is capped at 30 fresh lookups a minute per Worker instance; a test that asks about many made-up repos will start getting 429 after 30.
 - **2026-12-15 · Guard tests:** the bug tests from #125 now run every time. No test is skipped any more: `git switch -c x && git commit` is allowed since 2026-12-22.

@@ -121,6 +121,17 @@ test('solo: a claim goes when the chat ends, pauses, fails to start or falls qui
   assert.deepEqual(holders(r), []);
 });
 
+test('solo: a plain terminal can pause and resume its own task, and never releases a chat\'s', { skip }, () => {
+  const r = repo('terminal');
+  assert.equal(crew(r, '', ['start', '5']).code, 0);
+  assert.equal(crew(r, '', ['pause'], []).code, 0);
+  assert.deepEqual(holders(r), []);
+  const back = crew(r, 'A', ['start', '5'], MINE);
+  assert.equal(back.code, 0, back.out);
+  crew(r, '', ['pause'], []);
+  assert.deepEqual(holders(r), ['5:A']);
+});
+
 test('solo guard: an edit on a task branch claims it; another chat is asked once; reading claims nothing', { skip }, () => {
   const r = repo('guard');
   g(r, 'switch', '-qc', 'me/5-x');

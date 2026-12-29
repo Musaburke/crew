@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, clean } from './lib.mjs';
-import { commonDir, claimTask, releaseClaims } from './chats.mjs';
+import { commonDir, claimTask, releaseClaims, terminalId } from './chats.mjs';
 import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf, chatsHere, readWaits, waitWords } from './status.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -116,7 +116,7 @@ const commands = {
       claimTask(root, chatId, { number: n, title: issue.title, branch, root: dir }, { force: true });
       settled = true;
     };
-    const chatId = chat || `terminal-${process.pid}-${Date.now()}`;
+    const chatId = chat || terminalId();
     let settled = false;
     if (isSolo(cfg)) {
       const c = claimTask(root, chatId, { number: n, title: issue.title, apart }, { alone: !apart && !flag('same-folder'), force: flag('take-over') });
@@ -562,7 +562,7 @@ const commands = {
       if (!pushed.ok) fail(`${main} is protected and pushing the crew-setup branch failed too: ${pushed.err}`);
       sh('git', ['switch', 'crew-setup'], root);
       const pr = sh('gh', ['pr', 'create', '--title', 'Set up crew', '--body', `${n ? `Closes #${n}\n\n` : ''}Adds crew.json, team docs, PR and issue templates and the crew PR check.`, '--base', main, '--head', 'crew-setup', '--label', 'area:shared'], root);
-      how = `${main} is protected, so the setup is a pull request: ${pr.ok ? pr.out : `(could not open it: ${pr.err})`}. It needs one approval and a merge.`;
+      how = `${main} is protected, so the setup is a pull request: ${pr.ok ? pr.out : `(could not open it: ${pr.err})`}. ${solo ? 'Merge it once its checks pass.' : 'It needs one approval and a merge.'}`;
     }
     const cfg = loadConfig(root);
     if (solo) say(`crew is set up in ${repo}, for you alone (solo).
