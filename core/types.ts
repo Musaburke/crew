@@ -23,7 +23,7 @@ export interface Person {
 export interface Clash { a: string; b: string; file: string }
 export interface Commit { message: string; when: string }
 export interface Detail { body: string; commits: Commit[]; checks: { name: string; state: Checks }[] }
-export interface PR { number: number; title: string; by: string; draft: boolean; checks: Checks; review: 'approved' | 'waiting' | 'changes'; reviewer: string | null }
+export interface PR { number: number; title: string; by: string; draft: boolean; checks: Checks; review: 'approved' | 'waiting' | 'changes'; reviewer: string | null; reviewers?: string[] }
 /** A pull request that is finished: merged, or closed without merging. */
 export interface DonePR { number: number; title: string; by: string; merged: boolean; when: string; mergedBy?: string }
 export interface Activity { who: string; kind: 'commit' | 'pr' | 'note' | 'handoff' | 'task'; text: string; ago: number }
