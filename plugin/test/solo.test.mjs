@@ -94,6 +94,9 @@ test('solo: two chats never start different tasks in one folder', { skip }, asyn
   const got = await Promise.all([crewLater(r, 'A', ['start', '5']), crewLater(r, 'B', ['start', '6'])]);
   assert.deepEqual(got.map((x) => x.code).sort(), [0, 3], got.map((x) => x.out).join('\n---\n'));
   assert.match(got.find((x) => x.code === 3).out, /--worktree/);
+  // The very same task in the same folder: taken, not "use a worktree".
+  const n = liveClaims(r)[0].number;
+  assert.match(crew(r, 'C', ['start', String(n)]).out, new RegExp(`Another of your chats has #${n} `));
   assert.equal(holders(r).length, 1);
 });
 

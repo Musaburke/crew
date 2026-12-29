@@ -104,7 +104,7 @@ const commands = {
     // Starting here switches the branch of this folder. If another of the person's chats is at work in it, that chat's
     // next edits would land on this new branch. Only checked when crew knows which chat is asking.
     const chat = process.env.CLAUDE_CODE_SESSION_ID;
-    const busy = !apart && !flag('same-folder') && chat ? chatsHere(root).find((c) => c.id !== chat && c.root === root) : null;
+    const busy = !apart && !flag('same-folder') && chat ? chatsHere(root).find((c) => c.id !== chat && c.root === root && !c.tasks?.some((x) => x.number === n)) : null; // the same task: the claim below says so
     if (busy) fail(`Another of your chats is working in this folder on ${busy.branch || 'no branch'} (${Object.keys(busy.files).length ? `last edit ${relativeTime(busy.at)}: ${Object.keys(busy.files).slice(0, 3).join(', ')}` : `last active ${relativeTime(busy.at)}, task ${busy.tasks.map((x) => `#${x.number}`).join(', ')}`}). Starting #${n} here would switch the branch under it.\nRun start ${n} --worktree to give this task a folder of its own. If that chat is finished, run it again with --same-folder.`, 3);
     let carried = false;
     const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root) || fail(`Could not read issue #${n}.`);
