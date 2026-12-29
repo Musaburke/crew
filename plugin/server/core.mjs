@@ -25,11 +25,17 @@ var ROUTES = [
 	["PUT", /^pulls\/\d{1,9}\/merge$/],
 	["GET", /^git\/ref\/heads\/[\w./-]+$/],
 	["POST", /^git\/refs$/],
-	["POST", /^pulls$/]
+	["POST", /^pulls$/],
+	["GET", /^contents\/(\.github\/(workflows\/crew-check\.yml|pull_request_template\.md|ISSUE_TEMPLATE\/task\.md)|AGENTS\.md|CLAUDE\.md|\.claude\/settings\.json|docs\/(contract|decisions|notes|plan)\.md|crew\.json)\?ref=crew-remove-[a-z0-9-]+$/],
+	["PUT", /^contents\/(AGENTS\.md|CLAUDE\.md|\.claude\/settings\.json)$/],
+	["DELETE", /^contents\/(\.github\/(workflows\/crew-check\.yml|pull_request_template\.md|ISSUE_TEMPLATE\/task\.md)|AGENTS\.md|CLAUDE\.md|\.claude\/settings\.json|docs\/(contract|decisions|notes|plan)\.md|crew\.json)$/],
+	["GET", /^labels\?per_page=100$/],
+	["DELETE", /^labels\/(doing|paused|area%3Ashared|crew%3A(unreviewed|review|board)|priority%3A(urgent|high|low))$/]
 ];
-/** A new branch or pull request is only ever crew's own crew-plan-*, crew-settings-* or crew-release-* branch. */
-var PLAN_BRANCH = /^crew-(plan|settings|release)-[a-z0-9-]{1,60}$/;
+/** A new branch or pull request is only ever crew's own crew-plan-*, crew-settings-* or crew-release-* or crew-remove-* branch. */
+var PLAN_BRANCH = /^crew-(plan|settings|release|remove)-[a-z0-9-]{1,60}$/;
 var RELEASE_BRANCH = /^crew-release-v\d+-\d+-\d+$/;
+var REMOVE_BRANCH = /^crew-remove-[a-z0-9-]{1,60}$/;
 var VERSION_FILE = /^contents\/(plugin\/\.claude-plugin\/plugin|package)\.json$/;
 var MERGE_KEYS = [
 	"sha",
@@ -42,11 +48,11 @@ var RELEASE_KEYS = [
 	"name",
 	"generate_release_notes"
 ];
-var bodyOk = (method, path, body) => method === "POST" && path === "git/refs" ? typeof body?.ref === "string" && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, "")) && body.ref.startsWith("refs/heads/") : method === "POST" && path === "pulls" ? typeof body?.head === "string" && PLAN_BRANCH.test(body.head) : method === "PUT" && (path === "contents/docs/plan.md" || path === "contents/crew.json") ? typeof body?.branch === "string" && /^[\w.-]+(\/[\w.-]+)*$/.test(body.branch) && body.branch.length <= 100 && !/\.\.|(^|\/)\.|\.lock$|\/$/.test(body.branch) && (path === "contents/docs/plan.md" ? /^crew-plan-/.test(body.branch) || !/^crew-/.test(body.branch) : /^crew-settings-/.test(body.branch) || !/^crew-/.test(body.branch)) : method === "PUT" && VERSION_FILE.test(path) ? typeof body?.branch === "string" && RELEASE_BRANCH.test(body.branch) : method === "PUT" && /^pulls\/\d+\/merge$/.test(path) ? Boolean(body) && Object.keys(body).every((k) => MERGE_KEYS.includes(k)) && /^[0-9a-f]{40}$/.test(body.sha) && body.merge_method === "squash" && /^Release v\d+\.\d+\.\d+ \(#\d+\)$/.test(String(body.commit_title)) : method === "POST" && path === "releases" ? Boolean(body) && Object.keys(body).every((k) => RELEASE_KEYS.includes(k)) && /^v\d+\.\d+\.\d+$/.test(body.tag_name) && body.name === body.tag_name && /^[0-9a-f]{40}$/.test(body.target_commitish) && body.generate_release_notes === true : true;
+var bodyOk = (method, path, body) => method === "DELETE" && path.startsWith("contents/") || method === "PUT" && /^contents\/(AGENTS\.md|CLAUDE\.md|\.claude\/settings\.json)$/.test(path) ? typeof body?.branch === "string" && REMOVE_BRANCH.test(body.branch) : method === "POST" && path === "git/refs" ? typeof body?.ref === "string" && PLAN_BRANCH.test(body.ref.replace(/^refs\/heads\//, "")) && body.ref.startsWith("refs/heads/") : method === "POST" && path === "pulls" ? typeof body?.head === "string" && PLAN_BRANCH.test(body.head) : method === "PUT" && (path === "contents/docs/plan.md" || path === "contents/crew.json") ? typeof body?.branch === "string" && /^[\w.-]+(\/[\w.-]+)*$/.test(body.branch) && body.branch.length <= 100 && !/\.\.|(^|\/)\.|\.lock$|\/$/.test(body.branch) && (path === "contents/docs/plan.md" ? /^crew-plan-/.test(body.branch) || !/^crew-/.test(body.branch) : /^crew-settings-/.test(body.branch) || !/^crew-/.test(body.branch)) : method === "PUT" && VERSION_FILE.test(path) ? typeof body?.branch === "string" && RELEASE_BRANCH.test(body.branch) : method === "PUT" && /^pulls\/\d+\/merge$/.test(path) ? Boolean(body) && Object.keys(body).every((k) => MERGE_KEYS.includes(k)) && /^[0-9a-f]{40}$/.test(body.sha) && body.merge_method === "squash" && /^Release v\d+\.\d+\.\d+ \(#\d+\)$/.test(String(body.commit_title)) : method === "POST" && path === "releases" ? Boolean(body) && Object.keys(body).every((k) => RELEASE_KEYS.includes(k)) && /^v\d+\.\d+\.\d+$/.test(body.tag_name) && body.name === body.tag_name && /^[0-9a-f]{40}$/.test(body.target_commitish) && body.generate_release_notes === true : true;
 /** Is this REST call allowed? Paths are relative to the repo ("issues/12"). */
 var allowed = (method, path, body) => ROUTES.some(([m, re]) => m === method && re.test(path)) && bodyOk(method, path, body);
 /** Going live touches crew's own releases: never any other repo, whatever a page or a bug asks for. */
-var releaseRoute = (path, body) => path === "releases" || /^pulls(\/\d+(\/files)?)?(\?|$)/.test(path) || /^pulls\/\d+\/merge$/.test(path) || /^commits\/[0-9a-f]{40}\//.test(path) || VERSION_FILE.test(path.replace(/\?.*$/, "")) || path === "git/refs" && /^refs\/heads\/crew-release-/.test(String(body?.ref)) || path === "pulls" && /^crew-release-/.test(String(body?.head));
+var releaseRoute = (path, body) => path === "releases" || /^pulls(\/\d+(\/files)?(\?|$)|\?)/.test(path) || /^pulls\/\d+\/merge$/.test(path) || /^commits\/[0-9a-f]{40}\//.test(path) || VERSION_FILE.test(path.replace(/\?.*$/, "")) || path === "git/refs" && /^refs\/heads\/crew-release-/.test(String(body?.ref)) || path === "pulls" && /^crew-release-/.test(String(body?.head));
 var CREW_REPO$1 = {
 	owner: "Musaburke",
 	name: "crew"
@@ -1900,7 +1906,7 @@ var QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = fa
       number title isDraft headRefName body createdAt updatedAt
       author { login }
       reviewDecision
-      reviewRequests(first: 5) { nodes { requestedReviewer { ... on User { login } } } }
+      reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
       files(first: 60) { nodes { path } }
       commits(last: 5) { nodes { commit { messageHeadline committedDate statusCheckRollup { state contexts(first: 20) { nodes {
         __typename ... on CheckRun { name conclusion status } ... on StatusContext { context state }
@@ -1955,10 +1961,12 @@ function parseConfig(text) {
 			area: p.area
 		}));
 		const leads = Array.isArray(c.leads) ? c.leads.filter((l) => typeof l === "string") : void 0;
+		const left = Array.isArray(c.left) ? c.left.filter((l) => typeof l === "string") : void 0;
 		return {
 			mainBranch: typeof c.mainBranch === "string" ? c.mainBranch : "main",
-			people,
+			people: left ? people.filter((p) => !left.some((l) => l.toLowerCase() === p.github.toLowerCase())) : people,
 			leads,
+			...left ? { left } : {},
 			staleDays: Number(c.staleDays) > 0 ? Number(c.staleDays) : 2
 		};
 	} catch {
@@ -1978,9 +1986,10 @@ function withCollaborators(cfg, collaborators) {
 	].includes(e?.permission) && typeof e.node?.login === "string" && /^[A-Za-z0-9-]{1,39}$/.test(e.node.login)).map((e) => e.node.login);
 	if (!writers.length) return cfg;
 	const live = new Set(writers.map(lower));
+	const gone = new Set((cfg.left || []).map(lower));
 	const whole = edges.length < 50;
 	const people = cfg.people.filter((p) => !whole || live.has(lower(p.github)));
-	for (const login of writers) if (!people.some((p) => lower(p.github) === lower(login))) people.push({
+	for (const login of writers) if (!gone.has(lower(login)) && !people.some((p) => lower(p.github) === lower(login))) people.push({
 		name: login,
 		github: login,
 		area: void 0
@@ -2340,7 +2349,8 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		const by = canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName)) : canon(p.author?.login) || p.author?.login || "?";
 		const last = p.commits?.nodes?.at(-1)?.commit;
 		const checks = checksOf(last?.statusCheckRollup);
-		const reviewer = canon(p.reviewRequests?.nodes?.map((n) => n.requestedReviewer?.login).find(Boolean)) || null;
+		const reviewers = (p.reviewRequests?.nodes || []).map((n) => canon(n.requestedReviewer?.login)).filter(Boolean);
+		const reviewer = reviewers[0] || null;
 		const review = p.reviewDecision === "APPROVED" ? "approved" : p.reviewDecision === "CHANGES_REQUESTED" ? "changes" : "waiting";
 		prs.push({
 			number: p.number,
@@ -2349,7 +2359,8 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			draft: p.isDraft,
 			checks,
 			review,
-			reviewer
+			reviewer,
+			reviewers
 		});
 		activity.push({
 			who: by,

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parseJson, repoRoot, loadConfig, readCache, writeCache, git, run, issueFromBranch, onceEver, isSolo, FENCE_END } from './lib.mjs';
 import { markSessionStart, flushLater, noteVersion, scratchFile } from './notes.mjs';
 import { refresh, render, digest, urgentItems, chatsHere } from './status.mjs';
-import { markSeen } from './nudge.mjs';
+import { markSeen, saidIn } from './nudge.mjs';
 
 /** What Claude should know about crew, in as few words as possible. The user may never read the README. */
 function tips(main, scratch) {
@@ -122,7 +122,8 @@ async function main() {
   const onTask = issueFromBranch(git(['branch', '--show-current'], { cwd: root }) || '');
   const rel = onTask ? path.relative(root, scratchFile(root)).replace(/\\/g, '/') : '';
   const rules = (isSolo(cfg) ? soloTips : tips)(cfg.mainBranch, rel.startsWith('..') ? scratchFile(root) : rel);
-  const status = render(s, { max: LIMIT - rules.length - 4, chat: input.session_id, chats: chatsHere(root) });
+  const told = saidIn(readCache(root, 'notified.json'), urgentItems(s), input.session_id); // a resumed or compacted chat
+  const status = render(s, { max: LIMIT - rules.length - 4, chat: input.session_id, chats: chatsHere(root), told });
   let out = `${ready}${rules}\n\n${status}`;
   const away = !seen || Date.now() - seen > 6 * 3600000 || new Date(seen).toDateString() !== new Date().toDateString();
   // Solo skips the digest and the team offers: it is all the user's own work, and every chat would pay for them.
@@ -134,7 +135,7 @@ async function main() {
   out += hi;
   if (s.me && !isSolo(cfg) && input.source !== 'compact') out += await firstTimes(root, cfg, s, seen);
   writeCache(root, 'seen.json', { at: Date.now(), prev: seen || null }); // prev: the visit before this one, for /crew:catchup
-  markSeen(root, urgentItems(s)); // shown here, so the mid-session alerts will not repeat them
+  markSeen(root, urgentItems(s), input.session_id); // shown here, so the mid-session alerts will not repeat them
   process.stdout.write(out);
   // Keep the status line's stable copy in step with this plugin version.
   try {

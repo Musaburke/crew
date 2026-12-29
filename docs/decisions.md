@@ -89,3 +89,13 @@ Newest first. One entry per decision: date, who, what, why. Claude adds to this 
 - **Who:**
 - **What:**
 - **Why:** -->
+
+## 2026-12-29: Hide or remove a repo from the repo screen (#153)
+
+- **What:** Hide is kept in the browser, per GitHub login, and changes nothing on GitHub. Remove depends on what GitHub says at that moment (checked in the Worker on every request). A repo admin (GitHub `ADMIN`, not maintain, not a crew lead), or someone who is the whole team, deletes crew: a `crew-remove-*` pull request takes out crew.json, the crew check, crew's part of AGENTS.md, CLAUDE.md and .claude/settings.json, and templates still exactly as setup wrote them. The team's docs stay unless "also delete board, notes, labels" is ticked; then the board is closed and crew's labels deleted straight away. Anyone else leaves: their login goes in crew.json `left`, so write access doesn't add them back.
+- **Why:** Deleting files should be something a person reads and merges. Without `left`, a collaborator who removed themselves would be on the team again at once.
+
+## 2026-12-29: A waiting review shows until reviewed, and is said once per chat
+- **Who:** Musa (overnight run, #150)
+- **What:** The dashboard shows a banner on every page and a count on Pull requests while a review is asked of you. Claude Code says it once in each chat (who, since when); the status line keeps a `●` marker. Drafts and `review: off` show nothing. No new emails or pushes. The snapshot's PR gained `reviewers` (everyone still asked; `reviewer` stays the first).
+- **Why:** Reviews were easy to miss, but repeated alerts are spam. In `notified.json`, a `chat:<id>|…` key is per chat and kept 30 days; other keys keep the 12 h rule.

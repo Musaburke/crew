@@ -117,7 +117,7 @@ test('planned files and clashes', () => {
 test('status line', () => {
   assert.equal(line(null), 'crew · loading…');
   const s = { me: 'musa', branch: 'musa/12-x', guard: 'ask', behind: 2, people: [{ login: 'musa', name: 'Musa', issue: { number: 12 } }, { login: 'sami', name: 'Sami', issue: { number: 14 }, state: 'stale' }], clashes: [{ kind: 'files', files: ['src/lib/types.ts'] }], reviewsForMe: [{}], ready: [], unreviewed: [] };
-  assert.equal(line(s), 'crew · you #12 · Sami #14 (stale) · ⚠ clash types.ts · 1 review for you · main +2 · guard ask');
+  assert.equal(line(s), 'crew · you #12 · ● 1 review for you · Sami #14 (stale) · ⚠ clash types.ts · main +2 · guard ask');
 });
 
 test('secrets', () => {
@@ -176,7 +176,7 @@ test('alerts: keys, next step, never repeated', async () => {
   const first = fresh(items, {});
   assert.equal(first.out.length, 4);
   assert.equal(fresh(items, first.notified).out.length, 0); // second message: silent
-  assert.equal(fresh(items, first.notified, Date.now() + 13 * 3600000).out.length, 4); // still open after 12 h: once more
+  assert.equal(fresh(items, first.notified, Date.now() + 13 * 3600000).out.length, 3); // still open after 12 h: once more, except the review (once per chat)
   assert.match(nextStep({ ...s, branch: 'main', upNext: [{ number: 7 }, { number: 8 }] }), /free to pick up: #7, #8/);
   assert.match(nextStep({ ...s, branch: 'main', people: [{ login: 'm', state: 'paused', issue: { number: 2 } }] }), /your #2 is paused: offer to carry on with it/);
   assert.equal(nextStep(s), null);
@@ -509,4 +509,22 @@ test('noteVersion: queued once per version, again after a week, never without a 
   assert.equal(noteVersion(r, null, '2.0.0'), false);
   assert.equal(noteVersion(r, 'me', undefined), false);
   fs.rmSync(r, { recursive: true, force: true });
+});
+
+test('a waiting review is said once in each chat, with who and since when', async () => {
+  const { fresh, saidIn } = await import('../scripts/nudge.mjs');
+  const { urgentItems, render, askedAt } = await import('../scripts/status.mjs');
+  const since = new Date(Date.now() - 3 * 3600000).toISOString();
+  const s = { me: 'm', main: 'main', branch: 'm/1-x', repo: 'o/r', behind: 0, guard: 'ask', problems: [], people: [], upNext: [], reviewsForMe: [{ number: 4, title: 'T', by: 'Jon', since }] };
+  const items = urgentItems(s);
+  assert.match(items[0].text, /Jon is waiting for your review of PR #4 .*\(asked 3/);
+  const a = fresh(items, {}, Date.now(), 'chat-a');
+  assert.equal(a.out.length, 1);
+  assert.equal(fresh(items, a.notified, Date.now() + 13 * 3600000, 'chat-a').out.length, 0); // same chat, next day: silent
+  assert.equal(fresh(items, a.notified, Date.now(), 'chat-b').out.length, 1); // a new chat hears it
+  assert.match(render(s, { chat: 'chat-a', told: saidIn(a.notified, items, 'chat-a') }), /Already told in this chat/);
+  assert.doesNotMatch(render(s, { chat: 'chat-b', told: saidIn(a.notified, items, 'chat-b') }), /Already told/);
+  const ev = (login, createdAt) => ({ createdAt, requestedReviewer: { login } });
+  assert.equal(askedAt([ev('M', '2026-01-01'), ev('x', '2026-03-01'), ev('m', '2026-02-01')], 'm'), '2026-02-01');
+  assert.equal(askedAt(undefined, 'm'), null);
 });

@@ -15,6 +15,8 @@ export interface CrewConfig {
   mainBranch: string;
   people: { name: string; github: string; area?: string | string[] }[];
   leads?: string[];
+  /** Collaborators who took themselves off the crew team: having write access doesn't put them back. */
+  left?: string[];
   staleDays: number;
 }
 /** What the server needs to write safely: each issue exactly as GitHub has it now. */
@@ -77,7 +79,7 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boo
       number title isDraft headRefName body createdAt updatedAt
       author { login }
       reviewDecision
-      reviewRequests(first: 5) { nodes { requestedReviewer { ... on User { login } } } }
+      reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
       files(first: 60) { nodes { path } }
       commits(last: 5) { nodes { commit { messageHeadline committedDate statusCheckRollup { state contexts(first: 20) { nodes {
         __typename ... on CheckRun { name conclusion status } ... on StatusContext { context state }
@@ -123,7 +125,8 @@ export function parseConfig(text: string | null | undefined): CrewConfig | null 
     const people = c.people.filter((p: any) => p && typeof p.github === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(p.github))
       .map((p: any) => ({ name: typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 40) : p.github, github: p.github, area: p.area }));
     const leads = Array.isArray(c.leads) ? c.leads.filter((l: unknown) => typeof l === 'string') : undefined;
-    return { mainBranch: typeof c.mainBranch === 'string' ? c.mainBranch : 'main', people, leads, staleDays: Number(c.staleDays) > 0 ? Number(c.staleDays) : 2 };
+    const left = Array.isArray(c.left) ? c.left.filter((l: unknown) => typeof l === 'string') : undefined;
+    return { mainBranch: typeof c.mainBranch === 'string' ? c.mainBranch : 'main', people: left ? people.filter((p: any) => !left.some((l: string) => l.toLowerCase() === p.github.toLowerCase())) : people, leads, ...(left ? { left } : {}), staleDays: Number(c.staleDays) > 0 ? Number(c.staleDays) : 2 };
   } catch { return null; }
 }
 
@@ -136,9 +139,10 @@ export function withCollaborators(cfg: CrewConfig, collaborators: any): CrewConf
   const writers = edges.filter((e) => ['WRITE', 'MAINTAIN', 'ADMIN'].includes(e?.permission) && typeof e.node?.login === 'string' && /^[A-Za-z0-9-]{1,39}$/.test(e.node.login)).map((e) => e.node.login as string);
   if (!writers.length) return cfg;
   const live = new Set(writers.map(lower));
+  const gone = new Set((cfg.left || []).map(lower));
   const whole = edges.length < 50;
   const people = cfg.people.filter((p) => !whole || live.has(lower(p.github)));
-  for (const login of writers) if (!people.some((p) => lower(p.github) === lower(login))) people.push({ name: login, github: login, area: undefined });
+  for (const login of writers) if (!gone.has(lower(login)) && !people.some((p) => lower(p.github) === lower(login))) people.push({ name: login, github: login, area: undefined });
   return { ...cfg, people };
 }
 
@@ -353,9 +357,10 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     const by = canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName))! : canon(p.author?.login) || p.author?.login || '?';
     const last = p.commits?.nodes?.at(-1)?.commit;
     const checks = checksOf(last?.statusCheckRollup);
-    const reviewer = canon(p.reviewRequests?.nodes?.map((n: any) => n.requestedReviewer?.login).find(Boolean)) || null;
+    const reviewers: string[] = (p.reviewRequests?.nodes || []).map((n: any) => canon(n.requestedReviewer?.login)).filter(Boolean);
+    const reviewer = reviewers[0] || null;
     const review = p.reviewDecision === 'APPROVED' ? 'approved' : p.reviewDecision === 'CHANGES_REQUESTED' ? 'changes' : 'waiting';
-    prs.push({ number: p.number, title: p.title, by, draft: p.isDraft, checks, review, reviewer });
+    prs.push({ number: p.number, title: p.title, by, draft: p.isDraft, checks, review, reviewer, reviewers });
     activity.push({ who: by, kind: 'pr', text: `opened PR #${p.number}, ${p.title}`, ago: minutesAgo(p.createdAt, now) });
     const person = people.get(lower(by));
     if (!person || person.pr) continue; // newest PR per person shows on their card
