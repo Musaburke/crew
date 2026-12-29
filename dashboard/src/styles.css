@@ -1284,6 +1284,8 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 @media (max-width: 900px) { .how-kinds .how-points { grid-template-columns: 1fr; } }
 .how-kinds .how-point { background: color-mix(in oklab, var(--ink) 4%, transparent); }
 
+:root[data-mode='light'] { --bad: #a03520; --ok: #22714a; }
+
 /* ======================= Overview ======================= */
 /* Everything here starts with ov-, so it never meets the older names (.card, .days, .key, .who). */
 .ov-hello { display: flex; justify-content: space-between; align-items: end; gap: 16px; flex-wrap: wrap; margin: 4px 0 26px; }
