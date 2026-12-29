@@ -1900,7 +1900,7 @@ var QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = fa
       number title isDraft headRefName body createdAt updatedAt
       author { login }
       reviewDecision
-      reviewRequests(first: 5) { nodes { requestedReviewer { ... on User { login } } } }
+      reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
       files(first: 60) { nodes { path } }
       commits(last: 5) { nodes { commit { messageHeadline committedDate statusCheckRollup { state contexts(first: 20) { nodes {
         __typename ... on CheckRun { name conclusion status } ... on StatusContext { context state }
@@ -2340,7 +2340,8 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		const by = canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName)) : canon(p.author?.login) || p.author?.login || "?";
 		const last = p.commits?.nodes?.at(-1)?.commit;
 		const checks = checksOf(last?.statusCheckRollup);
-		const reviewer = canon(p.reviewRequests?.nodes?.map((n) => n.requestedReviewer?.login).find(Boolean)) || null;
+		const reviewers = (p.reviewRequests?.nodes || []).map((n) => canon(n.requestedReviewer?.login)).filter(Boolean);
+		const reviewer = reviewers[0] || null;
 		const review = p.reviewDecision === "APPROVED" ? "approved" : p.reviewDecision === "CHANGES_REQUESTED" ? "changes" : "waiting";
 		prs.push({
 			number: p.number,
@@ -2349,7 +2350,8 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			draft: p.isDraft,
 			checks,
 			review,
-			reviewer
+			reviewer,
+			reviewers
 		});
 		activity.push({
 			who: by,

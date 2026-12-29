@@ -82,3 +82,8 @@ Newest first. One entry per decision: date, who, what, why. Claude adds to this 
 - **Who:**
 - **What:**
 - **Why:** -->
+
+## 2026-12-29: A waiting review shows until reviewed, and is said once per chat
+- **Who:** Musa (overnight run, #150)
+- **What:** The dashboard shows a banner on every page and a count on Pull requests while a review is asked of you. Claude Code says it once in each chat (who, since when); the status line keeps a `●` marker. Drafts and `review: off` show nothing. No new emails or pushes. The snapshot's PR gained `reviewers` (everyone still asked; `reviewer` stays the first).
+- **Why:** Reviews were easy to miss, but repeated alerts are spam. In `notified.json`, a `chat:<id>|…` key is per chat and kept 30 days; other keys keep the 12 h rule.
