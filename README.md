@@ -34,7 +34,7 @@ In Claude Code, in your repo:
 /plugin install crew@crew
 ```
 
-Then open a new chat. Claude asks **"Set up crew for this repo?"**. Say yes, and that is the setup:
+Then open a new chat. Claude asks whether to **set up crew for this repo**, for a team or just for your own chats (solo). Answer, and that is the setup:
 
 - crew writes `crew.json` (the team from the repo's collaborators, shared files and test commands from the code), `docs/`, PR and issue templates and the PR check, and commits them to `main` (a pull request instead if `main` is protected).
 - If you have no GitHub CLI signed in, you paste one code on GitHub and click **Authorize**. If the crew App isn't on the repo yet, its install page opens with the repo picked: click **Install**.
@@ -50,6 +50,10 @@ Needs git. Node 20+ is downloaded into your own folder if it's missing (no passw
 2. Open the repo folder in Claude Code. It asks whether to install the **crew** plugin (the repo asks for it): say yes. No prompt? Type `/plugin marketplace add Musaburke/crew`, then `/plugin install crew@crew`.
 3. Open a new chat. If crew needs you signed in to GitHub, Claude shows a code: paste it on the GitHub page that opens and click **Authorize**.
 4. That's it. The team dashboard opens by itself the first time. Tell Claude what you want to work on.
+
+### Solo: one person, several chats
+
+Working alone with several Claude chats? Pick solo. Each chat takes a task, and a second chat can't take or resume the same one while the first is active. A chat shows up only once it changes a file or takes a task. Ideas are GitHub issues labelled `idea` ("save this as an idea"), notes go in `docs/notes.md`, and the dashboard works as for a team. There is no review and there are no teammate steps, and setup changes none of your settings files. In `crew.json` it is `"mode": "solo"`. It covers the chats and worktrees of one clone on one computer.
 
 ## Using it
 

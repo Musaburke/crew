@@ -25,10 +25,13 @@ The clash check is the point. Never skip it.
 6. **Claim it.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" start <N>`. It makes the branch, pushes, opens a draft PR and labels the issue doing. For an issue already assigned to the user, it resumes instead.
    - Exit code 3 means a clash it found itself: go back to step 4.
    - Exit 3 with "Another of your chats is working in this folder": run `start <N> --worktree`. It gives the task a folder of its own beside this one and prints the path. Do all the work in that folder. Use `--same-folder` only when the user says the other chat is finished.
+   - Exit 3 with "Another of your chats has" (solo): that task is taken. Offer another one. Add `--take-over` only when the user says the other chat is finished.
    - Exit 3 with "waits for": another open task has to be done first. Say which one and offer a free task. Add `--ok-blocked` only when the user wants to start anyway.
    - "assigned to someone": never take it over unless the user says the owner agreed or it is stale and the user confirmed after commenting to them; then add `--take-over`. A lead (in crew.json leads, or a repo admin or maintainer) takes it over directly; anyone else gets exit 7, which means crew asked the owner on the issue instead. Tell the user that.
    - Exit 3 after the PR opened means a teammate started the same issue a moment earlier, and crew undid this claim. Say who has it and offer another issue.
 7. **Tell the user** in one line: you set it up as a task (issue and draft PR link), plus anything from the notes that matters here. Then do the work. Changes they had already made on the main branch come along to the task branch.
 8. **While working:** commit and push after each working step (`git push`), so the team sees progress. Stay inside the user's area; the guard asks before edits elsewhere.
+
+**Solo repo** (`"mode": "solo"` in crew.json): there are no teammates, so skip step 4's messages to others and the area check. An idea for later is not a task: `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" idea "<text>"`.
 
 Whenever you name an issue or pull request to the user, give its number and title ("#36 New collaborators join the team"), never the number alone.

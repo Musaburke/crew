@@ -7,8 +7,8 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
-import { run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir } from './lib.mjs';
-import { commonDir } from './chats.mjs';
+import { run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, clean } from './lib.mjs';
+import { commonDir, claimTask, releaseClaims, terminalId } from './chats.mjs';
 import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf, chatsHere, readWaits, waitWords } from './status.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -104,11 +104,27 @@ const commands = {
     // Starting here switches the branch of this folder. If another of the person's chats is at work in it, that chat's
     // next edits would land on this new branch. Only checked when crew knows which chat is asking.
     const chat = process.env.CLAUDE_CODE_SESSION_ID;
-    const busy = !apart && !flag('same-folder') && chat ? chatsHere(root).find((c) => c.id !== chat && c.root === root) : null;
-    if (busy) fail(`Another of your chats is working in this folder on ${busy.branch || 'no branch'} (last edit ${relativeTime(busy.at)}: ${Object.keys(busy.files).slice(0, 3).join(', ')}). Starting #${n} here would switch the branch under it.\nRun start ${n} --worktree to give this task a folder of its own. If that chat is finished, run it again with --same-folder.`, 3);
+    const busy = !apart && !flag('same-folder') && chat ? chatsHere(root).find((c) => c.id !== chat && c.root === root && !c.tasks?.some((x) => x.number === n)) : null; // the same task: the claim below says so
+    if (busy) fail(`Another of your chats is working in this folder on ${busy.branch || 'no branch'} (${Object.keys(busy.files).length ? `last edit ${relativeTime(busy.at)}: ${Object.keys(busy.files).slice(0, 3).join(', ')}` : `last active ${relativeTime(busy.at)}, task ${busy.tasks.map((x) => `#${x.number}`).join(', ')}`}). Starting #${n} here would switch the branch under it.\nRun start ${n} --worktree to give this task a folder of its own. If that chat is finished, run it again with --same-folder.`, 3);
     let carried = false;
     const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root) || fail(`Could not read issue #${n}.`);
     if (issue.state !== 'OPEN') fail(`#${n} is ${issue.state.toLowerCase()}.`);
+    // Solo: GitHub sees one person, so the claim between their chats is made here, before anything changes.
+    // Without a chat id (a plain terminal) every start counts as someone else, so two of them never share a task.
+    const settle = (branch, dir) => {
+      if (!isSolo(cfg)) return;
+      claimTask(root, chatId, { number: n, title: issue.title, branch, root: dir }, { force: true });
+      settled = true;
+    };
+    const chatId = chat || terminalId();
+    let settled = false;
+    if (isSolo(cfg)) {
+      const c = claimTask(root, chatId, { number: n, title: issue.title, apart }, { alone: !apart && !flag('same-folder'), force: flag('take-over') });
+      if (!c.ok && !c.by) fail(`Could not check whether another of your chats has #${n}, so nothing was started. Run start ${n} again.`, 3);
+      if (!c.ok && c.folder) fail(`Another of your chats is starting #${c.by.number} ${c.by.title} in this folder. Run start ${n} --worktree to give this task a folder of its own.`, 3);
+      if (!c.ok) fail(`Another of your chats has #${n} ${issue.title}${c.by.branch ? ` (on ${c.by.branch}, in ${c.by.root}` : ' (starting it now'}, last active ${relativeTime(c.by.at)}). Pick another task. Only if the user says that chat is finished: start ${n} --take-over.`, 3);
+      if (c.fresh) process.on('exit', () => { if (!settled) releaseClaims(root, chatId, n); });
+    }
     // An idea isn't a task yet: a lead decides. A lead starting one makes it a task (the idea label goes).
     if ((issue.labels || []).some((l) => (l.name || l) === 'idea')) {
       if (!isLead(root)) fail(`#${n} is still an idea, not a task. A lead turns it into a task first (Ideas in the dashboard, "Make it a task"). Back it there with a 👍 meanwhile.`);
@@ -135,11 +151,19 @@ const commands = {
       if (branch) {
         if (apart) fail(`#${n} is already yours, on ${branch}. --worktree is only for a new task. For a folder of its own: git worktree add <folder> ${branch}`);
         sh('git', ['fetch', 'origin'], root);
+        // A task started with --worktree has a folder of its own: carry on there.
+        const own = isSolo(cfg) ? worktreeFor(root, branch) : null;
+        if (own && own !== root) {
+          settle(branch, own);
+          sh('gh', ['issue', 'edit', String(n), '--remove-label', 'paused', '--add-label', 'doing'], root);
+          return say(`#${n} ${issue.title} has a folder of its own: ${own} (${branch}${pr ? `, PR #${pr.number}` : ''}). Work only in that folder from now on.`);
+        }
         const sw = sh('git', ['switch', branch], root);
         if (!sw.ok) fail(sw.err);
         sh('git', ['pull', '--ff-only'], root);
         const m = sh('git', ['merge', '--no-edit', `origin/${main}`], root);
         sh('gh', ['issue', 'edit', String(n), '--remove-label', 'paused', '--add-label', 'doing'], root);
+        settle(branch, root);
         say(`Resumed #${n} ${issue.title} on ${branch}${pr ? ` (PR #${pr.number})` : ''}.`);
         if (!m.ok) say(`Merging the latest ${main} hit conflicts. Resolve them before going on:\n${m.out}`);
         const notes = ghJson(['issue', 'view', String(n), '--json', 'comments'], root)?.comments || [];
@@ -238,8 +262,25 @@ const commands = {
         fail(`${nameOf(cfg, lost.owner)} started #${n} a moment before you (PR #${lost.number}), so crew undid your claim: your draft PR is closed and you are unassigned. Your branch ${branch} is still on your computer. Pick another task, or talk to ${nameOf(cfg, lost.owner)}.`, 3);
       }
     }
+    settle(branch, dir);
     say(`Started #${n} ${issue.title}\n- Branch: ${branch}${exists ? ' (reused from an earlier try)' : ''}\n- Draft PR: ${pr.ok ? pr.out : `not opened (${pr.err})`}${carried0 ? `\n- Your uncommitted changes from ${main} came along to this branch.` : ''}${apart ? `\n- Folder: ${dir}\n- Work only in that folder from now on (cd there, and use its paths for every edit). It is a fresh checkout: install packages first if the project needs them. After the merge: git worktree remove "${dir}"` : ''}`);
     await refresh(root, { fetch: false });
+  },
+
+  /** Ideas: issues labelled idea. With words: add one. Without: list them. */
+  async idea() {
+    need(root);
+    const title = pos.join(' ').trim();
+    if (!title) {
+      const list = ghJson(['issue', 'list', '--state', 'open', '--label', 'idea', '--limit', '30', '--json', 'number,title'], root) || fail('Could not read the ideas from GitHub.');
+      return say(list.length ? list.map((i) => `- #${i.number} ${clean(i.title)}`).join('\n') : 'No ideas yet.');
+    }
+    const hits = findSecretsInText(title);
+    if (hits.length) fail(`Not saved: possible secret in it (${hits.map((h) => h.kind).join(', ')}).`, 8);
+    sh('gh', ['label', 'create', 'idea', '--color', 'c9b8f0', '--description', 'An idea, not a task yet', '--force'], root);
+    const r = sh('gh', ['issue', 'create', '--title', title, '--label', 'idea', '--body', ''], root);
+    if (!r.ok) fail(`Could not save the idea: ${r.err}`);
+    say(`Idea saved: ${r.out}. Starting it (crew start) turns it into a task.`);
   },
 
   /** Push, mark paused, and leave a handover note on the issue. */
@@ -261,6 +302,7 @@ const commands = {
       sh('gh', ['issue', 'edit', String(n), '--remove-label', 'doing', '--add-label', 'paused'], root);
       if (note) sh('gh', ['issue', 'comment', String(n), '--body', `Paused.\n\n${note}`], root);
     }
+    if (n && isSolo(cfg)) releaseClaims(root, process.env.CLAUDE_CODE_SESSION_ID, n);
     say(`Paused${n ? ` #${n}` : ''}. Pushed ${branch}.${note ? ' Handover note posted.' : ''} To carry on later, just ask to resume${n ? ` #${n}` : ' it'}.`);
   },
 
@@ -350,6 +392,7 @@ const commands = {
     if (unreviewed) sh('gh', ['pr', 'comment', String(pr.number), '--body', 'Merged without review (urgent). Please review it after the fact; remove the crew:unreviewed label once done.'], root);
     const issue = issueOfPr(pr);
     if (issue) sh('gh', ['issue', 'edit', String(issue), '--remove-label', 'doing', '--remove-label', 'paused'], root);
+    if (issue && isSolo(cfg)) releaseClaims(root, process.env.CLAUDE_CODE_SESSION_ID, issue);
     const stay = flag('no-switch'); // Go live merges its version PR without moving the person off their own branch
     if (!stay) { sh('git', ['switch', cfg.mainBranch], root); sh('git', ['pull', '--ff-only'], root); }
     say(`Merged PR #${pr.number} ${pr.title}${unreviewed ? ' without review (flagged for everyone until reviewed)' : ''}. ${stay ? 'You stayed on your branch.' : `You are back on ${cfg.mainBranch}, up to date.`}\n${keepBranch ? `The branch ${pr.headRefName} was kept${dependents.length ? `, because ${dependents.map((d) => `PR #${d.number} ${d.title}`).join(' and ')} builds on it. Once ${dependents.length > 1 ? 'they move' : 'it moves'} onto ${cfg.mainBranch}, the branch can go` : ''}.` : `The branch ${pr.headRefName} was deleted on GitHub. Need it back? Open ${pr.url} and press Restore branch.`}`);
@@ -400,6 +443,7 @@ const commands = {
     const tpl = (rel) => fs.readFileSync(path.join(PLUGIN, 'templates', rel), 'utf8');
     const cfg = {
       $schema: 'https://raw.githubusercontent.com/Musaburke/crew/main/crew.schema.json',
+      ...(a.mode === 'solo' ? { mode: 'solo' } : {}),
       mainBranch: a.mainBranch || 'main',
       people: a.people || [],
       // Leads can hand out any task and change the plan in the dashboard. Everyone else changes their own work.
@@ -407,6 +451,7 @@ const commands = {
       areas: a.areas || {},
       shared: a.shared || [],
       commands: a.commands || {},
+      ...(a.mode === 'solo' ? { review: 'off' } : {}),
       staleDays: a.staleDays || 2,
       checks: { issue: true, area: Object.keys(a.areas || {}).length > 0, shared: true, secrets: true, tests: Boolean(a.commands?.test), ...(a.checks || {}) },
     };
@@ -420,16 +465,19 @@ const commands = {
     put('.github/workflows/crew-check.yml', pinTo(tpl('github/workflows/crew-check.yml'), VERSION));
 
     // AGENTS.md: the same rules for teammates who use another AI tool, or none.
-    const rules = tpl('AGENTS.md');
+    const solo = a.mode === 'solo';
+    const rules = tpl(solo ? 'AGENTS.solo.md' : 'AGENTS.md');
     const agents = path.join(root, 'AGENTS.md');
     if (!fs.existsSync(agents)) put('AGENTS.md', rules);
     else if (!fs.readFileSync(agents, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(agents, `\n${rules}`); written.push('AGENTS.md (crew section added)'); }
     const claudeMd = path.join(root, 'CLAUDE.md');
-    const pointer = '\n<!-- crew -->\nThis repo uses crew: read AGENTS.md (team rules) and docs/ before starting. Use crew\'s skills yourself to start, pause and finish work; the user never needs to type a crew command.\n';
+    const pointer = solo ? '\n<!-- crew -->\nThis repo uses crew in solo mode: read AGENTS.md before changing files. Use crew\'s skills yourself; the user never needs to type a crew command.\n' : '\n<!-- crew -->\nThis repo uses crew: read AGENTS.md (team rules) and docs/ before starting. Use crew\'s skills yourself to start, pause and finish work; the user never needs to type a crew command.\n';
     if (!fs.existsSync(claudeMd)) put('CLAUDE.md', `# CLAUDE.md\n${pointer}`);
     else if (!fs.readFileSync(claudeMd, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(claudeMd, pointer); written.push('CLAUDE.md (crew line added)'); }
 
-    // Project settings: teammates who open the repo in Claude Code get asked to install crew.
+    // Project settings: teammates who open the repo in Claude Code get asked to install crew. Solo has no teammates, so
+    // setup leaves every settings file alone.
+    if (!solo) {
     const sp = path.join(root, '.claude', 'settings.json');
     const settings = parseJson(fs.existsSync(sp) ? fs.readFileSync(sp, 'utf8') : '{}');
     if (!settings || typeof settings !== 'object') warnings.push('.claude/settings.json is not valid JSON, so setup left it alone: fix it and run setup again so teammates get asked to install crew.');
@@ -443,6 +491,7 @@ const commands = {
     fs.mkdirSync(path.dirname(sp), { recursive: true });
     fs.writeFileSync(sp, `${JSON.stringify(settings, null, 2)}\n`);
     written.push('.claude/settings.json');
+    }
     }
 
     // A typo in a GitHub login only shows up much later (no reviews, missing from status), so check now.
@@ -470,6 +519,7 @@ const commands = {
     if (!repo) fail('This repo has no GitHub remote yet. Put it on GitHub first (git remote add origin <url> and push), then set up crew.');
     const r = readiness();
     if (!r.ok) fail(`First:\n${r.problems.map((p) => `- ${p.text}${p.run ? ` run: ${p.run}` : ''}${p.manual ? ` the user types: ${p.manual}` : ''}`).join('\n')}\nThen run auto-setup again.`, 2);
+    const solo = flag('solo');
     undecline(repo);
     const info = parseJson(run('gh', ['api', `repos/${repo}`], { cwd: root, timeout: 15000 }));
     if (fs.existsSync(path.join(root, 'crew.json'))) {
@@ -487,10 +537,11 @@ const commands = {
     if (branch !== main) fail(`Switch to ${main} first (you are on ${branch || 'no branch'}), then run auto-setup again.`);
     if (git(['status', '--porcelain', '--untracked-files=no'], { cwd: root })) fail(`You have uncommitted changes on ${main}. Commit or stash them, then run auto-setup again.`);
     sh('git', ['pull', '--ff-only', 'origin', main], root);
-    const result = await commands.setup(defaultAnswers(root, repo, main));
-    try { if (!statuslineConf().installed) installStatusline(); } catch {}
+    const result = await commands.setup(solo ? soloAnswers(defaultAnswers(root, repo, main), myLogin(root)) : defaultAnswers(root, repo, main));
+    // The status line lives in the user's own settings: solo setup offers it instead of adding it.
+    if (!solo) try { if (!statuslineConf().installed) installStatusline(); } catch {}
     // Commit only what setup wrote, never anything else lying around.
-    const files = [...new Set([...result.written.map((f) => f.replace(/ \(.*\)$/, '')), ...SETUP_FILES])].filter((f) => fs.existsSync(path.join(root, f)));
+    const files = [...new Set([...result.written.map((f) => f.replace(/ \(.*\)$/, '')), ...SETUP_FILES])].filter((f) => !(solo && f.startsWith('.claude/')) && fs.existsSync(path.join(root, f)));
     sh('git', ['add', '--', ...files], root);
     const c = sh('git', ['commit', '-m', 'Set up crew', '-m', 'Adds crew.json, team docs, PR and issue templates and the crew PR check.'], root);
     if (!c.ok && !/nothing to commit/.test(c.out + c.err)) fail(`Setup wrote the files, but the commit failed: ${c.err || c.out}`);
@@ -511,10 +562,16 @@ const commands = {
       if (!pushed.ok) fail(`${main} is protected and pushing the crew-setup branch failed too: ${pushed.err}`);
       sh('git', ['switch', 'crew-setup'], root);
       const pr = sh('gh', ['pr', 'create', '--title', 'Set up crew', '--body', `${n ? `Closes #${n}\n\n` : ''}Adds crew.json, team docs, PR and issue templates and the crew PR check.`, '--base', main, '--head', 'crew-setup', '--label', 'area:shared'], root);
-      how = `${main} is protected, so the setup is a pull request: ${pr.ok ? pr.out : `(could not open it: ${pr.err})`}. It needs one approval and a merge.`;
+      how = `${main} is protected, so the setup is a pull request: ${pr.ok ? pr.out : `(could not open it: ${pr.err})`}. ${solo ? 'Merge it once its checks pass.' : 'It needs one approval and a merge.'}`;
     }
     const cfg = loadConfig(root);
-    say(`crew is set up in ${repo}.
+    if (solo) say(`crew is set up in ${repo}, for you alone (solo).
+- ${how}
+- Each of your chats takes a task, and a second chat can't take the same one. No reviews, no teammate steps.
+- Ideas are GitHub issues labelled idea; notes go in docs/notes.md.
+- Shared files (edits ask first): ${cfg.shared.join(', ')}.${Object.keys(cfg.commands).length ? `\n- finish runs: ${Object.values(cfg.commands).join(', ')}.` : ''}${result.warnings.length ? `\n- Note: ${result.warnings.join(' ')}` : ''}
+No settings file was changed.${statuslineConf().installed ? '' : ' Optional, only if the user says yes: a status line showing the current task, added to their own Claude settings with: crew statusline --install'}`);
+    else say(`crew is set up in ${repo}.
 - ${how}
 - Team: ${cfg.people.map((x) => x.name).join(', ') || 'just you for now'}${cfg.leads ? ` (leads: ${cfg.leads.map((l) => nameOf(cfg, l)).join(', ')})` : ''}. No areas: clashes are spotted from files alone.
 - Shared files (edits ask first): ${cfg.shared.join(', ')}.${Object.keys(cfg.commands).length ? `\n- finish runs: ${Object.values(cfg.commands).join(', ')}.` : ''}${result.warnings.length ? `\n- Note: ${result.warnings.join(' ')}` : ''}
@@ -959,6 +1016,7 @@ Commands:
   clash <issue>     would this issue clash with anyone's open work?
   start <issue>     claim it: branch, push, draft PR (or resume your own)
                     [--worktree] in a folder of its own, for a second chat at the same time
+  idea ["<text>"]   save an idea (an issue labelled idea), or list them
   pause [note]      push and leave a handover note (refuses to push secrets)
   finish            catch up with main, run checks, mark PR ready, ask for review
                     (asks before running new or changed crew.json commands: --trust-commands)
@@ -974,7 +1032,7 @@ Commands:
   labels            create crew's GitHub labels
   pin               point the team's PR check at this crew version
   login [--out]     sign in to GitHub: prints a code to paste in the browser (no gh needed)
-  auto-setup        set crew up here with no questions (after the user said yes)
+  auto-setup [--solo]  set crew up here (after the user said yes); --solo: for one person's own chats
   decline           crew stays off in this repo for you, and stops asking
   gh <args>         a GitHub CLI command, through gh if signed in, else crew's sign-in
   doctor [--fix-reviews]  check your setup (--fix-reviews: drop main's approval rule on a team of one)
@@ -1456,6 +1514,22 @@ export function defaultAnswers(r, repo, main = 'main', { collaborators, userName
     commands[name] = name === 'test' && pm === 'npm' ? 'npm test' : `${pm} run ${name}`;
   }
   return { mainBranch: main, people, leads, areas: {}, shared, commands, staleDays: 2 };
+}
+
+/** The same answers for one person working alone: just them, no review. */
+export function soloAnswers(a, me) {
+  const mine = a.people.filter((p) => me && p.github.toLowerCase() === me.toLowerCase());
+  return { ...a, mode: 'solo', people: mine.length ? mine : me ? [{ name: me, github: me }] : [], leads: me ? [me] : [] };
+}
+
+/** The folder a branch is checked out in, or null. */
+function worktreeFor(r, branch) {
+  let dir = null;
+  for (const l of (git(['worktree', 'list', '--porcelain'], { cwd: r }) || '').split('\n')) {
+    if (l.startsWith('worktree ')) dir = l.slice(9);
+    else if (l === `branch refs/heads/${branch}`) return dir && fs.existsSync(dir) ? dir : null;
+  }
+  return null;
 }
 
 /** Send whoever can install the crew App to its install page, with this repo picked. */
