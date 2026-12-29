@@ -66,7 +66,7 @@ function Bars({ bars }: { bars: Bar[] }) {
   const per = Math.max(1, Math.min(14, Math.round(40 / Math.max(1, groups.length))));
   if (!groups.length) return <div className="ov-bars" aria-hidden="true"><span>{Array.from({ length: 40 }, (_, k) => <i key={k} />)}</span></div>;
   return (
-    <div className="ov-bars" role="group" aria-label="One group of bars per task" onKeyDown={arrows({ side: 1, down: 1 })}>
+    <div className={groups.length <= 12 ? 'ov-bars few' : 'ov-bars'} role="group" aria-label="One group of bars per task" onKeyDown={arrows({ side: 1, down: 1 })}>
       {groups.map((b, i) => <span key={b.key} className={b.on ? 'on' : ''} {...tip(b.title, b.lines, i === 0)}>{Array.from({ length: per }, (_, k) => <i key={k} />)}</span>)}
     </div>
   );

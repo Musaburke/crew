@@ -389,6 +389,10 @@ for (const w of [1440, 390, 700]) {
   check('overview: away line in the sample team', ((await page.locator('.ov-hello p').textContent()) || '').startsWith('Since '));
   check('overview: 3 number cards', (await page.locator('.ov-stats .ov-box').count()) === 3);
   check('overview: one group of bars per task due this week', (await page.locator('.ov-stats .ov-box').first().locator('.ov-bars span').count()) === Number(await page.locator('.ov-num').first().textContent()));
+  check('overview: the gap between two tasks is clearly wider than between two bars', await page.locator('.ov-stats .ov-box').first().locator('.ov-bars').evaluate((el) => {
+    const [a, b] = [...el.children].map((g) => [...g.children].map((i) => i.getBoundingClientRect()));
+    return b[0].left - a[a.length - 1].right >= 1.8 * (a[1].left - a[0].right);
+  }));
   await page.locator('.ov-bars span').first().hover();
   check('overview: hovering a bar names its task', /^#\d+ /.test((await page.locator('.ov-tip b').textContent()) || ''));
   const squares = () => page.locator('.ov-squares i').evaluateAll((l) => l.map((x) => `${x.className}`).join());
