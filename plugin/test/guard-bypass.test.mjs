@@ -85,6 +85,11 @@ test('file commands behind env, command, sudo -u, if and do still count on main'
   all(onMain, 'allow', ['env A=1 ls', 'rsync a.txt /tmp/x', 'dd if=a.txt of=/dev/null', 'if true; then ls; fi']);
 });
 
+test('a branch name the shell works out counts as main when it says main', () => {
+  all(mine, 'deny', ["git push origin $'main'", 'git push origin $(echo main)', 'git push origin "$(echo main)"', 'git push origin HEAD:`echo main`', 'git push origin ${X:-main}', 'git push origin "HEAD:${X:-main}"']);
+  all(mine, 'allow', ['git push -u origin "$(git branch --show-current)"', 'git push origin $(git rev-parse --abbrev-ref HEAD)', 'git push origin "$BRANCH"', 'git push origin me/1-main-page', 'git push origin "${X:-me/1-main-page}"']);
+});
+
 test('text about a push is not a push', () => {
   all(mine, 'allow', ["cat > /tmp/notes.md <<'EOF'\nnever run git push origin main, it's bad\nEOF", "gh pr create --body 'run git push origin main'",
     'grep -rn "git push origin main" docs', 'echo "git push --force"', 'git commit -m "$(cat <<\'EOF\'\nstop git push --force\nEOF\n)"', 'git commit -m "do not git push origin main"']);

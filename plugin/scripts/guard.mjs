@@ -46,7 +46,7 @@ export function decide(input, ctx) {
         // git takes any clear start of a long option: --mirro is --mirror.
         if (flags.some((w) => w.length > 3 && ['--all', '--mirror', '--branches'].some((o) => o.startsWith(w))))
           return deny(`No --all, --branches or --mirror pushes: they can update ${main}. Push your own branch.`);
-        if (targets.some((w) => landsOn(w, main)))
+        if (targets.some((w) => landsOn(w, main)) || workedOut(targets, main))
           return deny(`Never push to ${main}. Open a pull request instead (the crew finish skill does it).`);
         if (/^(\S*\/)?xargs$/.test(words[0])) return deny('Name the branch in the push itself, not through xargs, so crew can check where it goes.');
         // No refspec given: git pushes to @{push}, which can be main (push.default=upstream with main as upstream).
@@ -137,6 +137,13 @@ function landsOn(spec, main) {
   if (!dest.includes('*')) return dest === main;
   const [a, b] = dest.split('*');
   return ['', 'refs/', 'refs/heads/', 'heads/'].some((p) => (p + main).startsWith(a) && (p + main).endsWith(b));
+}
+
+/** Does a $( ), a backtick, ${X:-...} or $'...' in the branch name mention main? What it gives can't be known here, so
+ * naming main is enough. $(git branch --show-current) and $BRANCH don't, and stay allowed. */
+function workedOut(targets, main) {
+  const s = targets.join(' '), at = s.search(/[$`]/);
+  return at >= 0 && s.slice(at).split(/[^\w./-]+|:-?/).some((w) => w.replace(/^-|^(refs\/)?heads\//g, '') === main);
 }
 
 /** A part as text that reads the same on its own: variables set earlier in the command are filled in. */
