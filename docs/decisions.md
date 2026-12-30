@@ -99,3 +99,8 @@ Newest first. One entry per decision: date, who, what, why. Claude adds to this 
 - **Who:** Musa (overnight run, #150)
 - **What:** The dashboard shows a banner on every page and a count on Pull requests while a review is asked of you. Claude Code says it once in each chat (who, since when); the status line keeps a `●` marker. Drafts and `review: off` show nothing. No new emails or pushes. The snapshot's PR gained `reviewers` (everyone still asked; `reviewer` stays the first).
 - **Why:** Reviews were easy to miss, but repeated alerts are spam. In `notified.json`, a `chat:<id>|…` key is per chat and kept 30 days; other keys keep the 12 h rule.
+
+## 2026-12-30: Signing out ends both GitHub tokens
+- **Who:** Musa (overnight run, security pass)
+- **What:** Sign-out spends the refresh token, revokes the access token that gives, and keeps the new refresh token nowhere (`endSession` in `worker/src/auth.ts`). If GitHub can't be reached it still revokes the access token and answers `revoked: false`.
+- **Why:** GitHub's docs say revoking a token ends that one token, but that using a refresh token ends it and the old access token. Deleting the whole grant would also sign the person out on their other devices.
