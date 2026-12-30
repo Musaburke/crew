@@ -385,9 +385,52 @@ for (const w of [1440, 390, 700]) {
 {
   const { page, ctx, errors } = await fresh('#overview');
   check('overview: no Customise', (await page.locator('text=Customise').count()) === 0);
-  check('overview: greeting', /^(Morning|Afternoon|Evening), Amira\.$/.test((await page.locator('.today-hi').textContent()) || ''));
-  check('overview: away line in the sample team', ((await page.locator('.today-away').textContent()) || '').startsWith('Since '));
-  check('overview: 3 numbers in the band', (await page.locator('.today-band .tile').count()) === 3);
+  check('overview: greeting', /^(Morning|Afternoon|Evening), Amira$/.test((await page.locator('.ov-hello h1').textContent()) || ''));
+  check('overview: away line in the sample team', ((await page.locator('.ov-hello p').textContent()) || '').startsWith('Since '));
+  check('overview: 3 number cards', (await page.locator('.ov-stats .ov-box').count()) === 3);
+  check('overview: one group of bars per task due this week', (await page.locator('.ov-stats .ov-box').first().locator('.ov-bars span').count()) === Number(await page.locator('.ov-num').first().textContent()));
+  check('overview: the gap between two tasks is clearly wider than between two bars', await page.locator('.ov-stats .ov-box').first().locator('.ov-bars').evaluate((el) => {
+    const [a, b] = [...el.children].map((g) => [...g.children].map((i) => i.getBoundingClientRect()));
+    return b[0].left - a[a.length - 1].right >= 1.8 * (a[1].left - a[0].right);
+  }));
+  // On a slow machine the cards are still easing in here. Playwright then retries the hover and scrolls the card, and a scroll hides the tip.
+  await page.evaluate(() => Promise.all(document.getAnimations().filter((x) => x.effect.getComputedTiming().endTime !== Infinity).map((x) => x.finished.catch(() => {}))));
+  await page.locator('.ov-bars span').first().hover();
+  check('overview: hovering a bar names its task', /^#\d+ /.test((await page.locator('.ov-tip b').textContent()) || ''));
+  const squares = () => page.locator('.ov-squares i').evaluateAll((l) => l.map((x) => `${x.className}`).join());
+  const sizes = () => page.locator('.ov-squares i').first().evaluate((x) => `${x.offsetWidth}x${x.offsetHeight}`);
+  const [team, size] = [await squares(), await sizes()];
+  await page.click('.ov-activity button:text-is("You")');
+  check('calendar: You shows less than Team', (await squares()) !== team);
+  await page.click('.ov-activity button:text-is("Year")');
+  check('calendar: Year keeps the same square size', (await sizes()) === size && size === '26x26', size);
+  await page.click('.ov-activity button:text-is("30 days")');
+  await page.click('.ov-activity button:text-is("Team")');
+  await page.locator('.ov-squares [tabindex="0"]').focus();
+  await page.keyboard.press('ArrowLeft');
+  check('calendar: arrow keys move a week back', (await page.evaluate(() => document.activeElement?.getAttribute('aria-label') || '')).startsWith('Sat 28 Nov'));
+  check('needs you: 4 first, the rest on request', (await page.locator('.ov-needs li').count()) === 4);
+  await page.click('.ov-more');
+  check('needs you: all of them', (await page.locator('.ov-needs li').count()) === Number(await page.locator('.ov-needs h2 em').textContent()));
+  // The look menu: mode and background apply at once, stay after a reload, and an outside click closes it.
+  await page.click('.me .swatch');
+  await page.click('.picker button:text-is("Light")');
+  check('look: light mode, and the fence light holds still', await page.evaluate(() => document.documentElement.dataset.mode === 'light' && getComputedStyle(document.querySelector('.fence-glint')).display === 'none'));
+  await page.click('.picker button:text-is("Calm")');
+  check('look: Calm takes the fence away', (await page.locator('.fence').count()) === 0);
+  check('look: 8 pairs', (await page.locator('.pairs .pair').count()) === 8);
+  await page.mouse.click(900, 850);
+  check('look: an outside click closes the menu', (await page.locator('.picker').count()) === 0);
+  await page.reload(); await page.waitForTimeout(500);
+  check('look: kept after a reload', await page.evaluate(() => document.documentElement.dataset.mode === 'light' && !document.querySelector('.fence')));
+  await page.evaluate(() => { location.hash = '#tasks'; });
+  await page.locator('.task-toggle').first().hover(); await page.waitForTimeout(300);
+  check('look: a hovered task title stays dark in light mode', await page.locator('.task-toggle .row-main b').first().evaluate((el) => getComputedStyle(el).color.match(/\d+/g).slice(0, 3).every((n) => Number(n) < 60)));
+  await page.evaluate(() => { location.hash = '#overview'; });
+  await page.locator('.ov-hello button:text-is("New task")').click();
+  check('look: the button strip in a form is light in light mode', await page.locator('.task-card .form-actions').evaluate((el) => !getComputedStyle(el).backgroundImage.includes('20, 20, 24')));
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => localStorage.removeItem('crew:look')); await page.reload(); await page.waitForTimeout(500);
   const steps = async () => page.locator('.setup-list li').count();
   const before = await steps();
   check('setup: shows for a member with steps left', before >= 1, String(before));
@@ -946,10 +989,6 @@ for (const w of [1440, 390, 700]) {
   check('fold: History days fold', (await page.locator('.panel-head .fold-btn').count()) >= 1);
   await page.goto(`${URL}#prs/history`); await page.waitForTimeout(400);
   check('fold: PR history folds', (await page.locator('#pr-history .fold-btn').count()) === 1);
-  await page.goto(`${URL}#overview`); await page.waitForTimeout(400);
-  await page.locator('#act-title .fold-btn').click();
-  check('fold: Team activity folds', await page.locator('#act-title-body').isHidden());
-  check('fold: Needs you folds', (await page.locator('#needs-title .fold-btn').count()) === 1);
   await page.goto(`${URL}#plan`); await page.waitForTimeout(400);
   await page.locator('#road-title .fold-btn').click();
   check('fold: Roadmap folds', await page.locator('#road-title-body').isHidden());

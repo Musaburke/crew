@@ -8,6 +8,7 @@ import { type Activity, type Clash, type DonePR, type Note, type Person, type PR
 import { createPortal } from 'react-dom';
 import { PlanHistory } from './PlanHistory';
 import { GoLive } from './GoLive';
+import { ActivityCard, StatCard, Tooltip, type Bar } from './OverviewParts';
 import { Markdown } from './Markdown';
 import { useModal } from './useModal';
 import { store } from './store';
@@ -26,6 +27,8 @@ export type Ctx = {
   compose: { to: string; about: string; key: number; ask?: boolean } | null;
   /** Open the note card, addressed and about something if given. */
   writeNote: (to: string, about: string) => void;
+  /** Open the New task card. */
+  newTask: () => void;
   askChange: (t: Task) => void; noteAbout: (t: Task) => void; openTask: (n: number) => void;
   opened: Set<number>; toggleOpen: (n: number) => void;
   /** The Get set up list, shown on Overview until it is done. */
@@ -43,19 +46,20 @@ const doneOn = (t: Task) => (t.history?.at(-1)?.when || t.due || store.snap.toda
 const RECENT_DAYS = 14;
 
 // ---- Needs you: everything waiting on the signed-in person, each with a way to act ----
+/** title: what it is about, on the first line. why: what it needs, under it. */
 export function needsYou(tasks: Task[], notes: Note[], d: Data) {
-  const items: { key: string; text: string; tone: 'accent' | 'main' | 'late'; to: string }[] = [];
-  for (const t of tasks.filter((t) => onTask(t, ME) && open(t) && t.due && daysUntil(t.due) < 0)) items.push({ key: `o${t.number}`, text: `#${t.number} ${t.title} is overdue.`, tone: 'late', to: 'mine' });
-  for (const t of tasks.filter((t) => t.offer?.to === ME)) items.push({ key: `a${t.number}`, text: `${firstName(t.offer!.from)} asked you to take #${t.number} ${t.title}.`, tone: 'main', to: 'mine' });
+  const items: { key: string; title: string; why: string; to: string }[] = [];
+  for (const t of tasks.filter((t) => onTask(t, ME) && open(t) && t.due && daysUntil(t.due) < 0)) items.push({ key: `o${t.number}`, title: `#${t.number} ${t.title}`, why: 'Overdue', to: 'mine' });
+  for (const t of tasks.filter((t) => t.offer?.to === ME)) items.push({ key: `a${t.number}`, title: `#${t.number} ${t.title}`, why: `${firstName(t.offer!.from)} asked you to take it`, to: 'mine' });
   // A no to your request stays here for 3 days, with their reason.
   for (const t of tasks.filter((t) => t.declined?.from === ME && !t.offer && daysBetween(t.declined.when.slice(0, 10), store.snap.today) <= 3)) {
-    items.push({ key: `d${t.number}`, text: `${firstName(t.declined!.by)} said no to taking #${t.number} ${t.title}${t.declined!.reason ? `: ${t.declined!.reason}` : '.'}`, tone: 'accent', to: 'mine' });
+    items.push({ key: `d${t.number}`, title: `#${t.number} ${t.title}`, why: `${firstName(t.declined!.by)} said no to taking it${t.declined!.reason ? `: ${t.declined!.reason}` : ''}`, to: 'mine' });
   }
-  for (const pr of d.settings?.review === 'off' ? [] : d.prs) if (awaitsMe(pr, ME)) items.push({ key: `r${pr.number}`, text: `${firstName(pr.by)} asked you to review PR #${pr.number}, ${pr.title}.`, tone: 'main', to: 'prs' });
-  for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, text: `${firstName(n.who)} ${n.kind === 'decision' ? 'wrote down a decision' : n.to === 'all' ? 'left the team a note' : 'left you a note'}: ${plain(n.title)}${/[.?!…]$/.test(n.title) ? '' : '.'}`, tone: 'main', to: 'notes' });
-  for (const c of d.clashes) if (c.a === ME || c.b === ME) items.push({ key: `c${c.file}`, text: `You and ${firstName(c.a === ME ? c.b : c.a)} both change ${c.file.split('/').pop()}. Talk first?`, tone: 'accent', to: 'members' });
-  if (d.mainChecks === 'failing') items.push({ key: 'mainfail', text: 'Checks are failing on main. Fix them before anyone builds on it (or goes live).', tone: 'late', to: 'prs' });
-  for (const p of d.team) if (p.state === 'stale' && p.login !== ME) items.push({ key: `s${p.login}`, text: `${p.name}’s ${p.issue ? p.issue.title.toLowerCase() : 'work'} has had no push for a while.`, tone: 'accent', to: `members/${p.login}` });
+  for (const pr of d.settings?.review === 'off' ? [] : d.prs) if (awaitsMe(pr, ME)) items.push({ key: `r${pr.number}`, title: `PR #${pr.number} ${pr.title}`, why: `${firstName(pr.by)} asked you to review it`, to: 'prs' });
+  for (const n of notesForMe(notes, tasks)) items.push({ key: `n${n.id}`, title: plain(n.title), why: `${firstName(n.who)} ${n.kind === 'decision' ? 'wrote down a decision' : n.to === 'all' ? 'left the team a note' : 'left you a note'}`, to: 'notes' });
+  for (const c of d.clashes) if (c.a === ME || c.b === ME) items.push({ key: `c${c.file}`, title: c.file.split('/').pop()!, why: `You and ${firstName(c.a === ME ? c.b : c.a)} are both changing it. Talk first`, to: 'members' });
+  if (d.mainChecks === 'failing') items.push({ key: 'mainfail', title: 'Checks are failing on main', why: 'Fix them before anyone builds on it or goes live', to: 'prs' });
+  for (const p of d.team) if (p.state === 'stale' && p.login !== ME) items.push({ key: `s${p.login}`, title: `${p.name}’s ${p.issue ? p.issue.title : 'work'}`, why: 'No push for a while', to: `members/${p.login}` });
   return items;
 }
 
@@ -418,84 +422,60 @@ function useAway(activity: Activity[]): string | null {
   return `Since ${day}: ${said.join(', ')} from the team.`;
 }
 
+const NEEDS_SHOWN = 4;
+/** Whose it is and when it is due, for a bar's tip. */
+const barOf = (t: Task, d: Data, on: boolean): Bar => ({ key: t.number, title: `${taskNo(t)} ${t.title}`, on, lines: [withWords(t, d), t.state === 'done' ? 'Done' : dueWord(t.due)] });
+const onFirst = (a: Bar, b: Bar) => Number(b.on) - Number(a.on);
+
 export function Overview(c: Ctx) {
-  const { main, tasks, notes, go, activity } = c;
-  const items = needsYou(tasks, notes, c.data);
-  const week = tasks.filter((t) => open(t) && t.due && daysUntil(t.due) <= 7);
-  const mineWeek = week.filter((t) => onTask(t, ME)).length;
-  const unassigned = tasks.filter((t) => open(t) && !t.assignee);
-  const phases = planPhases(c.data.phases);
+  const { tasks, notes, go, activity, data } = c;
+  const [allNeeds, setAllNeeds] = useState(false);
+  const items = needsYou(tasks, notes, data);
+  const shown = allNeeds || items.length === NEEDS_SHOWN + 1 ? items : items.slice(0, NEEDS_SHOWN);
+  const openTasks = tasks.filter(open);
+  const week = openTasks.filter((t) => t.due && daysUntil(t.due) <= 7).sort(byDue);
+  const yours = week.filter((t) => onTask(t, ME)).length;
+  const free = openTasks.filter((t) => !t.assignee).length;
+  const phases = planPhases(data.phases);
   const current = phases.find((p) => daysUntil(p.due) >= 0) || phases[phases.length - 1];
   const inPhase = current ? tasks.filter((t) => t.phase === current.number) : [];
   const done = inPhase.filter((t) => t.state === 'done').length;
-  const status = current ? phaseStatus(current, tasks, store.snap.today, current.start) : 'No tasks';
   const away = useAway(activity);
-  const tiles = [
-    { label: 'Due this week', value: week.length, to: 'mine', tone: '', hint: mineWeek === 1 ? '1 is yours' : `${mineWeek} are yours` },
-    { label: 'Open pull requests', value: c.data.prs.length, to: 'prs', tone: '', hint: `${c.data.prs.filter((p) => awaitsMe(p, ME)).length} waiting on you` },
-    { label: 'Free tasks', value: unassigned.length, to: 'tasks/unassigned', tone: '', hint: 'Nobody has these yet' },
-  ];
-  const blocks = {
-    tiles: (
-      <div className="tiles">
-        {tiles.map((t) => (
-          <a key={t.label} className={`tile ${t.tone}`} href={`#${t.to}`}>
-            <span className="tile-value">{t.value}</span>
-            <span className="tile-label">{t.label}</span>
-            <span className="tile-hint">{t.hint}</span>
-          </a>
-        ))}
-      </div>
-    ),
-    needs: (
-      <FoldPanel k="overview:needs" id="needs-title" title="Needs you" count={items.length} tone="accent">
-        {items.length ? (
-          <ul className="needs-list">
-            {items.map((i) => <li key={i.key} className={`tone-${i.tone}`}><i /><span>{i.text}</span><button type="button" className="link-btn" onClick={() => go(i.to)}>View</button></li>)}
-          </ul>
-        ) : <p className="empty">Nothing is waiting on you.</p>}
-      </FoldPanel>
-    ),
-    activity: (
-      <FoldPanel k="overview:activity" id="act-title" title="Team activity">
-        {!activity.length && <p className="empty">Quiet so far. Commits, pull requests and notes show up here as the team works.</p>}
-        <ul className="activity">
-          {activity.slice(0, 8).map((a, i) => (
-            <li key={i}>
-              <Avatar login={a.who} main={main} size={26} />
-              <span className="act-words"><b>{a.kind === 'handoff' ? `${firstName(a.who)}’s Claude` : nameOf(a.who)}</b> {a.text}</span>
-              <time>{a.ago ? agoWord(a.ago) : 'just now'}</time>
-            </li>
-          ))}
-        </ul>
-      </FoldPanel>
-    ),
-    phase: current ? (
-      <FoldPanel k="overview:phase" className="phase-card" id="phase-title" title={`Current phase: ${current.title}`}
-        head={<button type="button" className="link-btn" onClick={() => go('plan')}>Open plan</button>}>
-        <p className="panel-note"><span className={`status ${STATUS_TONE[status]}`}>{status}</span> {current.goal} {dueWord(current.due).replace('Due', 'Deadline')}.</p>
-        <div className={`bar ${STATUS_TONE[status]}`} role="img" aria-label={`${done} of ${inPhase.length} tasks done`}><span style={{ width: `${(done / Math.max(1, inPhase.length)) * 100}%` }} /></div>
-        <p className="bar-words">{done} of {inPhase.length} tasks done</p>
-      </FoldPanel>
-    ) : null,
-  };
+  const start = !tasks.length; // a brand new team: getting set up comes before empty numbers
   return (
-    <>
-      <h1 className="sr-only">Overview</h1>
-      <section className="today-band" aria-label="Today">
-        <p className="today-hi">{greeting()}, {firstName(ME)}.</p>
-        <p className="today-line">
-          {items.length ? `${items.length} ${items.length === 1 ? 'thing needs' : 'things need'} you` : 'Nothing needs you right now'}
-          {current && <> · {current.title} {dueWord(current.due).replace(/^Due/, 'due').replace(/^Overdue/, 'overdue')}</>}
-        </p>
-        {away && <p className="today-away">{away}</p>}
-        {blocks.tiles}
-      </section>
-      {c.data.release && <GoLive c={c} release={c.data.release} />}
-      {c.setup}
-      <div className="split">{blocks.needs}{blocks.activity}</div>
-      {blocks.phase}
-    </>
+    <div className="ov">
+      <header className="ov-hello">
+        <div>
+          <h1>{greeting()}, {firstName(ME)}</h1>
+          <p>{away || (items.length ? `${items.length} ${items.length === 1 ? 'thing needs' : 'things need'} you.` : 'Nothing needs you right now.')}</p>
+        </div>
+        <div className="ov-acts">
+          <button type="button" className="btn-quiet small" onClick={() => c.writeNote('all', '')}>Write a note</button>
+          <button type="button" className="btn small" onClick={c.newTask}>New task</button>
+        </div>
+      </header>
+      {start && c.setup}
+      <div className="ov-stats">
+        <StatCard label="Due this week" to="mine" value={week.length} on={`${yours} yours`} off={`${week.length - yours} for others`} bars={week.map((t) => barOf(t, data, onTask(t, ME))).sort(onFirst)} />
+        <StatCard label={current ? `Phase: ${current.title}` : 'No phase yet'} to="plan" value={`${done} of ${inPhase.length}`} on={`${done} done`} off={`${inPhase.length - done} left`} bars={inPhase.map((t) => barOf(t, data, t.state === 'done')).sort(onFirst)} />
+        <StatCard label="Free tasks" to="tasks/unassigned" value={free} on={`${free} free`} off={`${openTasks.length - free} taken`} bars={openTasks.map((t) => barOf(t, data, !t.assignee)).sort(onFirst)} />
+      </div>
+      <div className="ov-mid">
+        <ActivityCard tasks={tasks} notes={notes} donePrs={data.donePrs} activity={activity} />
+        <section className="ov-box ov-needs glass" aria-labelledby="needs-title">
+          <h2 id="needs-title">Needs you {items.length > 0 && <em>{items.length}</em>}</h2>
+          {items.length ? (
+            <ul>
+              {shown.map((i) => <li key={i.key}><span><b>{i.title}</b><em>{i.why}</em></span><button type="button" className="btn-quiet small" onClick={() => go(i.to)} aria-label={`View ${i.title}`}>View</button></li>)}
+            </ul>
+          ) : <p className="empty">Nothing is waiting on you.</p>}
+          {items.length > NEEDS_SHOWN + 1 && <button type="button" className="ov-more" aria-expanded={allNeeds} onClick={() => setAllNeeds((v) => !v)}>{allNeeds ? 'Show fewer' : `Show ${items.length - NEEDS_SHOWN} more`}</button>}
+        </section>
+      </div>
+      {data.release && <GoLive c={c} release={data.release} />}
+      {!start && c.setup}
+      <Tooltip />
+    </div>
   );
 }
 

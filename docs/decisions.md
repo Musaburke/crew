@@ -2,6 +2,12 @@
 
 Newest first. One entry per decision: date, who, what, why. Claude adds to this when finishing a task.
 
+## 2026-12-29: New Overview, and a light mode for the whole dashboard
+- **Who:** Musa, from the mockup Sayed agreed with; built overnight by Claude, for both to confirm (#147)
+- **What:** Overview is three number cards made of thin bars (one group per task), an activity calendar and Needs you. The colour circle opens one menu: dark or light, Full or Calm background, 8 pairs or your own. It is saved on this device, like the colours. The sign-in page stays dark. The calendar's scale is fixed (updates, 1 finished, 2 or more) and a merged pull request made for a finished task counts once.
+- **Shared shapes:** `DonePR.task` is the task a branch was made for. `Snapshot.oldTasks` lists tasks closed more than 30 days ago, from the same GitHub read, so Year has something to show. It still reaches back only as far as the 100 most recently changed issues.
+- **For whoever writes styles next:** a colour that differs per mode is written `light-dark(light, dark)`. Faint fills use `rgb(var(--tint) / 0.08)` and sunk boxes use `--well`. A plain `rgba(255, 255, 255, …)` disappears in light mode.
+
 ## 2026-12-29: Solo mode: one person's chats claim tasks from each other
 - **Who:** Musa (grill, 22 Dec), built by Claude overnight
 - **What:** crew.json `"mode": "solo"` (#139); left out, or anything else, means team. Setup asks "team or solo". In solo, `crew start` first claims the task for that chat in `<shared .git>/crew/claims/<issue>.json`, and a second chat is refused, also when it would only resume. An edit on a task's branch claims that task too, and the guard asks once when another live chat has it. A claim ends with the chat, on pause or merge, or after 45 minutes without a tool call. Solo has no review, no collaborators joining, no version comment, no "since you were last here" digest. `crew idea` saves or lists issues labelled `idea`. Notes stay in `docs/notes.md`. Solo setup changes no settings file: the status line is only offered.

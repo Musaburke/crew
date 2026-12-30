@@ -1,8 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { currentRepo, loadRemovePlan, loadRepos, sendRemove, type Repos } from './api';
 import type { RemovePlan, RemoveResult } from '../../core/remove';
-import { Fence } from './Fence';
-import { Logo } from './shared';
+import { Backdrop, Logo, savedLook } from './shared';
 import { useModal } from './useModal';
 
 type Repo = Repos['repos'][number];
@@ -33,7 +32,7 @@ export function RepoPicker() {
   const link = (r: Repo) => <a href={`/app?repo=${encodeURIComponent(fullName(r))}`} aria-current={fullName(r) === now ? 'true' : undefined}><span className="repo-owner">{r.owner} /</span> <b>{r.name}</b>{r.private && <span className="sample">private</span>}</a>;
   return (
     <>
-      <Fence mode="low" />
+      <Backdrop look={savedLook()} />
       <main className="loading repo-pick" aria-live="polite">
         <Logo size={34} />
         {error ? <><h1>Couldn’t load your repos</h1><p>{error}</p><button type="button" className="btn small" onClick={() => location.reload()}>Try again</button></>

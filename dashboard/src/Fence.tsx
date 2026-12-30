@@ -55,7 +55,8 @@ function stopAt(f: number) {
 // Mostly steady with a soft start and finish, so it trickles rather than surges.
 const ease = (u: number) => 0.7 * u + 0.3 * ((1 - Math.cos(Math.PI * u)) / 2);
 
-export function Fence({ mode, sunk = false }: { mode: Mode; sunk?: boolean }) {
+/** still: no glint and no movement at all (light mode, where moving light turns muddy on white). */
+export function Fence({ mode, sunk = false, still: held = false }: { mode: Mode; sunk?: boolean; still?: boolean }) {
   const root = useRef<HTMLDivElement>(null);
   const glint = useRef<HTMLCanvasElement>(null);
 
@@ -179,7 +180,7 @@ export function Fence({ mode, sunk = false }: { mode: Mode; sunk?: boolean }) {
     };
     const start = () => {
       cancelAnimationFrame(raf);
-      if (visible && !document.hidden && !still.matches) raf = requestAnimationFrame(frame);
+      if (visible && !document.hidden && !still.matches && !held) raf = requestAnimationFrame(frame);
     };
     const onMove = (e: PointerEvent) => {
       const r = el.getBoundingClientRect();
@@ -204,6 +205,7 @@ export function Fence({ mode, sunk = false }: { mode: Mode; sunk?: boolean }) {
       };
     };
     measure();
+    if (held) ctx?.clearRect(0, 0, el.clientWidth, el.clientHeight);
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; start(); });
@@ -221,7 +223,7 @@ export function Fence({ mode, sunk = false }: { mode: Mode; sunk?: boolean }) {
       window.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerleave', onLeave);
     };
-  }, [mode]);
+  }, [mode, held]);
 
   const front = heights(11, mode);
 
