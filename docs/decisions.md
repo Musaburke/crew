@@ -99,3 +99,10 @@ Newest first. One entry per decision: date, who, what, why. Claude adds to this 
 - **Who:** Musa (overnight run, #150)
 - **What:** The dashboard shows a banner on every page and a count on Pull requests while a review is asked of you. Claude Code says it once in each chat (who, since when); the status line keeps a `●` marker. Drafts and `review: off` show nothing. No new emails or pushes. The snapshot's PR gained `reviewers` (everyone still asked; `reviewer` stays the first).
 - **Why:** Reviews were easy to miss, but repeated alerts are spam. In `notified.json`, a `chat:<id>|…` key is per chat and kept 30 days; other keys keep the 12 h rule.
+
+## Images in messages live in Workers KV, and a note holds only `[image:<id>]` (#30, 2026-12-29)
+
+- Workers KV, not R2: KV on the free plan refuses writes when full and can never bill.
+- The note text holds `[image:<32 hex>]`, never a link, so GitHub shows a short word instead of a broken picture. The dashboard turns it into the image for the repo it is showing.
+- Viewing needs a sign-in that can see the repo (checked with GitHub, kept 60 s). Uploading needs push access and the crew App on the repo. Type comes from the bytes; no SVG; 5 MB.
+- Hosted dashboard only. Deleting a note does not delete its image yet.
