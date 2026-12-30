@@ -149,3 +149,27 @@ export function goLive(on: { changed: () => void; opened: () => void }): () => v
   open();
   return () => { stop = true; liveUp = false; clearTimeout(timer); clearInterval(pinger); ws?.close(); };
 }
+
+/** Images in messages (hosted only). A note holds only `[image:<id>]`; the picture stays with crew, per repo. */
+export const imageSrc = (id: string) => `/api/image?repo=${encodeURIComponent(currentRepo())}&id=${id}`;
+/** A photo carries hidden details, GPS place among them. Drawing it again keeps only the pixels (turned the right way
+ * up). A GIF goes as it is: redrawing would stop it moving, and it has no camera details. */
+async function clean(file: Blob): Promise<Blob> {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return file; // the worker refuses other types
+  const bad = () => new Error('Could not read that image.');
+  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => { throw bad(); });
+  const scale = Math.min(1, 4096 / Math.max(bitmap.width, bitmap.height)); // phones refuse very large canvases
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const out = await new Promise<Blob | null>((done) => canvas.toBlob(done, file.type, 0.9));
+  if (!out) throw bad(); // never fall back to the original: it still has the GPS place
+  return out;
+}
+export const uploadImage = async (file: Blob) => {
+  const body = await clean(file);
+  const r = await call<{ id: string }>('/api/image', { method: 'POST', body, headers: { 'content-type': body.type || 'application/octet-stream' } });
+  return r.id;
+};
