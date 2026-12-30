@@ -73,10 +73,10 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boo
       } }
     } }
     donePrs: pullRequests(first: 20, states: [MERGED, CLOSED], orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
-      number title headRefName merged mergedAt closedAt author { login } mergedBy { login }
+      number title headRefName isCrossRepository merged mergedAt closedAt author { login } mergedBy { login }
     } }
     pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
-      number title isDraft headRefName body createdAt updatedAt
+      number title isDraft headRefName isCrossRepository body createdAt updatedAt
       author { login }
       reviewDecision
       reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
@@ -215,7 +215,14 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   const issues: any[] = r.issues?.nodes || [];
   if (issues.length >= 100) problems.push('Showing the 100 most recently changed issues only.');
 
-  const prFor = (n: number) => prsRaw.find((p) => issueOfBranch(p.headRefName) === n || closes(p.body) === n);
+  // Anyone can open a pull request from a fork of a public repo, and call its branch what they like. Its branch name and
+  // "Closes #5" only count when a teammate opened it, or the branch is in this repo (that needs push access).
+  const ours = (p: any) => isTeam(p.author?.login) || p.isCrossRepository === false;
+  const byOf = (p: any): string => {
+    const owner = ours(p) ? ownerOfBranch(p.headRefName) : null;
+    return (isTeam(owner) && canon(owner)) || canon(p.author?.login) || '?';
+  };
+  const prFor = (n: number) => prsRaw.find((p) => ours(p) && (issueOfBranch(p.headRefName) === n || closes(p.body) === n));
   const tasks: Task[] = [];
   const activity: Activity[] = [];
   const oldTasks: OldTask[] = [];
@@ -353,13 +360,14 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
 
   const donePrs: DonePR[] = (r.donePrs?.nodes || []).map((p: any) => ({
     number: p.number, title: p.title, merged: Boolean(p.merged), when: p.mergedAt || p.closedAt,
-    by: canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName))! : canon(p.author?.login) || p.author?.login || '?',
+    by: byOf(p),
     ...(p.mergedBy?.login ? { mergedBy: canon(p.mergedBy.login) || p.mergedBy.login } : {}),
-    ...(issueOfBranch(p.headRefName) ? { task: issueOfBranch(p.headRefName)! } : {}),
+    // Merged means a teammate accepted it, so then it stands for its task whoever wrote it.
+    ...((p.merged || ours(p)) && issueOfBranch(p.headRefName) ? { task: issueOfBranch(p.headRefName)! } : {}),
   })).sort((a: DonePR, b: DonePR) => b.when.localeCompare(a.when));
 
   for (const p of prsRaw) {
-    const by = canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName))! : canon(p.author?.login) || p.author?.login || '?';
+    const by = byOf(p);
     const last = p.commits?.nodes?.at(-1)?.commit;
     const checks = checksOf(last?.statusCheckRollup);
     const reviewers: string[] = (p.reviewRequests?.nodes || []).map((n: any) => canon(n.requestedReviewer?.login)).filter(Boolean);

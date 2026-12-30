@@ -116,4 +116,5 @@ Newest first. One entry per decision: date, who, what, why. Claude adds to this 
 ## 2026-12-30: Strangers' text never reaches Claude
 - **Who:** Musa (overnight run, security pass)
 - **What:** `crew status` and session start only count open pull requests from people outside the team. They no longer show the title, stand in for a teammate's task or raise a clash. If one asks for your review you still hear about it, by number. Catch-up does the same for issues that mention you. `clean()` also drops invisible characters and half-open tags.
+- **Dashboard and `start` too:** a pull request's branch name and "Closes #5" only count when a teammate opened it, or its branch is in this repo (that needs push access). Otherwise it is listed under its real author and touches no task, card or clash. Once merged, it counts for its task. `start` ignores strangers' pull requests, so they can't make a task look taken or undo a claim.
 - **Why:** On a public repo anyone can open a pull request or issue, and its title would sit in every teammate's session. New issues already worked this way.

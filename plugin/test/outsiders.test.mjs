@@ -85,3 +85,34 @@ test('clean: half a tag can’t pose as the end of the team block; ordinary text
   assert.equal(clean('a < b, 1<2 and <3'), 'a < b, 1<2 and <3');
   assert.equal(clean('Zoë: naïve 日本語 ✅'), 'Zoë: naïve 日本語 ✅');
 });
+
+/** Run a crew command in a repo of its own, against a fake GitHub. */
+function crew(name, args, routes) {
+  const dir = repo(name), fx = path.join(tmp, `${name}.json`);
+  fs.writeFileSync(fx, JSON.stringify({ log: `${fx}.log`, routes: [...routes, { match: 'issue list', out: [] }, { match: 'pr list', out: [] }] }));
+  fs.writeFileSync(`${fx}.log`, '');
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, CREW_FAKE_GH: fx, CREW_TEST: '1', CREW_AS: 'me', CREW_GH: 'gh', CLAUDE_PROJECT_DIR: dir };
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/crew.mjs', import.meta.url)), ...args], { cwd: dir, encoding: 'utf8', env, timeout: 60000 });
+  return { code: r.status, out: r.stdout + r.stderr, log: fs.readFileSync(`${fx}.log`, 'utf8') };
+}
+const five = { match: 'issue view 5', out: { number: 5, title: 'Flight search', state: 'OPEN', body: '', assignees: [], labels: [], comments: [] } };
+const made = { match: 'pr create', out: 'https://github.com/t/t/pull/9' };
+const early = '2026-12-01T00:00:00Z';
+
+test('start: a stranger’s pull request for a task does not make it taken', { skip }, () => {
+  const theirs = pr(8, 'stranger', 'x', { headRefName: 'x/5-flight-search', body: 'Closes #5', createdAt: early });
+  const r = crew('start-free', ['start', '5'], [five, made, { match: 'pr list --state open', out: [theirs] }]);
+  assert.match(r.out, /Started #5/);
+  assert.equal(r.code, 0, r.out);
+});
+
+test('start: a stranger’s earlier pull request can’t undo your claim, a teammate’s still does', { skip }, () => {
+  const mine = pr(9, 'me', 'Flight search', { headRefName: 'me/5-flight-search', createdAt: now });
+  const go = (name, login) => crew(name, ['start', '5'], [five, made, { match: 'pr list --state open', outs: [[], [], [mine, pr(8, login, 'x', { headRefName: 'x/5-y', createdAt: early })]] }]);
+  const a = go('race-stranger', 'stranger');
+  assert.doesNotMatch(a.log, /"pr","close"/, 'your draft stays open');
+  assert.equal(a.code, 0, a.out);
+  const b = go('race-ali', 'ali');
+  assert.match(b.log, /"pr","close","9"/);
+  assert.equal(b.code, 3, b.out);
+});

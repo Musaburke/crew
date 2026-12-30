@@ -1900,10 +1900,10 @@ var QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = fa
       } }
     } }
     donePrs: pullRequests(first: 20, states: [MERGED, CLOSED], orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
-      number title headRefName merged mergedAt closedAt author { login } mergedBy { login }
+      number title headRefName isCrossRepository merged mergedAt closedAt author { login } mergedBy { login }
     } }
     pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
-      number title isDraft headRefName body createdAt updatedAt
+      number title isDraft headRefName isCrossRepository body createdAt updatedAt
       author { login }
       reviewDecision
       reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
@@ -2085,7 +2085,12 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	const prsRaw = r.pullRequests?.nodes || [];
 	const issues = r.issues?.nodes || [];
 	if (issues.length >= 100) problems.push("Showing the 100 most recently changed issues only.");
-	const prFor = (n) => prsRaw.find((p) => issueOfBranch(p.headRefName) === n || closes(p.body) === n);
+	const ours = (p) => isTeam(p.author?.login) || p.isCrossRepository === false;
+	const byOf = (p) => {
+		const owner = ours(p) ? ownerOfBranch(p.headRefName) : null;
+		return isTeam(owner) && canon(owner) || canon(p.author?.login) || "?";
+	};
+	const prFor = (n) => prsRaw.find((p) => ours(p) && (issueOfBranch(p.headRefName) === n || closes(p.body) === n));
 	const tasks = [];
 	const activity = [];
 	const oldTasks = [];
@@ -2351,12 +2356,12 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		title: p.title,
 		merged: Boolean(p.merged),
 		when: p.mergedAt || p.closedAt,
-		by: canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName)) : canon(p.author?.login) || p.author?.login || "?",
+		by: byOf(p),
 		...p.mergedBy?.login ? { mergedBy: canon(p.mergedBy.login) || p.mergedBy.login } : {},
-		...issueOfBranch(p.headRefName) ? { task: issueOfBranch(p.headRefName) } : {}
+		...(p.merged || ours(p)) && issueOfBranch(p.headRefName) ? { task: issueOfBranch(p.headRefName) } : {}
 	})).sort((a, b) => b.when.localeCompare(a.when));
 	for (const p of prsRaw) {
-		const by = canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName)) : canon(p.author?.login) || p.author?.login || "?";
+		const by = byOf(p);
 		const last = p.commits?.nodes?.at(-1)?.commit;
 		const checks = checksOf(last?.statusCheckRollup);
 		const reviewers = (p.reviewRequests?.nodes || []).map((n) => canon(n.requestedReviewer?.login)).filter(Boolean);
