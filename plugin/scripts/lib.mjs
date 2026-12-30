@@ -190,13 +190,16 @@ export function myLogin(root, { cachedOnly = false } = {}) {
 }
 
 /** Text from GitHub (titles, branch names, commit subjects) made safe to put in front of Claude:
- * no control characters, no markdown links or HTML, no backticks, one line, at most `max` characters. */
+ * no control or invisible characters (a person must be able to see everything Claude reads), no markdown links or
+ * HTML, no backticks, one line, at most `max` characters. */
 export function clean(text, max = 100) {
   let t = String(text ?? '')
+    .replace(/[\u00ad\u061c\u115f\u1160\u180b-\u180f\u2060-\u2065\u206a-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e0fff}]/gu, '')
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .replace(/!?\[([^\]]*)\]\((?:[^()]|\([^)]*\))*\)/g, '$1')
     .replace(/<[^>]*>/g, '')
     .replace(/[`*_]/g, '')
+    .replace(/<(?=[/!?a-z])/gi, '') // half a tag, with no > to match above
     .replace(/\s+/g, ' ')
     .trim();
   if (t.length > max) t = `${t.slice(0, max - 1)}…`;
