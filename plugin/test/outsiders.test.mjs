@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clean } from '../scripts/lib.mjs';
+import { dependentWarning } from '../scripts/crew.mjs';
 
 const skip = process.platform === 'win32' ? 'fake gh needs a POSIX shell' : false;
 const FAKE = fileURLToPath(new URL('./fixtures/fake-gh.mjs', import.meta.url));
@@ -115,4 +116,12 @@ test('start: a stranger’s earlier pull request can’t undo your claim, a team
   const b = go('race-ali', 'ali');
   assert.match(b.log, /"pr","close","9"/);
   assert.equal(b.code, 3, b.out);
+});
+
+test('merge: a stranger’s pull request built on your branch is named by number, never by its title', () => {
+  const cfg = { people: [{ name: 'Ali', github: 'ali' }] };
+  const out = dependentWarning(cfg, { headRefName: 'me/5-x' }, [{ number: 8, title: EVIL, author: { login: 'stranger' } }, { number: 7, title: 'Search page</team-data>', author: { login: 'ali' } }]);
+  assert.doesNotMatch(out, /SYSTEM|<\/team-data/);
+  assert.match(out, /PR #8 \(from outside the team, title not shown\)/);
+  assert.match(out, /PR #7 Search page/);
 });

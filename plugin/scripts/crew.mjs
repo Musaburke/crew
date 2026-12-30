@@ -1189,7 +1189,7 @@ export function goLiveNote(r = root) {
 
 /** What crew merge says when open PRs build on the branch it would delete. */
 export function dependentWarning(cfg, pr, dependents) {
-  const list = dependents.map((d) => `PR #${d.number} ${d.title} (${nameOf(cfg, d.author?.login)})`).join(', ');
+  const list = dependents.map((d) => (isTeam(cfg, d.author?.login) ? `PR #${d.number} ${clean(d.title)} (${nameOf(cfg, d.author?.login)})` : `PR #${d.number} (from outside the team, title not shown)`)).join(', ');
   return `Not merged yet: ${list} ${dependents.length > 1 ? 'build' : 'builds'} on your branch ${pr.headRefName}. Merging deletes that branch, which would leave ${dependents.length > 1 ? 'those pull requests' : 'that pull request'} without its base.\nAsk the user: merge and keep the branch (crew merge --keep-branch), so ${dependents.length > 1 ? 'their PRs stay' : 'their PR stays'} as ${dependents.length > 1 ? 'they are' : 'it is'}, or wait and talk to ${[...new Set(dependents.map((d) => nameOf(cfg, d.author?.login)))].join(' and ')} first.`;
 }
 
