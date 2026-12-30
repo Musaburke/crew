@@ -21,8 +21,11 @@
   "ratelimits": [
     { "name": "AUTH_LIMIT", "namespace_id": "4101", "simple": { "limit": 20, "period": 60 } },
     { "name": "API_LIMIT", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } },
-    { "name": "REPORT_LIMIT", "namespace_id": "4103", "simple": { "limit": 3, "period": 60 } }
+    { "name": "REPORT_LIMIT", "namespace_id": "4103", "simple": { "limit": 3, "period": 60 } },
+    { "name": "UPLOAD_LIMIT", "namespace_id": "4104", "simple": { "limit": 10, "period": 60 } }
   ],
+  // Images in messages (src/images.ts). Workers KV on the free plan: it refuses writes when full, it never bills.
+  "kv_namespaces": [{ "binding": "IMAGES", "id": "7025d38b4f654ffc9c154c2c472c41f2" }],
   // Live updates (src/live.ts): one room per repo. Secret: WEBHOOK_SECRET, the same one set on the GitHub App.
   // Refresh (src/refresh.ts): one per GitHub refresh token, so two tabs never spend the same single-use token.
   "durable_objects": { "bindings": [{ "name": "LIVE", "class_name": "Live" }, { "name": "REFRESH", "class_name": "Refresher" }] },
