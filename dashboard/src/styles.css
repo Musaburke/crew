@@ -429,6 +429,8 @@ a.repo-switch:focus-visible { outline: 2px solid var(--main); outline-offset: 2p
 .seg button[aria-pressed='true'] { background: rgb(var(--tint) / 0.1); color: var(--ink); }
 .seg button:focus-visible { outline: 2px solid var(--main); outline-offset: 1px; }
 .seg.small button { padding: 3px 9px; font-size: 0.75rem; }
+/* Same look, taller tap area: 22px is easy to miss with a thumb. */
+.seg.small button { position: relative; } .seg.small button::after { content: ''; position: absolute; inset: -9px -2px; }
 .custom { display: flex; gap: 16px; }
 .custom label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--step-small); }
 .custom input { width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; }
