@@ -45,7 +45,7 @@ function TeamMap({ main, go }: { main: string; go: Go }) {
           const len = Math.hypot(B.x - A.x, B.y - A.y) || 1;
           const bend = (k % 2 ? -1 : 1) * Math.ceil(k / 2) * 46; // second link between the same two people curves away
           const cx = mx + (-(B.y - A.y) / len) * bend, cy = my + ((B.x - A.x) / len) * bend;
-          const colour = e.kind === 'file' ? 'var(--accent)' : e.kind === 'review' ? colourOf(e.a, main) : 'rgba(255,255,255,0.32)';
+          const colour = e.kind === 'file' ? 'var(--accent)' : e.kind === 'review' ? colourOf(e.a, main) : 'rgb(var(--tint) / 0.32)';
           const dim = active && active !== e.id;
           return (
             <g key={e.id} className={`edge ${e.kind}${active === e.id ? ' on' : ''}${dim ? ' dim' : ''}`} tabIndex={0} role="img" aria-label={e.label}
@@ -61,7 +61,7 @@ function TeamMap({ main, go }: { main: string; go: Go }) {
           return (
             <g key={p.login} className={`node${linked ? '' : ' dim'}`} transform={`translate(${pos[i].x},${pos[i].y})`} tabIndex={0} role="link"
               aria-label={`${p.login === ME ? `${p.name} (you)` : p.name} ${[p.area, p.issue && `#${p.issue.number}`].filter(Boolean).join(' · ')}: ${p.issue ? p.issue.title : 'not on a task'}. Open their card.`} onClick={() => go(`members/${p.login}`)} onKeyDown={(e) => { if (e.key === 'Enter') go(`members/${p.login}`); }}>
-              <circle r="38" fill={`color-mix(in oklab, ${c} 22%, #121214)`} stroke={c} strokeWidth="2" />
+              <circle r="38" style={{ fill: `color-mix(in oklab, ${c} 22%, light-dark(#ffffff, #121214))` }} stroke={c} strokeWidth="2" />
               <text className="node-initial" y="8" textAnchor="middle" aria-hidden="true">{p.name[0]}</text>
               <text className="node-name" y="62" textAnchor="middle">{p.login === ME ? `${p.name} (you)` : p.name}</text>
               <text className="node-meta" y="82" textAnchor="middle">{[p.area, p.issue && `#${p.issue.number}`].filter(Boolean).join(' · ')}</text>
