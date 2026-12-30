@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from 'react';
 import { useModal } from './useModal';
-import { Avatar, ColourPicker } from './shared';
+import { Avatar, ColourPicker, type Look } from './shared';
 import { NAME_MAX } from './logic';
 import type { ActionInput } from '../../core/actions';
 import { HOSTED, signOut } from './api';
 
 /** Your name and colour, as the team sees them. The photo is always your GitHub one; your login always shows. */
-export function Profile({ me, colours, onColours, act, onClose, setupHidden, showSetup }: {
+export function Profile({ me, colours, onColours, act, onClose, setupHidden, showSetup, look, onLook }: {
+  look: Look; onLook: (l: Look) => void;
   me: { login: string; name: string }; colours: { main: string; accent: string }; onColours: (m: string, a: string) => void;
   act: (a: ActionInput) => string | null; onClose: () => void; setupHidden: boolean; showSetup: () => void;
 }) {
@@ -37,9 +38,9 @@ export function Profile({ me, colours, onColours, act, onClose, setupHidden, sho
         </label>
         <div className="labelled profile-colour">
           <span>Your colour</span>
-          <button type="button" className="swatch" aria-label="Choose your colours" aria-expanded={picking} onClick={() => setPicking((v) => !v)} />
+          <button type="button" className="swatch" aria-label="How crew looks: mode, background and colours" aria-expanded={picking} onClick={() => setPicking((v) => !v)} />
           <small>Teammates see your cards in your main colour.</small>
-          {picking && <ColourPicker className="down" main={colours.main} accent={colours.accent} onPick={onColours} onClose={() => setPicking(false)} />}
+          {picking && <ColourPicker className="down" main={colours.main} accent={colours.accent} onPick={onColours} look={look} onLook={onLook} onClose={() => setPicking(false)} />}
         </div>
         {setupHidden && <p className="profile-hidden">You hid Get set up. <button type="button" className="link-btn" onClick={showSetup}>Show it again</button></p>}
         {error && <p className="form-error" id="profile-err" role="alert">{error}</p>}

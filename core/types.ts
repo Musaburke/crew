@@ -25,7 +25,11 @@ export interface Commit { message: string; when: string }
 export interface Detail { body: string; commits: Commit[]; checks: { name: string; state: Checks }[] }
 export interface PR { number: number; title: string; by: string; draft: boolean; checks: Checks; review: 'approved' | 'waiting' | 'changes'; reviewer: string | null; reviewers?: string[] }
 /** A pull request that is finished: merged, or closed without merging. */
-export interface DonePR { number: number; title: string; by: string; merged: boolean; when: string; mergedBy?: string }
+export interface DonePR { number: number; title: string; by: string; merged: boolean; when: string; mergedBy?: string;
+  /** The task its branch was made for (login/12-name), so one finished piece of work isn't counted twice. */
+  task?: number }
+/** A task finished too long ago for the board: only the Overview calendar shows it. */
+export interface OldTask { number: number; title: string; who: string[]; when: string }
 export interface Activity { who: string; kind: 'commit' | 'pr' | 'note' | 'handoff' | 'task'; text: string; ago: number }
 
 /** Everything one dashboard screen needs, in one object. */
@@ -42,6 +46,8 @@ export interface Snapshot {
   prs: PR[];
   /** The last 20 merged or closed pull requests, newest first. */
   donePrs?: DonePR[];
+  /** Tasks closed more than 30 days ago (from the same read), for the calendar's Year view. */
+  oldTasks?: OldTask[];
   clashes: Clash[];
   detail: Record<string, Detail>;
   activity: Activity[];

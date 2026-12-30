@@ -2088,6 +2088,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	const prFor = (n) => prsRaw.find((p) => issueOfBranch(p.headRefName) === n || closes(p.body) === n);
 	const tasks = [];
 	const activity = [];
+	const oldTasks = [];
 	const notes = [];
 	const ideas = [];
 	const whoIsOn = (assignees, w) => {
@@ -2131,7 +2132,15 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		}
 		const pr = prFor(i.number);
 		const state = i.state === "CLOSED" ? "done" : labels.includes("crew:review") || pr && !pr.isDraft ? "review" : labels.includes("doing") ? "doing" : labels.includes("paused") ? "paused" : "todo";
-		if (state === "done" && i.closedAt && now - Date.parse(i.closedAt) > 2592e6) continue;
+		if (state === "done" && i.closedAt && now - Date.parse(i.closedAt) > 2592e6) {
+			oldTasks.push({
+				number: i.number,
+				title: i.title,
+				who: (i.assignees?.nodes || []).map((a) => canon(a.login)).filter(Boolean),
+				when: i.closedAt
+			});
+			continue;
+		}
 		const history = [{
 			when: i.createdAt,
 			text: "created it",
@@ -2343,7 +2352,8 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		merged: Boolean(p.merged),
 		when: p.mergedAt || p.closedAt,
 		by: canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName)) : canon(p.author?.login) || p.author?.login || "?",
-		...p.mergedBy?.login ? { mergedBy: canon(p.mergedBy.login) || p.mergedBy.login } : {}
+		...p.mergedBy?.login ? { mergedBy: canon(p.mergedBy.login) || p.mergedBy.login } : {},
+		...issueOfBranch(p.headRefName) ? { task: issueOfBranch(p.headRefName) } : {}
 	})).sort((a, b) => b.when.localeCompare(a.when));
 	for (const p of prsRaw) {
 		const by = canon(ownerOfBranch(p.headRefName)) && isTeam(ownerOfBranch(p.headRefName)) ? canon(ownerOfBranch(p.headRefName)) : canon(p.author?.login) || p.author?.login || "?";
@@ -2464,6 +2474,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 			phases,
 			prs,
 			donePrs,
+			oldTasks,
 			clashes,
 			detail,
 			activity: activity.slice(0, 40),
