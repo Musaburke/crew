@@ -301,7 +301,7 @@ function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
       {t.state !== 'done' && (
         <form className="talk-box" onSubmit={send}>
           <label className="sr-only" htmlFor={`talk-${t.number}`}>Message about #{t.number}</label>
-          <textarea id={`talk-${t.number}`} className="text-field" rows={2} value={text} maxLength={4000} onPaste={attach.onPaste} onChange={(e) => { setText(e.target.value); setError(''); }}
+          <textarea id={`talk-${t.number}`} className="text-field" rows={2} value={text} maxLength={4000} onPaste={attach.onPaste} onDragOver={attach.onDragOver} onDrop={attach.onDrop} onChange={(e) => { setText(e.target.value); setError(''); }}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(e); }}
             placeholder={others.length ? `Message ${andList(others.map(firstName))}` : 'Message the team about this task'} />
           <button className="btn small" type="submit" disabled={(!text.trim() && !attach.any) || attach.busy}>Send</button>
@@ -1426,7 +1426,7 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
         {n.deleted ? <p className="panel-note thread-closed">This note was deleted, so it can’t take replies.</p> : (
           <form className="thread-reply" onSubmit={send}>
             <textarea ref={box} className="text-field" rows={1} value={text} placeholder={`Reply to ${people.filter((l) => l !== ME).map((l) => firstName(l)).join(', ') || 'the thread'}`} aria-label="Reply" aria-invalid={!!error}
-              onPaste={attach.onPaste} onChange={(e) => { setText(e.target.value); setError(''); }}
+              onPaste={attach.onPaste} onDragOver={attach.onDragOver} onDrop={attach.onDrop} onChange={(e) => { setText(e.target.value); setError(''); }}
               onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) send(); }} />
             <button className="btn small" type="submit" disabled={(!text.trim() && !attach.any) || attach.busy}>Send</button>
             {attach.button}
@@ -1477,7 +1477,7 @@ export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<C
         <div className="labelled"><span>About <Opt /></span><Select label="About" value={about} options={aboutOptions} onChange={setAbout} /></div>
       </div>
       <label className="labelled"><span>Note <Req /></span>
-        <textarea className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={5} autoFocus aria-label="Note" aria-invalid={!!error} onPaste={attach.onPaste}
+        <textarea className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={5} autoFocus aria-label="Note" aria-invalid={!!error} onPaste={attach.onPaste} onDragOver={attach.onDragOver} onDrop={attach.onDrop}
           placeholder={start.ask ? 'What should change, and why? The first line is the title.' : 'The first line is the title.'} /></label>
       {attach.previews}
       <p className="task-card-note">The whole team can see every note. People in To also get a GitHub notification.</p>
