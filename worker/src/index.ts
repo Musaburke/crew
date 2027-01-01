@@ -9,7 +9,7 @@ import { appJwt } from './jwt';
 import { snapCache, remember } from './cache';
 import plugin from '../../plugin/.claude-plugin/plugin.json' with { type: 'json' }; // deployed from a release, so this is the live version
 import { Live, Refresher } from './live';
-import { MAX_SESSION, UA, refreshSession, tokenFrom } from './auth';
+import { MAX_SESSION, UA, endSession, refreshSession, tokenFrom } from './auth';
 import { readState, tokenKey } from './refresh';
 import { signed, repoOf, readCapped } from './webhook';
 import { IMAGE_ID_RE, IMAGE_MAX_BYTES, imageKey, sniff } from './images';
@@ -305,18 +305,9 @@ async function auth(req: Request, env: Env, url: URL): Promise<Response> {
   if (url.pathname === '/auth/logout' && req.method === 'POST') {
     const origin = req.headers.get('origin');
     if (req.headers.get('x-crew') !== '1' || (origin && origin !== url.origin)) return json({ error: 'Not from the dashboard.' }, 403);
-    // Signing out also revokes the token at GitHub, so a copied cookie is worthless afterwards.
+    // Signing out also ends the sign-in at GitHub (both tokens), so a copied cookie is worthless afterwards.
     const s = await unseal(env.SESSION_KEY, readCookie(req, COOKIE));
-    let revoked = true;
-    if (s) {
-      const res = await fetch(`https://api.github.com/applications/${env.GITHUB_CLIENT_ID}/token`, {
-        method: 'DELETE',
-        headers: { authorization: `Basic ${btoa(`${env.GITHUB_CLIENT_ID}:${env.GITHUB_CLIENT_SECRET}`)}`, accept: 'application/vnd.github+json', 'user-agent': UA, 'content-type': 'application/json' },
-        body: JSON.stringify({ access_token: s.a }),
-      }).catch(() => null);
-      // 204 revoked it; 404 means GitHub no longer knows the token. Anything else: it may still work for a while.
-      revoked = !!res && (res.ok || res.status === 404);
-    }
+    const revoked = s ? await endSession(env, s) : true;
     return json(revoked ? { ok: true } : { ok: true, revoked: false }, 200, { 'set-cookie': cookie(COOKIE, '', 0) });
   }
   return new Response('Not found', { status: 404, headers: SECURITY });

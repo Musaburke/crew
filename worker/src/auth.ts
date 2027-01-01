@@ -23,3 +23,27 @@ export async function refreshSession(env: { GITHUB_CLIENT_ID: string; GITHUB_CLI
   const fresh = await tokenFrom(env, { grant_type: 'refresh_token', refresh_token: s.r });
   return fresh ? seal(env.SESSION_KEY, { ...fresh, l: s.l, s: s.s }) : null;
 }
+
+/** Ends a sign-in at GitHub for good. Revoking the access token alone leaves the refresh token alive, and a copied
+ * cookie holds both. A refresh token works once, and using it kills the old access token too: so spend it here, revoke
+ * the new access token, and keep the new refresh token nowhere. True when nothing in the old cookie can work any more. */
+export async function endSession(app: { GITHUB_CLIENT_ID: string; GITHUB_CLIENT_SECRET: string }, s: Session): Promise<boolean> {
+  let token = s.a;
+  let spent = true;
+  if (s.r && s.re > Math.floor(Date.now() / 1000)) {
+    const t: any = await fetch('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': UA },
+      body: JSON.stringify({ client_id: app.GITHUB_CLIENT_ID, client_secret: app.GITHUB_CLIENT_SECRET, grant_type: 'refresh_token', refresh_token: s.r }),
+    }).then((r) => r.json()).catch(() => null);
+    if (t?.access_token) token = t.access_token;
+    else spent = t?.error === 'bad_refresh_token'; // already used or expired; anything else means it may still work
+  }
+  const res = await fetch(`https://api.github.com/applications/${app.GITHUB_CLIENT_ID}/token`, {
+    method: 'DELETE',
+    headers: { authorization: `Basic ${btoa(`${app.GITHUB_CLIENT_ID}:${app.GITHUB_CLIENT_SECRET}`)}`, accept: 'application/vnd.github+json', 'user-agent': UA, 'content-type': 'application/json' },
+    body: JSON.stringify({ access_token: token }),
+  }).catch(() => null);
+  // 204 revoked it; 404 means GitHub no longer knows the token. Anything else: it may still work for a while.
+  return spent && !!res && (res.ok || res.status === 404);
+}

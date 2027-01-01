@@ -118,3 +118,8 @@ Newest first. One entry per decision: date, who, what, why. Claude adds to this 
 - The note text holds `[image:<32 hex>]`, never a link, so GitHub shows a short word instead of a broken picture. The dashboard turns it into the image for the repo it is showing.
 - Viewing needs a sign-in that can see the repo (checked with GitHub, kept 60 s). Uploading needs push access and the crew App on the repo. Type comes from the bytes; no SVG; 5 MB.
 - Hosted dashboard only. Deleting a note does not delete its image yet.
+
+## 2026-12-30: Signing out ends both GitHub tokens
+- **Who:** Musa (overnight run, security pass)
+- **What:** Sign-out spends the refresh token, revokes the access token that gives, and keeps the new refresh token nowhere (`endSession` in `worker/src/auth.ts`). If GitHub can't be reached it still revokes the access token and answers `revoked: false`.
+- **Why:** GitHub's docs say revoking a token ends that one token, but that using a refresh token ends it and the old access token. Deleting the whole grant would also sign the person out on their other devices.
