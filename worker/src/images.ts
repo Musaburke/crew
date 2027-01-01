@@ -2,6 +2,9 @@
 // repo, keyed by owner/name so a picture only ever opens through a repo the person can see. The type is read from the
 // bytes, never from what the browser claims, and SVG is not an image here (it can carry script).
 export const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+/** What one repo owner may keep. Anyone can install the App on their own repo, so without this one stranger fills
+ * the free 1 GB and uploads stop for everyone. */
+export const IMAGE_OWNER_BYTES = 100 * 1024 * 1024;
 export const IMAGE_ID_RE = /^[0-9a-f]{32}$/;
 
 export function sniff(b: Uint8Array): 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | null {
@@ -14,3 +17,14 @@ export function sniff(b: Uint8Array): 'image/png' | 'image/jpeg' | 'image/gif' |
 }
 
 export const imageKey = (repo: { owner: string; name: string }, id: string) => `${repo.owner}/${repo.name}/${id}`.toLowerCase();
+
+/** Bytes an owner already keeps. An image saved before sizes were recorded counts as the largest allowed. */
+export async function ownerBytes(kv: KVNamespace, owner: string) {
+  let total = 0, cursor: string | undefined;
+  do {
+    const page = await kv.list<{ size?: number }>({ prefix: `${owner}/`.toLowerCase(), cursor });
+    for (const k of page.keys) total += k.metadata?.size ?? IMAGE_MAX_BYTES;
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return total;
+}

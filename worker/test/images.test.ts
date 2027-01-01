@@ -11,6 +11,7 @@ function kv(putError = false) {
   return {
     m,
     put: async (k: string, v: Uint8Array, o: any) => { if (putError) throw new Error('KV PUT failed: 429'); m.set(k, { value: new Uint8Array(v).slice().buffer, metadata: o.metadata }); },
+    list: async ({ prefix }: { prefix: string }) => ({ keys: [...m].filter(([k]) => k.startsWith(prefix)).map(([name, v]) => ({ name, metadata: v.metadata })), list_complete: true }),
     getWithMetadata: async (k: string) => m.get(k) || { value: null, metadata: null },
   };
 }
@@ -90,5 +91,17 @@ test('a refused KV write, a missing store and too many uploads each say so plain
     assert.match((await full.json() as any).error, /^Could not upload/);
     assert.equal((await worker.fetch(await upload(PNG), e(undefined))).status, 503);
     assert.equal((await worker.fetch(await upload(PNG), e(kv(), { UPLOAD_LIMIT: { limit: async () => ({ success: false }) } }))).status, 429);
+  } finally { m.restore(); }
+});
+
+test('one owner can’t keep more than 100 MB of images, across all their repos', async () => {
+  const store = kv(), m = github({ push: true });
+  store.m.set(`o/other/${'b'.repeat(32)}`, { value: PNG.slice().buffer, metadata: { size: 100 * 1024 * 1024 - 5 } });
+  try {
+    const r = await worker.fetch(await upload(PNG), e(store));
+    assert.equal(r.status, 403);
+    assert.match((await r.json() as any).error, /image space/);
+    assert.equal(store.m.size, 1);
+    assert.equal((await worker.fetch(await upload(PNG, 'p/r'), e(store))).status, 201, 'another owner is not affected');
   } finally { m.restore(); }
 });
