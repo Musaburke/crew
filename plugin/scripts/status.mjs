@@ -274,12 +274,21 @@ export async function collect(root, { fetch = true } = {}) {
 
   const staleMs = cfg.staleDays * 86400000;
   const people = [];
+  const asksMe = (pr) => cfg.review !== 'off' && !pr.isDraft && (pr.reviewRequests || []).some((r) => (r.login || '').toLowerCase() === status.me.toLowerCase());
   // Every assignee counts: an issue with two (edited on GitHub directly) shows both, flagged as shared.
   const issueOwners = new Map();
   for (const is of doing || []) issueOwners.set(is.number, { issue: is, logins: (is.assignees || []).map((a) => a.login) });
 
+  status.outside = 0;
   for (const pr of prs || []) {
     const login = ownerOf(cfg, pr);
+    // On a public repo anyone can open a pull request, from a branch named after any task. A stranger's is only counted:
+    // its words never reach Claude, and it can't take over a teammate's task or raise a clash.
+    if (!isTeam(cfg, login)) {
+      status.outside++;
+      if (asksMe(pr)) status.reviewsForMe.push({ number: pr.number, title: '(from outside the team, title not shown)', by: login, url: pr.url });
+      continue;
+    }
     const n = issueOfPr(pr);
     const issue = (doing || []).find((i) => i.number === n);
     const pushed = git(['log', '-1', '--format=%cI', `origin/${pr.headRefName}`], { cwd: root }) || pr.updatedAt;
@@ -293,7 +302,7 @@ export async function collect(root, { fetch = true } = {}) {
       lastPush: pushed, state: paused ? 'paused' : stale ? 'stale' : 'working',
     });
     if (n) issueOwners.delete(n);
-    if (cfg.review !== 'off' && !pr.isDraft && (pr.reviewRequests || []).some((r) => (r.login || '').toLowerCase() === status.me.toLowerCase()))
+    if (asksMe(pr))
       status.reviewsForMe.push({ number: pr.number, title: pr.title, by: nameOf(cfg, login), url: pr.url });
     if (login === status.me && approvalOf(pr) === 'APPROVED' && checkState(pr.statusCheckRollup) !== 'failing' && checkState(pr.statusCheckRollup) !== 'running')
       status.ready.push({ number: pr.number, title: pr.title, url: pr.url });
@@ -384,6 +393,7 @@ export function render(s, { max = 9000, chat = process.env.CLAUDE_CODE_SESSION_I
     const name = p.shared ? `Shared: ${p.shared.map((n) => clean(n, 40)).join(' and ')}` : who(s, p.login);
     T.push(`- ${name}: ${what} (${state}${pr})`);
   }
+  if (s.outside) T.push(`- ${s.outside} open pull request${s.outside > 1 ? 's' : ''} from people outside the team (not shown; see GitHub).`);
   const mine = chats.filter((c) => c.id !== chat);
   if (mine.length) {
     T.push('', '### Your other chats on this computer');
@@ -512,7 +522,7 @@ export async function digest(root, sinceIso) {
   const [merged, opened, mentions] = await Promise.all([
     gh(['pr', 'list', '--state', 'merged', '--search', `merged:>=${day}`, '--limit', '20', '--json', 'number,title,author,mergedAt'], root),
     gh(['issue', 'list', '--state', 'open', '--search', `created:>=${day}`, '--limit', '20', '--json', 'number,title,author,createdAt,labels'], root),
-    gh(['issue', 'list', '--state', 'all', '--search', `mentions:@me updated:>=${day}`, '--limit', '10', '--json', 'number,title,updatedAt'], root),
+    gh(['issue', 'list', '--state', 'all', '--search', `mentions:@me updated:>=${day}`, '--limit', '10', '--json', 'number,title,author,updatedAt'], root),
   ]);
   const since = new Date(sinceIso).getTime();
   const after = (t) => new Date(t).getTime() > since;
@@ -527,7 +537,7 @@ export async function digest(root, sinceIso) {
   for (const i of o.filter((x) => isTeam(cfg, x.author?.login))) L.push(`- New issue: #${i.number} ${t(i.title)}, by ${clean(nameOf(cfg, i.author?.login), 40)}`);
   const outsiders = o.filter((x) => !isTeam(cfg, x.author?.login)).length;
   if (outsiders) L.push(`- ${outsiders} new issue${outsiders > 1 ? 's' : ''} from people outside the team (not shown; see GitHub).`);
-  for (const i of at) L.push(`- You were mentioned on #${i.number} ${t(i.title)}`);
+  for (const i of at) L.push(`- You were mentioned on #${i.number} ${isTeam(cfg, i.author?.login) ? t(i.title) : '(from outside the team, title not shown)'}`);
   if (notes) L.push('- Shared notes changed (read docs/ before starting):', ...notes.split('\n').slice(0, 8).map((x) => `  - ${clean(x.replace(/^- /, ''), 120)}`));
   if (L.length === 1) L.push('- Nothing new.');
   return `${FENCE_START}\n${L.join('\n')}\n${FENCE_END}`;

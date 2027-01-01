@@ -123,3 +123,8 @@ Newest first. One entry per decision: date, who, what, why. Claude adds to this 
 - **Who:** Musa (overnight run, security pass)
 - **What:** Sign-out spends the refresh token, revokes the access token that gives, and keeps the new refresh token nowhere (`endSession` in `worker/src/auth.ts`). If GitHub can't be reached it still revokes the access token and answers `revoked: false`.
 - **Why:** GitHub's docs say revoking a token ends that one token, but that using a refresh token ends it and the old access token. Deleting the whole grant would also sign the person out on their other devices.
+## 2026-12-30: Strangers' text never reaches Claude
+- **Who:** Musa (overnight run, security pass)
+- **What:** `crew status` and session start only count open pull requests from people outside the team. They no longer show the title, stand in for a teammate's task or raise a clash. If one asks for your review you still hear about it, by number. Catch-up does the same for issues that mention you. `clean()` also drops invisible characters and half-open tags.
+- **Dashboard and `start` too:** a pull request's branch name and "Closes #5" only count when a teammate opened it, or its branch is in this repo (that needs push access). Otherwise it is listed under its real author and touches no task, card or clash. Once merged, it counts for its task. `start` ignores strangers' pull requests, so they can't make a task look taken or undo a claim.
+- **Why:** On a public repo anyone can open a pull request or issue, and its title would sit in every teammate's session. New issues already worked this way.

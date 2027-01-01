@@ -102,7 +102,7 @@ test('solo: two chats never start different tasks in one folder', { skip }, asyn
 
 test('solo: a claim goes when the chat ends, pauses, fails to start or falls quiet, and the next chat gets the folder', { skip }, () => {
   const r = repo('ends');
-  assert.notEqual(crew(r, 'A', ['start', '5'], [issue(5, 'Flight search'), { match: 'pr list', out: [{ number: 8, headRefName: 'ali/5-x', author: { login: 'ali' }, body: '' }] }]).code, 0);
+  assert.notEqual(crew(r, 'A', ['start', '5'], [{ match: 'issue view 5 --json number', out: { number: 5, title: 'Flight search', body: '', assignees: [{ login: 'ali' }], labels: [], state: 'OPEN' } }, { match: 'pr list', out: [] }]).code, 0);
   assert.deepEqual(holders(r), []);
   assert.equal(crew(r, 'A', ['start', '5', '--worktree']).code, 0);
   hook('handoff', { cwd: r, session_id: 'A' });

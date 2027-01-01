@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
-import { run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, clean } from './lib.mjs';
+import { run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, isTeam, clean } from './lib.mjs';
 import { commonDir, claimTask, releaseClaims, terminalId } from './chats.mjs';
 import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf, chatsHere, readWaits, waitWords } from './status.mjs';
 
@@ -133,7 +133,8 @@ const commands = {
     }
     // Who holds it: the owner of its open PR (crew opens one at the start), else the assignees.
     const openPrs = ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author', '--limit', '100'], root) || [];
-    const pr0 = openPrs.find((p) => issueOfPr(p) === n);
+    // A stranger's pull request (public repos) never holds a task.
+    const pr0 = openPrs.find((p) => issueOfPr(p) === n && (isTeam(cfg, ownerOf(cfg, p)) || ownerOf(cfg, p) === me));
     // With helpers, the owner is written in the issue (crew:with), the way the dashboard reads it; else the first assignee.
     const assigned = issue.assignees.map((a) => a.login);
     const withOwner = (/<!--\s*crew:with\s+owner=([A-Za-z0-9-]+)/.exec(issue.body || '') || [])[1];
@@ -1188,7 +1189,7 @@ export function goLiveNote(r = root) {
 
 /** What crew merge says when open PRs build on the branch it would delete. */
 export function dependentWarning(cfg, pr, dependents) {
-  const list = dependents.map((d) => `PR #${d.number} ${d.title} (${nameOf(cfg, d.author?.login)})`).join(', ');
+  const list = dependents.map((d) => (isTeam(cfg, d.author?.login) ? `PR #${d.number} ${clean(d.title)} (${nameOf(cfg, d.author?.login)})` : `PR #${d.number} (from outside the team, title not shown)`)).join(', ');
   return `Not merged yet: ${list} ${dependents.length > 1 ? 'build' : 'builds'} on your branch ${pr.headRefName}. Merging deletes that branch, which would leave ${dependents.length > 1 ? 'those pull requests' : 'that pull request'} without its base.\nAsk the user: merge and keep the branch (crew merge --keep-branch), so ${dependents.length > 1 ? 'their PRs stay' : 'their PR stays'} as ${dependents.length > 1 ? 'they are' : 'it is'}, or wait and talk to ${[...new Set(dependents.map((d) => nameOf(cfg, d.author?.login)))].join(' and ')} first.`;
 }
 
@@ -1267,7 +1268,8 @@ export function memberMayRun(args, me) {
 /** When someone else opened a PR for this issue before me, theirs wins: { number, owner } or null. */
 export function raceLoser(prs, n, me, cfg) {
   const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
-  const forIssue = prs.filter((p) => issueOfPr(p) === n).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || a.number - b.number);
+  // Only the team can win: a stranger's earlier pull request must not undo a teammate's claim.
+  const forIssue = prs.filter((p) => issueOfPr(p) === n && (isTeam(cfg, ownerOf(cfg, p)) || same(ownerOf(cfg, p), me))).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || a.number - b.number);
   const first = forIssue[0];
   if (!first || same(ownerOf(cfg, first), me)) return null;
   return forIssue.some((p) => same(ownerOf(cfg, p), me)) ? { number: first.number, owner: ownerOf(cfg, first) } : null;

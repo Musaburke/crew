@@ -1385,3 +1385,35 @@ test('crew versions: one comment per person, edited when it changes, never a new
   assert.equal(latest, '1.10.0');
   assert.deepEqual(['1.10.0', '1.9.3', undefined].map((v) => crewState(v, latest)), ['current', 'behind', 'unknown']);
 });
+
+// On a public repo anyone can open a pull request from their own fork, and name the branch after anyone's task.
+const strangers = (over = {}) => {
+  const d = fixture();
+  const mine = d.repository.pullRequests.nodes[0]; // ben/1-search
+  d.repository.pullRequests.nodes.unshift({ ...mine, number: 66, title: 'Buy cheap pills', isDraft: false, headRefName: 'ana/1-search', body: 'Closes #1', author: { login: 'mallory' }, isCrossRepository: true, files: { nodes: [{ path: 'src/types.ts' }] }, ...over });
+  return d;
+};
+
+test('snapshot: a stranger’s fork can’t pose as a teammate, take their task or raise a clash', () => {
+  const clean = buildSnapshot(fixture(), repo, NOW).snap;
+  const { snap } = buildSnapshot(strangers(), repo, NOW);
+  assert.equal(snap.prs.find((p) => p.number === 66).by, 'mallory', 'credited to who really opened it');
+  assert.ok(!snap.activity.some((a) => a.who === 'ana' && a.text.includes('Buy cheap pills')), 'not in the feed as ana');
+  const ana = snap.team.find((p) => p.login === 'ana');
+  assert.deepEqual([ana.pr, ana.issue, ana.files], [null, null, []], 'ana’s card is untouched');
+  assert.deepEqual(snap.clashes, clean.clashes, 'no made-up clash');
+  const t1 = snap.tasks.find((t) => t.number === 1);
+  assert.deepEqual([t1.state, t1.pr], ['doing', 5], 'ben’s task keeps its state and its real pull request');
+});
+
+test('snapshot: a stranger’s closed pull request is theirs, and stands for no task until it is merged', () => {
+  const done = (over) => { const d = fixture(); d.repository.donePrs = { nodes: [{ number: 67, title: 'Spam', headRefName: 'ana/1-search', merged: false, mergedAt: null, closedAt: '2026-12-05T09:00:00Z', author: { login: 'mallory' }, mergedBy: null, isCrossRepository: true, ...over }] }; return buildSnapshot(d, repo, NOW).snap.donePrs[0]; };
+  assert.deepEqual([done({}).by, done({}).task], ['mallory', undefined]);
+  assert.deepEqual([done({ merged: true }).by, done({ merged: true }).task], ['mallory', 1], 'a teammate merged it, so it counts for the task, under its author’s name');
+});
+
+test('snapshot: the branch name still says whose work it is, for teammates’ forks and for bots inside the repo', () => {
+  const by = (over) => buildSnapshot(strangers(over), repo, NOW).snap.prs.find((p) => p.number === 66).by;
+  assert.equal(by({ author: { login: 'cy' }, isCrossRepository: true }), 'ana');
+  assert.equal(by({ author: { login: 'some-bot' }, isCrossRepository: false }), 'ana', 'only people with push access can make a branch here');
+});
