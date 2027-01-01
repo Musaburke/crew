@@ -1048,6 +1048,37 @@ for (const w of [1440, 390]) {
   await ctx.close();
 }
 
+// Sign-in page: its three blocks once shared a class name with the Plan's roadmap, which squashed them.
+for (const w of [1440, 390]) {
+  const { page, ctx, errors } = await fresh('', '', w);
+  await page.goto(`http://127.0.0.1:${PORT}/`);
+  await page.waitForTimeout(500);
+  const bad = await page.locator('.signin .how article').evaluateAll((all) => all.filter((a) => {
+    const h = a.querySelector('h3').getBoundingClientRect(), p = a.querySelector('p').getBoundingClientRect(), box = a.getBoundingClientRect();
+    return h.bottom > p.top + 1 || h.left < box.left + 12 || p.bottom > box.bottom - 12;
+  }).length);
+  check(`sign-in ${w}: How it works words sit inside their cards, heading above text`, bad === 0 && (await page.locator('.signin .how article').count()) === 3, String(bad));
+  check(`sign-in ${w}: no errors`, errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
+
+// Tasks: the due date lines up with the chips beside it (the sign-in page's "soon" style once pushed it down).
+{
+  const { page, ctx } = await fresh('#tasks');
+  const off = await page.locator('.editors:has(.locked):has(.due-chip.soon)').evaluateAll((all) => all.map((e) => Math.abs(e.querySelector('.locked').getBoundingClientRect().top - e.querySelector('.due-chip').getBoundingClientRect().top)));
+  check('tasks: due date level with the chips beside it', off.length > 0 && off.every((n) => n <= 1), off.join(','));
+  await ctx.close();
+}
+
+// History on a phone: a long task name stays inside the panel.
+{
+  const { page, ctx } = await fresh('#history', '', 390);
+  await page.locator('.log-task').first().evaluate((b) => { b.textContent = `#12 ${'Long'.repeat(40)}`; });
+  check('history 390: long task name stays inside its row', await page.locator('.log-task').first().evaluate((b) => b.getBoundingClientRect().right <= b.closest('li').getBoundingClientRect().right + 1));
+  check('history 390: no sideways scroll', !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)));
+  await ctx.close();
+}
+
 await browser.close();
 server.kill();
 console.log(`\n${pass} passed, ${fail} failed`);
