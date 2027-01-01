@@ -28,33 +28,35 @@ export function decide(input, ctx) {
     const later = 'Switch branches in a command of its own first, then run the rest, so crew can check which branch it lands on.';
     if (ctx.root && switchesBranch(cmd) && shellWrite(cmd, ctx.root, input.cwd || ctx.root)) return deny(`This command switches branch and then changes files. ${later}`);
     // Look at each simple command on its own, so "git status && echo -f" never trips the force check.
-    for (const part of splitParts(cmd)) {
-      if (ctx.skip?.has(part)) continue; // a git command that runs in another repo: judged there
-      // Quotes off, so sh -c 'git push origin main' reads as the push it is.
-      const c = part.replace(/['"]/g, ' ').trim();
-      if (!/\bgit\b/.test(c)) continue;
-      const sub = gitSub(part.trim());
-      if (moved.test(sub || '') && !/\s--(\s|$)/.test(c)) { switched = true; continue; }
+    for (const [i, { part, env, piped }] of commandParts(cmd, '/').entries()) {
+      if (ctx.skip?.has(i)) continue; // a git command that runs in another repo: judged there
+      const words = gitWords(part, env, piped);
+      if (!words) continue;
+      const sub = subOf(words);
+      if (moved.test(sub || '') && !words.includes('--')) { switched = true; continue; }
       if (switched && ['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am', 'pull'].includes(sub)) return deny(`This command switches branch and then runs git ${sub}. ${later}`);
+      const at = words.indexOf(sub, words.findIndex(isGit) + 1);
+      // Settings given on the command line can rename a push or choose what it sends: then the words below mean nothing.
+      if (words.slice(0, Math.max(at, 0)).some((w) => /^(alias\.|push\.default=(matching|upstream|tracking)|remote\.[^=]*\.(push|mirror)=)/i.test(w)))
+        return deny('Run git without alias, push.default or remote push settings on the command line, so crew can see what it does.');
       if (sub === 'push') {
-        if (/--force(?!-with-lease|-if-includes)\b|--force$|\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)|\s\+\S/.test(c))
+        const { flags, targets } = pushArgs(words.slice(at + 1));
+        if (flags.some((w) => w === '--force' || /^-[a-zA-Z]*f/.test(w)) || targets.some((w) => w.startsWith('+')))
           return deny('No force-push. To rewrite your own branch use --force-with-lease, and never on a branch someone else uses.');
-        const words = c.split(/\s+/);
-        if (words.some((w) => w === '--all' || w === '--mirror'))
-          return deny(`No --all or --mirror pushes: they can update ${main}. Push your own branch.`);
-        // Every refspec, normalised: drop a leading +, take the destination after ":", strip refs/heads/.
-        const dest = (w) => w.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '');
-        const targets = words.slice(words.indexOf('push') + 1).filter((w) => w && !w.startsWith('-'));
-        if (targets.some((w) => dest(w) === main))
+        // git takes any clear start of a long option: --mirro is --mirror.
+        if (flags.some((w) => w.length > 3 && ['--all', '--mirror', '--branches'].some((o) => o.startsWith(w))))
+          return deny(`No --all, --branches or --mirror pushes: they can update ${main}. Push your own branch.`);
+        if (targets.some((w) => landsOn(w, main)) || workedOut(targets, main))
           return deny(`Never push to ${main}. Open a pull request instead (the crew finish skill does it).`);
+        if (/^(\S*\/)?xargs$/.test(words[0])) return deny('Name the branch in the push itself, not through xargs, so crew can check where it goes.');
         // No refspec given: git pushes to @{push}, which can be main (push.default=upstream with main as upstream).
         if (targets.length <= 1 && ctx.pushDest && ctx.pushDest.replace(/^[^/]+\//, '') === main)
           return deny(`This branch pushes to ${main} by default. Push to your own branch: git push -u origin HEAD:<your-branch>.`);
         // No refspec, or a bare HEAD, pushes whatever branch the switch landed on: main, maybe.
-        if (switched && (targets.length <= 1 || targets.slice(1).some((w) => /^\+?HEAD$/.test(w)))) return deny(`This command switches branch and then pushes without naming the branch. ${later}`);
+        if (switched && (targets.length <= 1 || targets.slice(1).some((w) => /^(HEAD|@)$/.test(w)))) return deny(`This command switches branch and then pushes without naming the branch. ${later}`);
         if (onMain) return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
       }
-      if (onMain && ['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am'].includes(sub) && !/--ff-only/.test(c))
+      if (onMain && ['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am'].includes(sub) && !(sub === 'merge' && words.includes('--ff-only')))
         return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
     }
     return null;
@@ -91,6 +93,115 @@ export function decide(input, ctx) {
   const tip = 'To stop these questions, tell Claude "just warn me about other areas" or "turn the area check off".';
   if (mode === 'warn') return { warn: `${why} (guard: warn)` };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Allow this edit? ${tip}` } };
+}
+
+/** Commands whose arguments are only text or a search: a git command quoted inside them is not run. */
+const TEXT_ONLY = /^(echo|printf|grep|egrep|fgrep|rg|gh|cat)$/;
+/** The words of a simple command that runs git, or null. Read as a shell would first; failing that with the quotes off,
+ * so eval 'git push origin main' reads as the push it is, unless the quotes are only text (gh pr create --body '...').
+ * Text piped onward or saved to a file may reach a shell, so it still counts. */
+function gitWords(part, env, piped) {
+  const known = (w) => expandVars(w, env); // after the split: a value with a space in it is still one word
+  const words = shellWords(part).map(known);
+  if (subOf(words)) return words;
+  if (!piped && !redirsIn(part).targets.some((t) => t !== null && !t.startsWith('/dev/')) && TEXT_ONLY.test(path.basename(unwrap(words)[0] || ''))) return null;
+  const loose = part.replace(/['"]/g, ' ').trim().split(/\s+/).map(known);
+  return subOf(loose) ? loose : null;
+}
+
+/** The arguments after "git push": options, and the remote and refspecs. Redirections (2>&1, > file) and the values of
+ * options that take one are neither. */
+function pushArgs(args) {
+  const flags = [], targets = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i];
+    if (/^(\d*|&)[<>]/.test(w)) { if (/^(\d*|&)[<>]+\|?$/.test(w)) i++; continue; }
+    if (['-o', '--push-option', '--receive-pack', '--exec', '--repo'].includes(w)) { i++; continue; }
+    if (w.startsWith('#')) break;
+    if (!w) continue;
+    if (w.startsWith('-')) flags.push(w); else targets.push(...braces(w));
+  }
+  return { flags, targets };
+}
+/** a{b,c}d as the shell gives it: abd acd. */
+function braces(w) {
+  const m = /^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/.exec(w);
+  return m ? m[2].split(',').flatMap((x) => braces(m[1] + x + m[3])) : [w];
+}
+/** Can this refspec update main? Its destination is what follows the last ":"; a lone ":" means every branch both sides
+ * have, and a * can stand for main. */
+function landsOn(spec, main) {
+  const bare = spec.replace(/\\/g, '').replace(/^\+/, ''); // ma\in is main
+  if (bare === ':') return true;
+  const dest = bare.split(':').pop().replace(/^(refs\/)?heads\//, '');
+  if (!dest.includes('*')) return dest === main;
+  const [a, b] = dest.split('*');
+  return ['', 'refs/', 'refs/heads/', 'heads/'].some((p) => (p + main).startsWith(a) && (p + main).endsWith(b));
+}
+
+/** Does a $( ), a backtick, ${X:-...} or $'...' in the branch name mention main? What it gives can't be known here, so
+ * naming main is enough. $(git branch --show-current) and $BRANCH don't, and stay allowed. */
+function workedOut(targets, main) {
+  const s = targets.join(' '), at = s.search(/[$`]/);
+  return at >= 0 && s.slice(at).split(/[^\w./-]+|:-?/).some((w) => w.replace(/^-|^(refs\/)?heads\//g, '') === main);
+}
+
+/** A part as text that reads the same on its own: variables set earlier in the command are filled in. */
+function spelledOut({ part, env }) {
+  return lexWords(part).map(({ v, raw }) => {
+    const w = expandVars(v, env);
+    return w === v ? raw : `'${w.replace(/'/g, `'"'"'`)}'`;
+  }).join(' ');
+}
+
+/** The command itself, without what runs it: A=1, env, command, sudo -u me, then, do ... */
+function unwrap(words) {
+  let i = 0;
+  for (; i < words.length; i++) {
+    const w = words[i];
+    if (/^[A-Za-z_]\w*=/.test(w) || /^(if|then|elif|else|while|until|do|!|\{|time|nohup|exec|builtin)$/.test(w)) continue;
+    if (!/^(sudo|env|command)$/.test(path.basename(w))) break;
+    while (words[i + 1]?.startsWith('-')) i += /^(-[ugCS]|--user|--group|--unset|--chdir)$/.test(words[i + 1]) ? 2 : 1;
+  }
+  return words.slice(i);
+}
+
+/** What a shell runs inside this text: the commands in $( ), backticks, <( ) and >( ), not those in single quotes. */
+function substitutions(s) {
+  const out = [];
+  let dq = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '"') { dq = !dq; continue; }
+    if (ch === "'" && !dq) { const e = s.indexOf("'", i + 1); if (e < 0) break; i = e; continue; }
+    if (ch === '`') {
+      let e = i + 1;
+      while (e < s.length && s[e] !== '`') e += s[e] === '\\' ? 2 : 1;
+      out.push(s.slice(i + 1, e)); i = e; continue;
+    }
+    if (s[i + 1] !== '(' || !(ch === '$' || (!dq && (ch === '<' || ch === '>')))) continue;
+    if (ch === '$' && s[i + 2] === '(') { i += 2; continue; } // $(( sum ))
+    let depth = 1, q = null, e = i + 2;
+    for (; e < s.length && depth; e++) {
+      const c = s[e];
+      if (c === '\\') { e++; continue; }
+      if (q) { if (c === q) q = null; } else if (c === '"' || c === "'") q = c; else if (c === '(') depth++; else if (c === ')') depth--;
+    }
+    out.push(s.slice(i + 2, depth ? e : e - 1)); i = e - 1;
+  }
+  return out;
+}
+
+/** The command without its heredoc bodies, which are text (cat <<EOF > file still writes the file). Two bodies stay: one
+ * fed to a shell or saved as a .sh script, and the $( ) parts of an unquoted one, which the shell runs. A heredoc that never ends stays too. */
+function withoutDocs(cmd) {
+  return String(cmd).replace(/([^\n]*?)(?<!<)<<(?!<)-?[ \t]*(['"]?)([A-Za-z_]\w*)\2([^\n]*)\n(?:([\s\S]*?)\n)?[ \t]*\3[ \t]*(?=\n|\)|$)/g, (m, before, q, tag, rest, body = '') => {
+    const shell = /(^|[\s;&|(/])(?:[bzdk]?a?sh|eval|source)\b[^|;&]*$/.test(before) || /\|\s*(?:sudo\s+)?(?:\S*\/)?[bzdk]?a?sh\b/.test(rest)
+      || />\s*\S*\.(?:[bzdk]?a?sh|command)\b/.test(`${before} ${rest}`);
+    const runs = shell ? body : q ? '' : substitutions(body.replace(/['"]/g, ' ')).join('\n');
+    return `${before} ${rest}${runs ? `\n${runs}` : ''}`;
+  });
 }
 
 /** Words of one simple command, split the way a shell does: quotes can sit inside a word (-c user.name="A B" is one
@@ -213,7 +324,7 @@ export function commandParts(cmd, cwd, env0) {
   const known = (t) => typeof t === 'string' && t !== '' && t !== '-' && !t.startsWith('-') && !/[$`*?(){}]/.test(t) && !/^~[^/\\]/.test(t);
   const at = (base, t) => path.resolve(base, t.replace(/^~(?=[\\/]|$)/, os.homedir()));
   const out = [];
-  const toks = splitTokens(String(cmd));
+  const toks = splitTokens(withoutDocs(cmd));
   for (let t = 0; t < toks.length; t++) {
     if (toks[t].op) {
       const o = toks[t].op;
@@ -224,6 +335,10 @@ export function commandParts(cmd, cwd, env0) {
       continue;
     }
     const part = toks[t].text;
+    const piped = toks[t + 1]?.op === 'pipe';
+    env.set('PWD', dir);
+    // What $( ) and backticks run counts as a command of its own; its cd stays inside it.
+    for (const inner of substitutions(part)) out.push(...commandParts(inner, dir, env));
     const raw = shellWords(part);
     if (raw[0] === '{') raw.shift(); // { cmd; } is a group in the same shell
     if (!raw.length || (raw.length === 1 && raw[0] === '}')) continue;
@@ -265,7 +380,7 @@ export function commandParts(cmd, cwd, env0) {
       if (['-c', '--namespace', '--exec-path'].includes(w)) { i++; continue; }
       if (!w.startsWith('-')) break;
     }
-    out.push({ part, dir: here, env: new Map(env) });
+    out.push({ part, dir: here, env: new Map(env), piped });
   }
   return out;
 }
@@ -275,14 +390,12 @@ function expandVars(w, env) {
   return String(w).replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, a, b) => (env.has(a || b) ? env.get(a || b) : m));
 }
 
-const WRITERS = /^(rm|mv|cp|touch|truncate|tee|mkdir|rmdir|ln|install|patch)$/;
+const WRITERS = /^(rm|mv|cp|touch|truncate|tee|mkdir|rmdir|ln|install|patch|rsync|dd)$/;
 /** The first repo file a shell command would write, or null. Looks at redirections, in-place edits and file
  * commands. Quoted text is read as text, so echo "a > b" is not a write, while a quoted file argument or the
  * script of bash -c "..." is looked at. Paths outside the repo (and /dev/*) are fine. */
 export function shellWrite(cmd, root, cwd) {
-  // Heredoc bodies first (keep the rest of the marker line: `cat <<EOF > file` still writes).
-  const noDocs = String(cmd).replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)(?:\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)|[\s\S]*$)/g, ' $3');
-  for (const { part, dir, env } of commandParts(noDocs, cwd)) {
+  for (const { part, dir, env } of commandParts(cmd, cwd)) {
     const hit = partWrite(part, root, dir, env);
     if (hit) return hit;
   }
@@ -347,15 +460,15 @@ function partWrite(part, root, cwd, env) {
     if (!targets.length && /^\d*<$/.test(raw)) i++; // "< file"
   }
   if (!words.length) return null;
-  const c = words.join(' ');
-  const tool = words[0] === 'sudo' ? words[1] : words[0];
-  const rest = words[0] === 'sudo' ? words.slice(2) : words.slice(1);
+  const [first = '', ...rest] = unwrap(words);
+  const tool = path.basename(first);
   const plain = rest.filter((w) => !w.startsWith('-') && w !== '');
   const inPlace = ['sed', 'perl'].includes(tool) && rest.some((w) => /^-[a-zA-Z]*i|^--in-place/.test(w));
-  if (!(inPlace || WRITERS.test(tool || '') || /^git\s+(apply|am)\b/.test(c))) return null;
+  if (!(inPlace || WRITERS.test(tool || '') || (tool === 'git' && /^(apply|am)$/.test(rest[0] || '')))) return null;
   let looked = plain;
-  if (['cp', 'ln', 'install'].includes(tool)) {
-    // cp, ln and install only write their destination: the last argument, or the folder after -t.
+  if (tool === 'dd') looked = plain.filter((w) => w.startsWith('of=')).map((w) => w.slice(3));
+  else if (['cp', 'ln', 'install', 'rsync'].includes(tool)) {
+    // cp, ln, install and rsync only write their destination: the last argument, or the folder after -t.
     const t = rest.findIndex((w) => w === '-t' || w.startsWith('--target-directory'));
     const dest = t >= 0 ? (rest[t].includes('=') ? rest[t].split('=')[1] : rest[t + 1]) : plain.at(-1);
     looked = dest ? [dest] : [];
@@ -465,15 +578,15 @@ async function main() {
     // A git command that runs in another repo (cd /B && git commit, git -C /B push) is judged in that repo, with its
     // own crew.json and branch. Everything else in the command is judged in the session's repo, exactly as before.
     const away = new Map();
-    for (const p of commandParts(input.tool_input?.command || '', start)) {
+    for (const [i, p] of commandParts(input.tool_input?.command || '', start).entries()) {
       if (!/\bgit\b/.test(p.part) || !gitSub(p.part)) continue;
       let d = p.dir; // a folder that isn't there (yet) is judged by the nearest one that is
       while (!fs.existsSync(d) && path.dirname(d) !== d) d = path.dirname(d);
       const root = repoRoot(d);
       if (!root || (home && fs.realpathSync.native(root) === fs.realpathSync.native(home))) continue;
       if (!away.has(root)) away.set(root, []);
-      away.get(root).push(p.part);
-      skip.add(p.part);
+      away.get(root).push(spelledOut(p));
+      skip.add(i);
     }
     for (const [root, parts] of away) {
       out = judge({ ...input, cwd: root, tool_input: { ...input.tool_input, command: parts.join('\n') } }, root, null);

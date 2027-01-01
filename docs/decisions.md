@@ -8,6 +8,12 @@ Newest first. One entry per decision: date, who, what, why. Claude adds to this 
 - **Shared shapes:** `DonePR.task` is the task a branch was made for. `Snapshot.oldTasks` lists tasks closed more than 30 days ago, from the same GitHub read, so Year has something to show. It still reaches back only as far as the 100 most recently changed issues.
 - **For whoever writes styles next:** a colour that differs per mode is written `light-dark(light, dark)`. Faint fills use `rgb(var(--tint) / 0.08)` and sunk boxes use `--well`. A plain `rgba(255, 255, 255, …)` disappears in light mode.
 
+## 2026-12-30: The guard reads more of what a shell would run
+- **Who:** Musa's overnight security pass, built by Claude
+- **What:** The guard now judges commands inside `$( )`, backticks and `<( )`, fills in variables set earlier in the same command, understands every refspec that can land on main (`:`, `heads/main`, `*`, `{a,main}`), and judges a repeated command once per repo. Heredoc bodies are text unless a shell gets them or they are saved as a `.sh` file. Quoted text given to `echo`, `grep`, `rg`, `cat` or `gh` no longer counts as a push, unless it is piped on or saved to a file.
+- **Why:** An apostrophe in a heredoc hid every command after it. Replaying 3,913 past commands as if on main, the old guard missed 10 commits that way.
+- **Limit:** It is a safety net for an honest assistant, not a wall. It can't see inside scripts, `python -c` or variables set elsewhere. `git restore`, `git stash pop`, `find -delete` and `xargs rm` on main are not stopped, though a commit after them is. Only GitHub branch protection really locks main.
+
 ## 2026-12-29: Solo mode: one person's chats claim tasks from each other
 - **Who:** Musa (grill, 22 Dec), built by Claude overnight
 - **What:** crew.json `"mode": "solo"` (#139); left out, or anything else, means team. Setup asks "team or solo". In solo, `crew start` first claims the task for that chat in `<shared .git>/crew/claims/<issue>.json`, and a second chat is refused, also when it would only resume. An edit on a task's branch claims that task too, and the guard asks once when another live chat has it. A claim ends with the chat, on pause or merge, or after 45 minutes without a tool call. Solo has no review, no collaborators joining, no version comment, no "since you were last here" digest. `crew idea` saves or lists issues labelled `idea`. Notes stay in `docs/notes.md`. Solo setup changes no settings file: the status line is only offered.
