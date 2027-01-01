@@ -70,9 +70,9 @@ export function SignIn() {
 
         <section className="how" aria-labelledby="how-title">
           <h2 id="how-title">How it works</h2>
-          <div className="steps">
+          <div className="signin-steps">
             {STEPS.map((s) => (
-              <article key={s.title} className="step">
+              <article key={s.title} className="signin-step">
                 <h3>{s.title}</h3>
                 <p>{s.body}</p>
               </article>

@@ -183,10 +183,11 @@ code, .mono { font-family: var(--mono); font-size: 0.875em; }
 .how, .install, .again { width: min(1080px, calc(100% - 40px)); margin: 0 auto; padding: clamp(72px, 12vh, 120px) 0 0; }
 .signin h2 { font-size: var(--step-head); font-weight: 600; letter-spacing: -0.02em; margin: 0 0 8px; }
 .signin .install .lede, .signin .again .lede { color: var(--muted); margin: 0 0 24px; }
-.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 24px; }
-.step { background: var(--surface); border-radius: var(--radius); padding: 26px 24px 28px; }
-.step h3 { font-size: var(--step-lead); font-weight: 600; letter-spacing: -0.01em; margin: 0 0 10px; }
-.step p { margin: 0; color: #cfd1d6; }
+/* Not "steps": the Plan's roadmap has that name, and one stylesheet serves both pages. */
+.signin-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 24px; }
+.signin-step { background: var(--surface); border-radius: var(--radius); padding: 26px 24px 28px; }
+.signin-step h3 { font-size: var(--step-lead); font-weight: 600; letter-spacing: -0.01em; margin: 0 0 10px; }
+.signin-step p { margin: 0; color: #cfd1d6; }
 .cmds { display: grid; gap: 10px; max-width: 560px; }
 .cmd { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px 14px 20px; border: 0; border-radius: 14px; background: var(--surface); cursor: pointer; text-align: left; transition: background-color 0.2s var(--ease), transform 0.2s var(--ease); }
 .cmd:hover { background: light-dark(#eceef3, #1b1b1e); } .cmd:active { transform: scale(0.99); }
@@ -194,7 +195,7 @@ code, .mono { font-family: var(--mono); font-size: 0.875em; }
 .cmd span { color: var(--muted); font-size: var(--step-small); }
 .cmd span.copied { color: var(--main); }
 .again { padding-bottom: 140px; text-align: center; display: flex; flex-direction: column; align-items: center; }
-@media (max-width: 860px) { .steps { grid-template-columns: 1fr; } }
+@media (max-width: 860px) { .signin-steps { grid-template-columns: 1fr; } }
 
 /* Logo: hover or focus and the mini fence's valley rises into a peak, centre first. */
 a.brand { color: inherit; text-decoration: none; border-radius: 10px; }
@@ -428,6 +429,8 @@ a.repo-switch:focus-visible { outline: 2px solid var(--main); outline-offset: 2p
 .seg button[aria-pressed='true'] { background: rgb(var(--tint) / 0.1); color: var(--ink); }
 .seg button:focus-visible { outline: 2px solid var(--main); outline-offset: 1px; }
 .seg.small button { padding: 3px 9px; font-size: 0.75rem; }
+/* Same look, taller tap area: 22px is easy to miss with a thumb. */
+.seg.small button { position: relative; } .seg.small button::after { content: ''; position: absolute; inset: -9px -2px; }
 .custom { display: flex; gap: 16px; }
 .custom label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--step-small); }
 .custom input { width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; }
@@ -776,7 +779,9 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
   .task-sheet .task-detail { grid-template-columns: 1fr; }
   .offer-ask { flex-wrap: wrap; }
   .log li { flex-wrap: wrap; }
-  .log-task { max-width: 100%; margin-left: 40px; }
+  /* The task sits on its own line under the words, level with them and never past the panel's edge. */
+  .log-words { flex-basis: calc(100% - 92px); }
+  .log-task { max-width: calc(100% - 40px); margin-left: 40px; }
 }
 
 /* ---- 5 Dec audit ---- */
@@ -798,7 +803,7 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .doc code { padding: 1px 6px; border-radius: 6px; background: rgb(var(--well) / calc(0.35 * var(--well-k))); font-family: var(--mono); font-size: 0.875em; }
 .doc a { color: var(--main); }
 .doc .check-item { list-style: none; margin-left: -20px; display: flex; gap: 8px; align-items: baseline; }
-.soon { margin: 14px 0 0; color: var(--muted); font-size: var(--step-small); text-align: center; }
+.signin .soon { margin: 14px 0 0; color: var(--muted); font-size: var(--step-small); text-align: center; }
 .link-counts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
 .link-count { width: 100%; display: grid; gap: 2px; padding: 12px 14px; border: 0; border-radius: 12px; background: color-mix(in oklab, var(--c) 10%, var(--surface)); color: var(--ink); font: inherit; text-align: left; cursor: pointer; transition: background-color 0.2s var(--ease); }
 .link-count:hover { background: color-mix(in oklab, var(--c) 18%, var(--surface)); } .link-count:active { transform: scale(0.98); }

@@ -352,7 +352,7 @@ test('[auth/callback x T10,T11,T8,T12,T6] callback: state must match the cookie,
 });
 
 test('[auth/logout x T1,T4,T5,T8,T11] logout: POST from the dashboard only, revokes the token at GitHub, clears the cookie', async () => {
-  const m = mockGitHub(() => new Response(null, { status: 204 }));
+  const m = mockGitHub((u) => u.endsWith('/login/oauth/access_token') ? Response.json({ access_token: 'ghu_LAST', refresh_token: 'ghr_LAST', expires_in: 28800 }) : new Response(null, { status: 204 }));
   try {
     assert.equal((await worker.fetch(get('/auth/logout'), env())).status, 404);
     assert.equal((await worker.fetch(get('/auth/logout', {}, { method: 'POST' }), env())).status, 403);
@@ -361,9 +361,11 @@ test('[auth/logout x T1,T4,T5,T8,T11] logout: POST from the dashboard only, revo
     const r = await worker.fetch(get('/auth/logout', { 'x-crew': '1', origin: H, cookie: await cookieFor() }, { method: 'POST' }), env());
     assert.equal(r.status, 200);
     assert.match(cookieJar(r)[0], /^__Host-crew=; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=0$/);
-    assert.equal(m.calls.length, 1);
-    assert.equal(m.calls[0].init.method, 'DELETE');
-    assert.equal(JSON.parse(m.calls[0].init.body).access_token, SECRET_TOKEN);
+    // The refresh token is spent first, then the access token that gave is revoked (logout.test.ts has the failures).
+    assert.equal(m.calls.length, 2);
+    assert.equal(JSON.parse(m.calls[0].init.body).refresh_token, 'ghr_REFRESH');
+    assert.equal(m.calls[1].init.method, 'DELETE');
+    assert.equal(JSON.parse(m.calls[1].init.body).access_token, 'ghu_LAST');
     assert.equal(await r.text(), '{"ok":true}');
     // No cookie at all: still ok, nothing sent to GitHub
     const before = m.calls.length;
