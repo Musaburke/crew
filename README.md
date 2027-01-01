@@ -25,35 +25,38 @@ When two or three people each have Claude writing code in the same repo, things 
 - **A pull request check.** Linked issue, area label, shared files and secrets, using the rules on your main branch.
 - **A status line** under your own: `crew · you #14 · Jon #12 · ⚠ clash types.ts · 1 review for you · guard ask · crew v1.8.1`. The dashboard's Members page shows which crew version each person runs and flags anyone behind.
 
-## Install
+## Start here
 
-In Claude Code, in your repo:
+You need [Claude Code](https://claude.com/claude-code), git, and a project that is on GitHub.
+
+**1. Install (once per computer).** Paste this line in a terminal:
+
+```
+claude plugin marketplace add Musaburke/crew; claude plugin install crew@crew
+```
+
+No `claude` command in your terminal? Type these in Claude Code instead, one at a time:
 
 ```
 /plugin marketplace add Musaburke/crew
 /plugin install crew@crew
 ```
 
-Then open a new chat. Claude asks whether to **set up crew for this repo**, for a team or just for your own chats (solo). Answer, and that is the setup:
+**2. Open your project in a new Claude Code chat** and say `set up crew`. Claude asks one question (a team, or just you). If it shows a GitHub code, paste it on the page that opens and click **Authorize**. If an install page opens for the crew App, pick your repo and click **Install** (that adds the web dashboard).
 
-- crew writes `crew.json` (the team from the repo's collaborators, shared files and test commands from the code), `docs/`, PR and issue templates and the PR check, and commits them to `main` (a pull request instead if `main` is protected).
-- If you have no GitHub CLI signed in, you paste one code on GitHub and click **Authorize**. If the crew App isn't on the repo yet, its install page opens with the repo picked: click **Install**.
-- Teammates pull, open the repo in Claude Code and accept the crew plugin prompt.
+**3. Just work.** Ask for what you want built. crew stays in the background and speaks up only when two people are about to collide or a review is waiting.
 
-Say no and crew stays off in that repo and never asks again (it asks at most twice if you don't answer). crew never runs in a repo nobody said yes to. Change the team, leads or areas later by asking for "crew setup".
+### Joining a friend's project
 
-Needs git. Node 20+ is downloaded into your own folder if it's missing (no password), and the GitHub CLI is optional: crew uses it when it's signed in, else its own sign-in. Works on macOS, Linux and Windows. On Windows crew needs nothing beyond what Claude Code already uses (Git for Windows and its Git Bash): no WSL, no admin rights, and Node goes in your own folder if it's missing. `crew doctor` names any missing piece and the command that fixes it.
+Ask them to add you to the repo on GitHub and accept the invite. Then clone it, do step 1, open it in Claude Code and start working. No setup step.
 
-### Joining a team that already uses crew
+### If something is off
 
-1. Pull the latest `main` of the repo.
-2. Open the repo folder in Claude Code. It asks whether to install the **crew** plugin (the repo asks for it): say yes. No prompt? Type `/plugin marketplace add Musaburke/crew`, then `/plugin install crew@crew`.
-3. Open a new chat. If crew needs you signed in to GitHub, Claude shows a code: paste it on the GitHub page that opens and click **Authorize**.
-4. That's it. The team dashboard opens by itself the first time. Tell Claude what you want to work on.
+Say `crew doctor`. It names what is missing and how to fix it. Works on macOS, Linux and Windows (with Git for Windows, no WSL or admin rights). Node is downloaded into your own folder if missing; the GitHub CLI is optional.
 
-### Solo: one person, several chats
+### What setup changes
 
-Working alone with several Claude chats? Pick solo. Each chat takes a task, and a second chat can't take or resume the same one while the first is active. A chat shows up only once it changes a file or takes a task. Ideas are GitHub issues labelled `idea` ("save this as an idea"), notes go in `docs/notes.md`, and the dashboard works as for a team. There is no review and there are no teammate steps, and setup changes none of your settings files. In `crew.json` it is `"mode": "solo"`. It covers the chats and worktrees of one clone on one computer.
+crew commits `crew.json`, `docs/`, PR and issue templates and a PR check to `main` (as a pull request if `main` is protected). It never runs in a repo nobody said yes to. To change the team, leads or areas later, say `crew setup`.
 
 ## Using it
 
