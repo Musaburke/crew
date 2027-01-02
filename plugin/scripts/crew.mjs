@@ -22,10 +22,12 @@ const pos = argv.slice(1).filter((a, i, all) => !a.startsWith('--') && !(all[i -
 
 const say = (s = '') => process.stdout.write(`${s}\n`);
 function fail(msg, code = 1) { say(msg); process.exit(code); }
-function sh(cmdName, args, root, timeout = 60000) {
+// A push also runs the project's own pre-push hook, often its whole test suite: it gets the 10 minutes finish gives tests.
+function sh(cmdName, args, root, timeout = cmdName === 'git' && args[0] === 'push' ? 600000 : 60000) {
   const [c, a] = resolveCmd(cmdName, args);
-  const r = spawnSync(c, a, { cwd: root, encoding: 'utf8', timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' } });
-  return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
+  const r = spawnSync(c, a, { cwd: root, encoding: 'utf8', timeout, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' } });
+  const late = r.error?.code === 'ETIMEDOUT' ? `no answer after ${timeout / 1000} seconds` : '';
+  return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() || late };
 }
 function need(root) {
   if (!root) fail('Not inside a git repo.');
@@ -601,7 +603,7 @@ const commands = {
     if (!c.ok && !/nothing to commit/.test(c.out + c.err)) fail(`Setup wrote the files, but the commit failed: ${c.err || c.out}`);
     pushReady();
     let how;
-    const p = sh('git', ['push', 'origin', `HEAD:${main}`], root, 60000);
+    const p = sh('git', ['push', 'origin', `HEAD:${main}`], root);
     if (p.ok) how = `Committed "Set up crew" to ${main} and pushed it.`;
     else if (!/protected|GH006|GH013|rule violations|required status|review/i.test(p.err.replaceAll(repo, '').replaceAll(origin, ''))) { // a repo called code-review is not a protected one
       if (c.ok) sh('git', ['reset', '--soft', 'HEAD~1'], root); // keep the files, undo the commit, so a retry starts clean
@@ -615,7 +617,7 @@ const commands = {
       sh('git', ['branch', '-f', 'crew-setup', waiting ? 'origin/crew-setup' : 'HEAD'], root);
       sh('git', ['reset', '--hard', `origin/${main}`], root);
       if (open) return say(`crew's setup for ${repo} is already waiting in a pull request: ${open.url}. ${main} is protected, so crew turns on once that is merged. Nothing else was changed.`);
-      const pushed = waiting ? { ok: true } : sh('git', ['push', '-u', 'origin', 'crew-setup'], root, 60000);
+      const pushed = waiting ? { ok: true } : sh('git', ['push', '-u', 'origin', 'crew-setup'], root);
       if (!pushed.ok) fail(`${main} is protected and pushing the crew-setup branch failed too: ${pushed.err}`);
       const issue = sh('gh', ['issue', 'create', '--title', 'Set up crew', '--body', "Add crew so our Claude Code sessions don't clash."], root);
       const n = /\/issues\/(\d+)/.exec(issue.out)?.[1];
@@ -1375,7 +1377,7 @@ function midMerge(r) {
 function notPushed(branch, err) {
   if (/\[rejected\]|non-fast-forward|fetch first/i.test(err)) return `Not pushed: GitHub's copy of ${branch} has commits that are not here (a helper, or you on another computer). Your commits are safe on this computer. Run git pull --no-rebase origin ${branch}, sort out what it says, then try again.`;
   if (/could not resolve host|could not connect|failed to connect|timed out|network is (down|unreachable)/i.test(err)) return 'Not pushed: crew could not reach GitHub. Your commits are safe on this computer. Check the connection, then try again.';
-  return `Not pushed, but your commits are safe on this computer: ${err || 'GitHub did not answer in time. Try again in a minute.'}`;
+  return `Not pushed, but your commits are safe on this computer: ${err}`;
 }
 
 /** Every issue in the repo, open and closed (newest 2,000), or null when GitHub did not answer. */
@@ -1681,7 +1683,7 @@ function copyText(text) {
 
 /** Make sure git can push to GitHub. Where git has no sign-in of its own, point this repo (only) at crew's token. */
 export function pushReady(r = root) {
-  const test = () => sh('git', ['push', '--dry-run', '--quiet', 'origin', 'HEAD:refs/heads/crew-push-check'], r, 30000);
+  const test = () => sh('git', ['push', '--dry-run', '--no-verify', '--quiet', 'origin', 'HEAD:refs/heads/crew-push-check'], r, 30000);
   let t = test();
   if (t.ok || !/auth|could not read username|403|denied|terminal prompts disabled|permission|repository.*not found/i.test(t.err)) return t;
   const bin = syncBin();

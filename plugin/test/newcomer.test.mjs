@@ -652,3 +652,14 @@ test('without gh: a review that is only a comment works as gh writes it', async 
   assert.equal(r.error, '');
   assert.deepEqual(r.sent.at(-1), { method: 'POST', url: 'repos/acme/w/pulls/9/reviews', body: { event: 'COMMENT', body: 'Nice' } });
 });
+
+test('pause: the project\'s pre-push hook runs once, on the real push, not on crew\'s own check that it may push', { skip: skip || process.platform === 'win32' }, () => {
+  const h = home('hook'), { dir } = repo('hook', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q');
+  g(dir, h, 'switch', '-qc', 'me/5-x'); g(dir, h, 'commit', '-q', '--allow-empty', '-m', 'work');
+  const ran = path.join(tmp, 'hook-ran');
+  fs.writeFileSync(path.join(dir, '.git/hooks/pre-push'), `#!/bin/sh\necho run >> "${ran}"\n`, { mode: 0o755 });
+  assert.equal(crew(dir, h, ['pause']).code, 0);
+  assert.equal(fs.readFileSync(ran, 'utf8'), 'run\n');
+});
