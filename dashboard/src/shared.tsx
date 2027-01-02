@@ -33,6 +33,8 @@ export function Logo({ size = 26 }: { size?: number }) {
 
 // ---- People ----
 export const person = (login: string) => store.snap.team.find((p) => p.login === login);
+/** Where this browser keeps a written plan that isn't saved yet, per repo. */
+export const planDraftKey = () => `crew:plan-draft:${store.snap.repo.owner}/${store.snap.repo.name}`;
 export const firstName = (login: string) => person(login)?.name || login;
 export const nameOf = (login: string) => (login === ME ? 'You' : firstName(login));
 export const colourOf = (login: string | null, main: string) => (!login ? '#6b6d73' : login === ME ? main : person(login)?.colour || '#a3a5ab');

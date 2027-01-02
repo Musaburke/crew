@@ -62,7 +62,7 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boo
     issues(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
       number title body state createdAt updatedAt closedAt
       author { login }
-      assignees(first: 5) { nodes { login } }
+      assignees(first: 10) { nodes { login } }
       labels(first: 20) { nodes { name } }
       milestone { number }
       thumbs: reactions(content: THUMBS_UP, first: 50) { nodes { databaseId user { login } } }
@@ -194,8 +194,9 @@ export function buildSnapshot(given: any, repo: Repo, now = Date.now()): { snap:
   const readOnly = r.viewerPermission === 'READ';
   if (!cfg) problems.push(noConfig === BROKEN ? `${BROKEN} Nobody shows as a teammate until it is fixed. Ask Claude to fix crew.json.` : 'This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.');
   const inCfg = (l: string | null | undefined) => Boolean(l && cfg?.people.some((p) => lower(p.github) === lower(l)));
-  // The crew board: the open issue labelled crew:board that a teammate opened. Notes and profiles live in its comments.
-  const boardIssue = (r.board?.nodes || []).find((i: any) => inCfg(i.author?.login)) || null;
+  // The crew board: the oldest open issue labelled crew:board. Notes and profiles live in its comments, and only a
+  // teammate's count. Whoever opened it may have left the team since: the board stays (adding a label needs access).
+  const boardIssue = r.board?.nodes?.[0] || null;
   const boardComments: any[] = boardIssue?.comments?.nodes || [];
   // Names, colours and versions are often set in a team's first days: the board's first 100 comments are looked through
   // for those as well, so they don't vanish once 100 notes have come after them. Older first: the latest one wins.

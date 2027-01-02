@@ -270,7 +270,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       return done;
     }
     case 'postNote': {
-      const board = await ensureBoard(gh, snap.board);
+      const board = await ensureBoard(gh, repo, snap.board);
       const note = r.value.notes[0];
       const text = [note.title, note.text].filter(Boolean).join('\n');
       // A note to people starts with their @logins, so GitHub notifies each one. Notes to everyone mention nobody.
@@ -303,7 +303,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       return done;
     }
     case 'setProfile': {
-      const board = await ensureBoard(gh, snap.board);
+      const board = await ensureBoard(gh, repo, snap.board);
       const p = { name: a.display.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(), colour: a.colour || undefined };
       const body = `${marker('profile', p)}\n${safeText(p.name)}’s crew profile.`;
       const mine = raw.profiles.get(snap.me.toLowerCase());
@@ -368,14 +368,14 @@ export async function postOnce(gh: GitHub, repo: Repo, n: CliNote, opts: { now?:
       await gh.rest('PATCH', `issues/comments/${last.id}`, { body: body(mergeHandoff([last.title, last.text].join('\n'), text)) });
       return { ok: true, activity: 'updated the handoff', id: last.id };
     }
-    const board = await ensureBoard(gh, snap.board);
+    const board = await ensureBoard(gh, repo, snap.board);
     const made = await gh.rest('POST', `issues/${board}/comments`, { body: body(text) });
     return { ok: true, activity: 'left a handoff', id: String(made.id) };
   }
   const r = runAction({ name: 'postNote', text, to: n.to, about: n.about, replyTo: n.replyTo }, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases }, actor, ctx);
   if (!r.ok) return { ok: false, error: r.error || 'That note isn’t allowed.' };
   const note = r.value.notes[0];
-  const board = await ensureBoard(gh, snap.board);
+  const board = await ensureBoard(gh, repo, snap.board);
   const ping = pings(note.to);
   const made = await gh.rest('POST', `issues/${board}/comments`, { body: `${marker('note', { kind: 'note', to: note.to, about: note.about, reply: note.replyTo, cid: n.cid })}\n${ping}${safeText([note.title, note.text].filter(Boolean).join('\n'))}` });
   return { ok: true, activity: r.activity, id: String(made.id) };
@@ -414,9 +414,12 @@ export function mergeHandoff(older: string, newer: string): string {
   return [head, ...LABELS.filter((l) => out[l]).map((l) => `${l}: ${out[l].slice(0, 600)}`)].join('\n');
 }
 
-/** The crew board's number, making and pinning it first if the team has none yet. */
-async function ensureBoard(gh: GitHub, board: number | null): Promise<number> {
-  if (board) return board;
+const BOARD = `query Board($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { board: issues(first: 1, labels: ["${BOARD_LABEL}"], states: OPEN) { nodes { number } } } }`;
+/** The crew board's number, making and pinning it first if the team has none yet. GitHub is asked again right before
+ * making one: a teammate's first note may have made it since the board was read, and notes on a second one never show. */
+async function ensureBoard(gh: GitHub, repo: Repo, board: number | null): Promise<number> {
+  const open = board ?? (await gh.graphql(BOARD, { owner: repo.owner, name: repo.name }))?.repository?.board?.nodes?.[0]?.number;
+  if (open) return open;
   const made = await gh.rest('POST', 'issues', { title: 'crew board', labels: [BOARD_LABEL], body: `${marker('board')}\nThe team's notes from the crew dashboard live here as comments. Leave this issue open.` });
   try { await gh.graphql(PIN, { id: made.node_id }); } catch { /* pinning is a nicety; the board works unpinned */ }
   return made.number;

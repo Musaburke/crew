@@ -17,7 +17,7 @@ import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../.
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
 import { applied, boardChanged, currentRepo, goLive, HOSTED, loadSnapshot, readSince, sendAction, subscribe } from './api';
-import { Avatar, Backdrop, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, repoUrl, savedLook, setMe, smooth, wearLook, type Look } from './shared';
+import { planDraftKey, Avatar, Backdrop, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, repoUrl, savedLook, setMe, smooth, wearLook, type Look } from './shared';
 import { Profile } from './Profile';
 
 export { Logo };
@@ -247,14 +247,36 @@ export function App() {
   };
   // Undo here is the opposite change, sent through the same rules on GitHub's current copy (reverseOf), so it is
   // refused with a reason if the task moved on. Changes with no safe opposite simply don't offer Undo.
+  // Changes to one task go one after another. Sent together, each one writes the description it read before the other
+  // landed, so of three quick ticks only one stayed. `moved`: the version this page's own save turned another into, so
+  // the next one in line isn't refused as someone else's change.
+  const line = useRef(new Map<number, Promise<unknown>>());
+  const moved = useRef(new Map<string, string>());
+  const send = (a: ActionInput, confirmed: boolean, base: string | undefined) => {
+    const n = taskOf(a);
+    if (n === null) return sendAction(a, confirmed, base);
+    const go = async () => {
+      let from = base;
+      while (from && moved.current.has(`${n} ${from}`)) from = moved.current.get(`${n} ${from}`);
+      const out = await sendAction(a, confirmed, from);
+      if (out.ok && from && out.updatedAt && out.updatedAt > from) moved.current.set(`${n} ${from}`, out.updatedAt);
+      return out;
+    };
+    const before = line.current.get(n);
+    const mine = before ? before.then(go, go) : go();
+    line.current.set(n, mine);
+    return mine;
+  };
   const save = (a: ActionInput, confirmed: boolean, base: string | undefined, r: { activity: string; warning?: string }, sides?: { before: Board; after: Board }, quiet = false, pending?: number) => {
     saving.current++;
     if (!quiet) say({ text: pending ? 'Saving: adding the task on GitHub…' : `Saving: you ${r.activity}…` });
     // A new task that GitHub didn't make leaves the screen; one it made takes GitHub's number straight away.
+    // A plan that didn't save goes back to being a draft: the next Edit picks it up.
+    const keepDraft = () => { if (a.name === 'setPlan' && sides) localStorage.setItem(planDraftKey(), a.text); };
     const unmade = () => { if (pending) setTasks(tasksRef.current.filter((t) => t.number !== pending)); };
-    sendAction(a, confirmed, base).then((out) => {
+    send(a, confirmed, base).then((out) => {
       if (out.snapshot) applySnap(out.snapshot);
-      if (!out.ok) { unmade(); say({ text: out.error || 'GitHub didn’t take that change.', tone: 'error' }); return; }
+      if (!out.ok) { unmade(); keepDraft(); say({ text: out.error || 'GitHub didn’t take that change.', tone: 'error' }); return; }
       if (pending) {
         const real = out.number;
         if (real) { setTasks(tasksRef.current.map((t) => (t.number === pending ? { ...t, number: real } : t))); flashTask(real); } else unmade();
@@ -266,7 +288,7 @@ export function App() {
         text: `Saved: you ${out.activity || r.activity}.${out.warning ? ' ' + out.warning : ''}`, tone: out.warning ? 'warn' : undefined,
         ...(back ? { undo: () => { act(back, taskOf(back) ?? undefined, { confirmed: true, base: out.updatedAt, undo: true }); } } : {}),
       });
-    }).catch((e: Error) => { unmade(); say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(true); }); // fresh: GitHub's copy after the save, never a kept read from before it
+    }).catch((e: Error) => { unmade(); keepDraft(); say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(true); }); // fresh: GitHub's copy after the save, never a kept read from before it
   };
   const refresh = useCallback((fresh = false) => {
     if (!live || saving.current) return;

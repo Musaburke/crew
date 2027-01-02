@@ -13,7 +13,7 @@ import { Markdown } from './Markdown';
 import { useModal } from './useModal';
 import { store } from './store';
 import { plain, Rich, useAttach } from './Images';
-import { agoWord, Avatar, checkWord, isNew, taskNo, colourOf, daysUntil, dueTone, dueWord, firstName, ME, nameOf, notesForMe, PageHead, PanelHead, FoldBody, FoldHead, useFold, repoUrl, stateWords } from './shared';
+import { planDraftKey, agoWord, Avatar, checkWord, isNew, taskNo, colourOf, daysUntil, dueTone, dueWord, firstName, ME, nameOf, notesForMe, PageHead, PanelHead, FoldBody, FoldHead, useFold, repoUrl, stateWords } from './shared';
 
 export type Go = (route: string, opts?: { replace?: boolean }) => void;
 /** The repo's data. Sample data in /demo; GitHub's in the real dashboard. Pages never read the demo file directly. */
@@ -561,11 +561,14 @@ function EditTask({ c, t, onDone }: { c: Ctx; t: Task; onDone: () => void }) {
   const [phase, setPhaseV] = useState(t.phase);
   const [error, setError] = useState('');
   const next = useRef(items.length);
+  const was = useRef(t); // the task as this form opened with it: `t` moves on when a teammate changes it
+  const words = (x: Task) => JSON.stringify([x.title, x.body || '', x.checklist || []]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const err = c.act({ name: 'editTask', n: t.number, title, body, checklist: items.filter((i) => i.text.trim()).map(({ text, done, note }) => ({ text, done, ...(note?.trim() ? { note } : {}) })) }, t.number, { quiet: phase !== t.phase });
+    if (words(t) !== words(was.current)) { setError('Someone changed this task while you were editing. Copy what you need, press Cancel to see their version, then edit again.'); return; }
+    const err = c.act({ name: 'editTask', n: t.number, title, body, checklist: items.filter((i) => i.text.trim()).map(({ text, done, note }) => ({ text, done, ...(note?.trim() ? { note } : {}) })) }, t.number, { quiet: phase !== was.current.phase });
     if (err) { setError(err); return; }
-    if (lead && phase !== t.phase) { const e2 = c.act({ name: 'setPhase', n: t.number, phase }, t.number); if (e2) { setError(e2); return; } }
+    if (lead && phase !== was.current.phase) { const e2 = c.act({ name: 'setPhase', n: t.number, phase }, t.number); if (e2) { setError(e2); return; } }
     onDone();
   };
   const set = (k: number, v: Partial<{ text: string; done: boolean; note: string }>) => setItems((l) => l.map((i) => (i.k === k ? { ...i, ...v } : i)));
@@ -996,6 +999,7 @@ export const PLAN_ASK = 'Plan the project in crew: here is our plan. ';
 
 /** A lead adds a phase, or changes one: a name, a deadline and a one-line goal. Saved as a GitHub milestone. */
 function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => void }) {
+  const [was] = useState(phase && { title: phase.title, due: phase.due, goal: phase.goal });
   const [title, setTitle] = useState(phase?.title || '');
   const [due, setDueV] = useState<string | null>(phase?.due || null);
   const [goal, setGoal] = useState(phase?.goal || '');
@@ -1007,7 +1011,7 @@ function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => 
     if (!title.trim()) { setMissing('title'); setError(''); return; }
     if (!due) { setMissing('due'); setError(''); return; }
     const err = phase
-      ? c.act({ name: 'editPhase', n: phase.number, title, due, goal }, undefined, { quiet: true })
+      ? c.act({ name: 'editPhase', n: phase.number, title, due, goal, base: was }, undefined, { quiet: true })
       : c.act({ name: 'createPhase', title, due, goal }, undefined, { quiet: true });
     if (err) setError(err);
     else onDone();
@@ -1066,7 +1070,7 @@ function PlanStart({ c, onAdd }: { c: Ctx; onAdd: () => void }) {
 function PlanDoc({ c }: { c: Ctx }) {
   const lead = c.actor.role === 'lead';
   // An unsaved draft is kept in this browser, so closing the tab or a crash never loses a long edit.
-  const draftKey = `crew:plan-draft:${store.snap.repo.owner}/${store.snap.repo.name}`;
+  const draftKey = planDraftKey();
   const [draft, setDraftState] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
   const [error, setError] = useState('');
