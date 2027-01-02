@@ -5,7 +5,15 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { crewToken } from './auth.mjs';
-import { githubSlug } from './lib.mjs';
+import { githubSlug, parseJson } from './lib.mjs';
+
+/** What GitHub said went wrong. Its message alone is often only "Validation Failed": the reason is in the list beside it. */
+function reason(text) {
+  const d = parseJson(text);
+  if (!d?.message) return /"message":\s*"([^"]+)"/.exec(text)?.[1] || text;
+  const why = [].concat(d.errors || []).map((x) => (typeof x === 'string' ? x : x?.message || [x?.field, x?.code].filter(Boolean).join(' '))).filter(Boolean);
+  return [d.message, ...why].join('. ');
+}
 
 const API = process.env.CREW_GITHUB_API || 'https://api.github.com';
 
@@ -50,7 +58,7 @@ export function client(token, f = fetch) {
     const url = /^https?:/.test(path) ? path : `${API}/${path.replace(/^\//, '')}`;
     const res = await f(url, { method, headers: { ...headers, ...(accept ? { accept } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
     const text = await res.text();
-    if (!res.ok) { const e = new Fail(`GitHub ${res.status}: ${(/"message":\s*"([^"]+)"/.exec(text)?.[1] || text).slice(0, 200)}`); e.status = res.status; throw e; }
+    if (!res.ok) { const e = new Fail(`GitHub ${res.status}: ${reason(text).slice(0, 300)}`); e.status = res.status; throw e; }
     if (raw) return { text, link: res.headers.get('link') };
     return text ? JSON.parse(text) : null;
   }

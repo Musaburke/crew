@@ -663,3 +663,13 @@ test('pause: the project\'s pre-push hook runs once, on the real push, not on cr
   assert.equal(crew(dir, h, ['pause']).code, 0);
   assert.equal(fs.readFileSync(ran, 'utf8'), 'run\n');
 });
+
+test('without gh: a refusal says why, as GitHub gave it', async () => {
+  const { ghapi } = await import('../scripts/ghapi.mjs');
+  await helper([], () => ({})); // makes the repo
+  const say = async (body) => { try { await ghapi(['pr', 'review', '9', '--approve', '--body', 'ok'], { token: 't', cwd: path.join(tmp, 'helper'), f: async () => ({ ok: false, status: 422, headers: { get: () => null }, text: async () => body }) }); } catch (e) { return e.message; } };
+  assert.match(await say('{"message":"Unprocessable Entity","errors":["Review Can not approve your own pull request"]}'), /Can not approve your own pull request/);
+  assert.match(await say('{"message":"Validation Failed","errors":[{"message":"title can\'t be blank","field":"title"}]}'), /title can't be blank/);
+  assert.match(await say('{"message":"Validation Failed","errors":[{"resource":"Label","code":"already_exists","field":"name"}]}'), /name already_exists/);
+  assert.equal(await say('<html>no</html>'), 'GitHub 422: <html>no</html>');
+});
