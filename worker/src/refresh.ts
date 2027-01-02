@@ -26,7 +26,12 @@ export async function tokenKey(token: string): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** The sign-in state cookie: "<hex state>.<repo to come back to>". The state is hex, so everything after its first
+/** Sign-ins on their way at the same time (two tabs), newest first, in one cookie: "<state>.<repo>~<state>.<repo>". */
+const MAX_STATES = 4;
+export const readStates = (raw: string) => raw.split('~').filter(Boolean).slice(0, MAX_STATES);
+export const addState = (raw: string, one: string) => [one, ...readStates(raw)].slice(0, MAX_STATES).join('~');
+
+/** One entry of the sign-in state cookie: "<hex state>.<repo to come back to>". The state is hex, so everything after its first
  * dot is the repo, whose name can have dots of its own (owner/my.repo). */
 export function readState(raw: string): [string, string] {
   const dot = raw.indexOf('.');

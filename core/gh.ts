@@ -93,9 +93,17 @@ export class GitHubError extends Error {
   constructor(message: string, status = 0) { super(message); this.status = status; }
 }
 
+/** Refusals that have nothing to do with the person's own access: saying "no write access" would send them the wrong way. */
+function refused(text: string): string | null {
+  if (/SAML/i.test(text)) return 'This organisation uses single sign-on (SAML SSO). Sign in to it on GitHub, then sign in to crew again.';
+  if (/archived/i.test(text)) return 'This repo is archived on GitHub, so nothing in it can change.';
+  return null;
+}
 function friendly(status: number, text: string): string {
   if (status === 401) return 'GitHub sign-in has expired. Ask Claude to sign you in to GitHub again.';
   if (status === 403 && /rate limit/i.test(text)) return 'GitHub says too many requests for now. Try again in a few minutes.';
+  if (status === 410) return 'Issues are turned off in this repo, and crew keeps its tasks there. A repo admin can turn them on in the repo’s settings on GitHub.';
+  if (status === 403 && refused(text)) return refused(text)!;
   if (status === 403 || status === 404) return 'GitHub refused this: your account may not have write access to this repo.';
   if (status === 422 && /"field":\s*"assignees?"/.test(text)) return 'GitHub can only assign people who have access to this repo. Check their GitHub login in crew.json, or invite them to the repo.';
   if (status === 422) return `GitHub could not save that: ${(/"message":\s*"([^"]+)"/.exec(text)?.[1] || 'it did not accept the change').slice(0, 160)}.`;
@@ -117,6 +125,9 @@ export function github(token: string, repo: Repo, f: typeof fetch = fetch, api =
     async graphql(query, variables = {}) {
       if (!allowedQuery(query)) throw new GitHubError('crew blocked a GitHub call it does not allow.');
       const out = await call('POST', `${api}/graphql`, { query, variables });
+      // A repo this person can't see comes back as an empty repository beside an error, not as an HTTP 404.
+      const hidden = out?.data?.repository === null && out.errors?.find((e: any) => e?.path?.length === 1 && e.path[0] === 'repository');
+      if (hidden) throw new GitHubError(...(hidden.type === 'NOT_FOUND' ? ['You can’t see that repo: it was renamed, deleted or is private, or crew isn’t installed on it.', 404] : [refused(String(hidden.message)) || `GitHub: ${String(hidden.message).slice(0, 160)}`, 403]) as [string, number]);
       if (out?.errors?.length && !out.data) throw new GitHubError(`GitHub: ${String(out.errors[0].message).slice(0, 160)}`);
       return out.data;
     },

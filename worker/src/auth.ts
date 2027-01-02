@@ -5,7 +5,8 @@ export const UA = 'crew-dashboard';
 // Hosted: a 30-day cap on a sign-in, however often GitHub refreshes the token underneath.
 export const MAX_SESSION = 30 * 86400;
 
-/** GitHub's OAuth endpoint for the App: a code or a refresh token, swapped for a user token. */
+/** GitHub's OAuth endpoint for the App: a code or a refresh token, swapped for a user token. Null when GitHub says no to
+ * it (its refusals are JSON with an `error`). Throws when GitHub didn't answer: the code or token may still be good. */
 export async function tokenFrom(app: { GITHUB_CLIENT_ID: string; GITHUB_CLIENT_SECRET: string }, params: Record<string, string>): Promise<Session | null> {
   const res = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
@@ -13,7 +14,8 @@ export async function tokenFrom(app: { GITHUB_CLIENT_ID: string; GITHUB_CLIENT_S
     body: JSON.stringify({ client_id: app.GITHUB_CLIENT_ID, client_secret: app.GITHUB_CLIENT_SECRET, ...params }),
   });
   const t: any = await res.json().catch(() => null);
-  if (!res.ok || !t?.access_token) return null;
+  if (!t?.access_token) { if (t?.error) return null; throw new Error('GitHub did not answer.'); }
+  if (!res.ok) return null;
   const now = Math.floor(Date.now() / 1000);
   return { a: t.access_token, r: t.refresh_token || '', e: t.expires_in ? now + Number(t.expires_in) : now + 8 * 3600, re: t.refresh_token_expires_in ? now + Number(t.refresh_token_expires_in) : now + MAX_SESSION, l: '', s: now };
 }

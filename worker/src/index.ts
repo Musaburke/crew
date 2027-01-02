@@ -10,7 +10,7 @@ import { snapCache, remember } from './cache';
 import plugin from '../../plugin/.claude-plugin/plugin.json' with { type: 'json' }; // deployed from a release, so this is the live version
 import { Live, Refresher } from './live';
 import { MAX_SESSION, UA, endSession, refreshSession, tokenFrom } from './auth';
-import { readState, tokenKey } from './refresh';
+import { addState, readState, readStates, tokenKey } from './refresh';
 import { signed, repoOf, readCapped } from './webhook';
 import { IMAGE_ID_RE, IMAGE_MAX_BYTES, IMAGE_OWNER_BYTES, imageKey, ownerBytes, sniff } from './images';
 import { parseReport, fileReport, ReportError, REPORT_MAX_BYTES } from './report';
@@ -73,6 +73,12 @@ function readCookie(req: Request, name: string): string {
   return '';
 }
 const ip = (req: Request) => req.headers.get('cf-connecting-ip') || 'unknown';
+// Signed-in people are counted one by one: a class or an office shares one address. The name comes from the sealed
+// cookie, so nobody can make one up to get a fresh allowance.
+async function caller(req: Request, env: Env) {
+  const s = await unseal(env.SESSION_KEY, readCookie(req, COOKIE));
+  return s?.l ? `@${s.l.toLowerCase()}` : ip(req);
+}
 // Fails open on purpose: if Cloudflare's rate limiter is missing or errors, requests go through rather than everyone
 // being locked out. It only slows abuse down; GitHub's own limits and the person's token still apply to every call.
 async function limited(lim: Env['AUTH_LIMIT'], key: string) {
@@ -101,7 +107,13 @@ async function session(req: Request, env: Env): Promise<{ s: Session; set?: stri
   let sealed: string | null = null;
   let viaObject = false;
   if (env.REFRESH) { try { sealed = await env.REFRESH.get(env.REFRESH.idFromName(await tokenKey(s.r))).refresh(readCookie(req, COOKIE)); viaObject = true; } catch { /* done in place below */ } }
-  if (!viaObject) sealed = await refreshSession(env, s);
+  if (!viaObject) {
+    try { sealed = await refreshSession(env, s); } catch (e) {
+      // GitHub didn't answer, which says nothing about this sign-in: use the old token while it lasts, never sign out.
+      if (s.e > now) return { s };
+      throw e;
+    }
+  }
   const next = sealed ? await unseal(env.SESSION_KEY, sealed) : null;
   return next ? { s: next, set: cookie(COOKIE, sealed!, MAX_SESSION) } : null;
 }
@@ -129,7 +141,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   if (url.pathname !== '/api/installed') {
     if (req.headers.get('x-crew') !== '1' || (origin && origin !== url.origin) || (site && site !== 'same-origin')) return json({ error: 'Not from the dashboard.' }, 403);
   }
-  if (await limited(env.API_LIMIT, ip(req))) return json({ error: 'Too many requests. Wait a minute and try again.' }, 429);
+  if (await limited(env.API_LIMIT, await caller(req, env))) return json({ error: 'Too many requests. Wait a minute and try again.' }, 429);
 
   // Is the crew App installed on this repo? The plugin asks before choosing the hosted or local dashboard. Says only
   // yes or no, never anything about the repo.
@@ -156,10 +168,25 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     if (url.pathname === '/api/repos' && req.method === 'GET') {
       const list: any = await ghUser(token, '/user/installations?per_page=100');
       const repos: { owner: string; name: string; private: boolean }[] = [];
-      for (const inst of (list.installations || []).slice(0, 10)) {
-        const r: any = await ghUser(token, `/user/installations/${inst.id}/repositories?per_page=100`);
-        for (const x of r.repositories || []) repos.push({ owner: x.owner.login, name: x.name, private: x.private });
+      const insts: any[] = list.installations || [];
+      let calls = 1, read = 0, failed: unknown = null;
+      // Cloudflare's free plan stops a request at 50 outgoing calls: 45 leaves room for a token refresh.
+      for (const inst of insts) {
+        try {
+          for (let page = 1; calls < 45; page++) {
+            calls++;
+            const r: any = await ghUser(token, `/user/installations/${inst.id}/repositories?per_page=100${page > 1 ? `&page=${page}` : ''}`);
+            read++;
+            for (const x of r.repositories || []) repos.push({ owner: x.owner.login, name: x.name, private: x.private });
+            if ((r.repositories || []).length < 100) break;
+          }
+        } catch (e) {
+          // One organisation GitHub refuses (suspended, or it wants SSO) doesn't hide everyone else's repos.
+          if (e instanceof GitHubError && e.status === 401) throw e;
+          failed = e;
+        }
       }
+      if (failed && !read) throw failed;
       repos.sort((a, b) => `${a.owner}/${a.name}`.localeCompare(`${b.owner}/${b.name}`));
       return json({ login: got.s.l, repos, install: `https://github.com/apps/${env.GITHUB_APP_SLUG}/installations/new` }, 200, extra);
     }
@@ -224,7 +251,7 @@ const seen = new Map<string, { at: number }>();
 /** One image. Signed in, and able to see the repo on GitHub right now (within a minute). Never usable as a page. */
 async function showImage(req: Request, env: Env, url: URL, site: string | null): Promise<Response> {
   if (site === 'cross-site') return json({ error: 'Not from the dashboard.' }, 403);
-  if (await limited(env.API_LIMIT, ip(req))) return json({ error: 'Too many requests. Wait a minute and try again.' }, 429);
+  if (await limited(env.API_LIMIT, await caller(req, env))) return json({ error: 'Too many requests. Wait a minute and try again.' }, 429);
   const got = await session(req, env);
   if (!got) return json({ error: 'Sign in with GitHub to see this image.' }, 401);
   const extra: Record<string, string> = got.set ? { 'set-cookie': got.set } : {};
@@ -288,18 +315,22 @@ async function auth(req: Request, env: Env, url: URL): Promise<Response> {
     to.searchParams.set('client_id', env.GITHUB_CLIENT_ID);
     to.searchParams.set('redirect_uri', `${url.origin}/auth/callback`);
     to.searchParams.set('state', state);
-    return redirect(to.toString(), [cookie(STATE, `${state}.${encodeURIComponent(back)}`, 600)]);
+    return redirect(to.toString(), [cookie(STATE, addState(readCookie(req, STATE), `${state}.${encodeURIComponent(back)}`), 600)]);
   }
 
   if (url.pathname === '/auth/callback') {
-    const [want, backRaw] = readState(readCookie(req, STATE));
-    const clear = cookie(STATE, '', 0);
     const code = url.searchParams.get('code') || '';
     const given = url.searchParams.get('state') || '';
+    // Another tab may be signing in too: take out only this sign-in's state, and leave the other tab's.
+    const states = readStates(readCookie(req, STATE));
+    const mine = states.find((x) => readState(x)[0] === given) || '';
+    const [want, backRaw] = readState(mine);
+    const rest = states.filter((x) => x !== mine).join('~');
+    const clear = cookie(STATE, rest, rest ? 600 : 0);
     if (!want || want.length !== 32 || given !== want || !/^[\w-]{1,100}$/.test(code)) return redirect('/?signin=failed', [clear]);
     let back: ReturnType<typeof parseRepo> = null;
     try { back = parseRepo(decodeURIComponent(backRaw)); } catch { return redirect('/?signin=failed', [clear]); }
-    const s = await tokenFrom(env, { code, redirect_uri: `${url.origin}/auth/callback` });
+    const s = await tokenFrom(env, { code, redirect_uri: `${url.origin}/auth/callback` }).catch(() => null);
     if (!s) return redirect('/?signin=failed', [clear]);
     try { s.l = String((await ghUser(s.a, '/user')).login || ''); } catch { return redirect('/?signin=failed', [clear]); }
     return redirect(back ? `/app?repo=${encodeURIComponent(`${back.owner}/${back.name}`)}` : '/app', [clear, cookie(COOKIE, await seal(env.SESSION_KEY, s), MAX_SESSION)]);
@@ -322,7 +353,7 @@ async function live(req: Request, env: Env, url: URL, origin: string | null): Pr
   if (!env.LIVE) return json({ error: 'Live updates are off.' }, 404);
   if (req.method !== 'GET' || req.headers.get('upgrade') !== 'websocket') return json({ error: 'Expected a WebSocket.' }, 426);
   if (origin !== url.origin) return json({ error: 'Not from the dashboard.' }, 403);
-  if (await limited(env.API_LIMIT, ip(req))) return json({ error: 'Too many requests. Wait a minute and try again.' }, 429);
+  if (await limited(env.API_LIMIT, await caller(req, env))) return json({ error: 'Too many requests. Wait a minute and try again.' }, 429);
   const repo = parseRepo(url.searchParams.get('repo'));
   if (!repo) return json({ error: 'Pick a repo first.' }, 400);
   const got = await session(req, env);
