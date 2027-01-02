@@ -379,7 +379,13 @@ async function webhook(req: Request, env: Env): Promise<Response> {
 
 async function route(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return Response.redirect(`https://${url.host}${url.pathname}${url.search}`, 301);
+    // One address only, before any cookie or sign-in: https, and no dot after the host name. "crew.example." loads like
+    // "crew.example", but GitHub refuses it as a sign-in redirect_uri and the sign-in cookie is per spelling (#174).
+    const to = new URL(url);
+    to.hostname = url.hostname.replace(/\.+$/, '');
+    if (to.hostname !== '127.0.0.1' && to.hostname !== 'localhost') to.protocol = 'https:';
+    // 308 keeps the method and body of anything that isn't a plain page load.
+    if (to.href !== url.href) return new Response(null, { status: req.method === 'GET' || req.method === 'HEAD' ? 301 : 308, headers: { location: to.href, ...SECURITY } });
     if (url.pathname === '/webhook' && req.method === 'POST') return webhook(req, env);
     if (url.pathname.startsWith('/api/')) return api(req, env, url);
     if (url.pathname.startsWith('/auth/')) return auth(req, env, url);
