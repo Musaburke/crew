@@ -37,7 +37,7 @@ function repo(name, h, { commit = true, branch = 'main' } = {}) {
   const dir = path.join(tmp, name);
   g(tmp, h, 'init', '-q', '--bare', '-b', 'main', bare);
   g(tmp, h, 'init', '-q', '-b', branch, dir);
-  g(dir, h, 'remote', 'add', 'origin', bare);
+  g(dir, h, 'remote', 'add', 'origin', bare.replace(/\\/g, '/')); // as an address is written, on Windows too
   if (commit) {
     fs.writeFileSync(path.join(dir, 'a.txt'), 'x');
     g(dir, h, 'add', '-A'); g(dir, h, ...ID, 'commit', '-qm', 'init'); g(dir, h, 'push', '-qu', 'origin', branch);
@@ -590,4 +590,47 @@ test('handoff: teammates\' commits that came in with main are not this chat\'s w
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: dir, encoding: 'utf8', env: env(h, { CREW_GH: 'api', GH_TOKEN: 'x' }) });
   assert.equal(r.status, 0, r.stderr);
   assert.match(readOutbox(dir)[0]?.error || 'dropped', /expired/);
+});
+
+test('guard: on main, a redirection right after quoted words is still a write', () => {
+  const h = home('redir');
+  const { dir } = repo('redir', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), '{"mainBranch":"main","people":[{"name":"me","github":"me"}]}');
+  const ask = (command) => spawnSync(process.execPath, [path.join(SCRIPTS, 'guard.mjs')], { cwd: dir, encoding: 'utf8', env: env(h), input: JSON.stringify({ cwd: dir, tool_name: 'Bash', tool_input: { command } }) }).stdout;
+  for (const c of ['echo "x">a.txt', "echo 'x'>>README.md", 'printf "a">"my file.md"']) assert.match(ask(c), /"deny"/, c);
+  for (const c of ['echo "a > b"', 'echo "a>b.js"', "awk '$1>5' a.txt", '[[ "a" == "b" ]]', 'node -e "if (1>0) x()"', 'echo "x">/dev/null', 'git log --format="%h>%s"']) assert.equal(ask(c), '', c);
+});
+
+test('catchup: GitHub not answering is not "nothing new"', { skip }, () => {
+  const h = home('catch');
+  const { dir } = repo('catch', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), '{"mainBranch":"main","people":[{"name":"me","github":"me"}]}');
+  const quiet = crew(dir, h, ['catchup']);
+  assert.match(quiet.out, /Nothing new/);
+  const down = crew(dir, h, ['catchup'], [{ match: 'pr list', err: 'HTTP 502', code: 1 }, { match: 'issue list', err: 'HTTP 502', code: 1 }]);
+  assert.doesNotMatch(down.out, /Nothing new/);
+  assert.match(down.out, /Could not read/);
+});
+
+test('pause and finish: a push GitHub did not take says what to do, and that the work is safe', { skip }, () => {
+  const h = home('pushno'), { dir, bare } = repo('pushno', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q');
+  g(dir, h, 'switch', '-qc', 'me/5-x'); g(dir, h, 'push', '-qu', 'origin', 'me/5-x');
+  const other = path.join(tmp, 'pushno-jon');
+  g(tmp, h, 'clone', '-q', '-b', 'me/5-x', bare, other);
+  fs.writeFileSync(path.join(other, 'jon.txt'), 'x'); g(other, h, 'add', '-A'); g(other, h, 'commit', '-qm', 'Jon helps'); g(other, h, 'push', '-q');
+  fs.writeFileSync(path.join(dir, 'mine.txt'), 'x'); g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'Mine');
+  for (const cmd of ['pause', 'finish']) {
+    const r = crew(dir, h, [cmd]);
+    assert.notEqual(r.code, 0);
+    assert.match(r.out, /git pull --no-rebase origin me\/5-x/, cmd);
+    assert.match(r.out, /safe on this computer/, cmd);
+    assert.doesNotMatch(r.out, /hint:|\[rejected\]/, cmd);
+  }
+  g(dir, h, 'pull', '-q', '--no-rebase', '--no-edit', 'origin', 'me/5-x');
+  assert.equal(crew(dir, h, ['pause']).code, 0);
+  g(dir, h, 'commit', '-q', '--allow-empty', '-m', 'more');
+  g(dir, h, 'remote', 'set-url', 'origin', 'https://github.com.invalid/acme/pushno.git');
+  assert.match(crew(dir, h, ['pause']).out, /could not reach GitHub.*safe on this computer/is);
 });

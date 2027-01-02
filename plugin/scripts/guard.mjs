@@ -472,7 +472,7 @@ function partWrite(part, root, cwd, env) {
   const words = [];
   for (let i = 0; i < toks.length; i++) {
     const { v, raw } = toks[i];
-    const { targets, any } = /^["']/.test(raw) ? { targets: [], any: false } : redirsIn(raw);
+    const { targets, any } = redirsIn(raw);
     if (!any) { words.push(v); continue; }
     for (let n = 0; n < targets.length; n++) {
       let t = targets[n];

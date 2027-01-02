@@ -539,7 +539,9 @@ export async function digest(root, sinceIso) {
   if (outsiders) L.push(`- ${outsiders} new issue${outsiders > 1 ? 's' : ''} from people outside the team (not shown; see GitHub).`);
   for (const i of at) L.push(`- You were mentioned on #${i.number} ${isTeam(cfg, i.author?.login) ? t(i.title) : '(from outside the team, title not shown)'}`);
   if (notes) L.push('- Shared notes changed (read docs/ before starting):', ...notes.split('\n').slice(0, 8).map((x) => `  - ${clean(x.replace(/^- /, ''), 120)}`));
-  if (L.length === 1) L.push('- Nothing new.');
+  const unread = [merged ? '' : 'merged pull requests', opened ? '' : 'new issues', mentions ? '' : 'mentions'].filter(Boolean);
+  if (unread.length) L.push(`- Could not read ${unread.join(', ')} from GitHub, so there may be more than this. Ask again in a minute; crew doctor says what is wrong.`);
+  else if (L.length === 1) L.push('- Nothing new.');
   return `${FENCE_START}\n${L.join('\n')}\n${FENCE_END}`;
 }
 

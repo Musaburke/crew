@@ -49,6 +49,7 @@ test('branches and issues', () => {
   assert.equal(branchFor('musa', 14, 'Results page: show stops & times!'), 'musa/14-results-page-show-stops-times');
   assert.equal(branchFor('musa', 3, '???'), 'musa/3-work');
   assert.equal(branchFor('m', 6, 'Ünïcode — émoji 🚀'), 'm/6-unicode-emoji');
+  assert.ok(branchFor('m', 7, 'a'.repeat(256)).length < 110); // git can't make a branch file with a longer name
   assert.equal(issueOfPr({ headRefName: 'x', body: 'Fixes #7 and more' }), 7);
   assert.equal(issueOfPr({ headRefName: 'sami/9-a', body: 'Closes #7' }), 9);
 });

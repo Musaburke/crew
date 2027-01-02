@@ -318,6 +318,6 @@ export function setGuardMode(root, mode) {
 
 /** Branch name for an issue: "<login>/<n>-<slug>". */
 export function branchFor(login, number, title) {
-  const slug = String(title || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').split('-').slice(0, 5).join('-');
+  const slug = String(title || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').split('-').slice(0, 5).join('-').slice(0, 100).replace(/-$/, '');
   return `${login}/${number}-${slug || 'work'}`;
 }

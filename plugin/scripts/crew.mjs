@@ -304,7 +304,7 @@ const commands = {
     const noteHits = findSecretsInText(note);
     if (noteHits.length) fail(`Not paused: possible secret in your handover note (${noteHits.map((h) => h.kind).join(', ')}). Take it out and try again.`, 8);
     pushReady();
-    const r = sh('git', ['push', '-u', 'origin', branch], root); if (!r.ok) fail(r.err);
+    const r = sh('git', ['push', '-u', 'origin', branch], root); if (!r.ok) fail(notPushed(branch, r.err));
     let marked = null, posted = null;
     if (n) {
       marked = editIssue(cfg, [String(n), '--remove-label', 'doing', '--add-label', 'paused']);
@@ -342,7 +342,7 @@ const commands = {
     const leaks = branchLeaks(root, cfg.mainBranch);
     if (leaks.length) fail(`Not pushed: ${leaks.join(' ')}`, 8);
     pushReady();
-    const p = sh('git', ['push', '-u', 'origin', branch], root); if (!p.ok) fail(p.err);
+    const p = sh('git', ['push', '-u', 'origin', branch], root); if (!p.ok) fail(notPushed(branch, p.err));
     const pr = readPr('', 'number,title,url,isDraft,body,state');
     const over = pr && pr.state && pr.state !== 'OPEN' ? pr.state.toLowerCase() : '';
     if (!pr || over) fail(`Pushed, but ${over ? `this branch's pull request (#${pr.number} ${pr.title}) is already ${over}, so this work is in none` : 'this branch has no pull request'}. Open one, then run finish again: crew gh pr create --base ${cfg.mainBranch} --head ${branch} --title "<what changed>" --body "Closes #${issueFromBranch(branch) || '<issue number>'}"`);
@@ -1369,6 +1369,13 @@ function editIssue(cfg, args) {
 function midMerge(r) {
   const files = git(['diff', '--name-only', '--diff-filter=U'], { cwd: r });
   return files ? `A merge is half done, with conflicts in:\n${files}\nResolve those (no <<<<<<< or >>>>>>> left) and commit, or undo the merge with git merge --abort. Then try again.` : '';
+}
+
+/** Why git did not take the push, in plain words, with what to do. The commits are still here either way. */
+function notPushed(branch, err) {
+  if (/\[rejected\]|non-fast-forward|fetch first/i.test(err)) return `Not pushed: GitHub's copy of ${branch} has commits that are not here (a helper, or you on another computer). Your commits are safe on this computer. Run git pull --no-rebase origin ${branch}, sort out what it says, then try again.`;
+  if (/could not resolve host|could not connect|failed to connect|timed out|network is (down|unreachable)/i.test(err)) return 'Not pushed: crew could not reach GitHub. Your commits are safe on this computer. Check the connection, then try again.';
+  return `Not pushed, but your commits are safe on this computer: ${err || 'GitHub did not answer in time. Try again in a minute.'}`;
 }
 
 /** Every issue in the repo, open and closed (newest 2,000), or null when GitHub did not answer. */
