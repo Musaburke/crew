@@ -12,19 +12,23 @@ import { ActivityCard, StatCard, Tooltip, type Bar } from './OverviewParts';
 import { Markdown } from './Markdown';
 import { useModal } from './useModal';
 import { store } from './store';
-import { plain, Rich, useAttach } from './Images';
-import { agoWord, Avatar, checkWord, isNew, taskNo, colourOf, daysUntil, dueTone, dueWord, firstName, ME, nameOf, notesForMe, PageHead, PanelHead, FoldBody, FoldHead, useFold, repoUrl, stateWords } from './shared';
+import { plain, Rich, unpack, useAttach } from './Images';
+import { planDraftKey, agoWord, Avatar, checkWord, isNew, taskNo, colourOf, daysUntil, dueTone, dueWord, firstName, ME, nameOf, notesForMe, PageHead, PanelHead, FoldBody, FoldHead, useFold, repoUrl, stateWords } from './shared';
 
 export type Go = (route: string, opts?: { replace?: boolean }) => void;
 /** The repo's data. Sample data in /demo; GitHub's in the real dashboard. Pages never read the demo file directly. */
 export type Data = { team: Person[]; prs: PR[]; donePrs: DonePR[]; clashes: Clash[]; phases: Phase[]; planDoc: string; mainChecks?: 'passing' | 'running' | 'failing'; settings?: Settings; deleteBranchOnMerge?: boolean; release?: Release };
+/** GitHub didn't take a message: puts it back in the box it came from. False when that box is gone or in use again. */
+export type Lost = (text: string, why: string) => boolean;
+/** A change with typed text that wasn't saved, kept so its card can open again with everything in it. */
+export type Unsent = { a: ActionInput; why: string; key: number; was?: Task }; // was: the task as it was before the edit
 export type Ctx = {
   main: string; tasks: Task[]; notes: Note[]; activity: Activity[]; go: Go; sub?: string;
   actor: Actor; lctx: LCtx; flash: number | null; data: Data;
   /** Run one named change: checked here at once, then saved to GitHub in the real dashboard. Returns an error or null. */
-  act: (a: ActionInput, n?: number, opts?: { quiet?: boolean }) => string | null;
+  act: (a: ActionInput, n?: number, opts?: { quiet?: boolean; lost?: Lost }) => string | null;
   live: boolean;
-  compose: { to: string; about: string; key: number; ask?: boolean } | null;
+  compose: { to: string; about: string; key: number; ask?: boolean; text?: string; replyTo?: string } | null;
   /** Open the note card, addressed and about something if given. */
   writeNote: (to: string, about: string) => void;
   /** Open the New task card. */
@@ -262,6 +266,20 @@ export function TaskDetail({ t, c }: { t: Task; c: Ctx }) {
   );
 }
 
+/** For a message box that stays on screen after Send: takes the message back when GitHub didn't. */
+function useLost(text: string, setText: (v: string) => void, setError: (v: string) => void, attach: ReturnType<typeof useAttach>): Lost {
+  const here = useRef(false);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
+  const used = useRef(false);
+  used.current = Boolean(text.trim()) || attach.any || attach.busy;
+  return (sent, why) => {
+    if (!here.current || used.current) return false;
+    const was = unpack(sent);
+    setText(was.text); attach.put(was.ids); setError(why);
+    return true;
+  };
+}
+
 /** Talk on a task. Every message is an ordinary note about the task, so it also shows in Notes (one inbox, no second
  * place to check). The task's talk is one thread: the first message starts it, the rest are replies to it. */
 function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
@@ -280,11 +298,12 @@ function TaskTalk({ c, t, about }: { c: Ctx; t: Task; about: Note[] }) {
   const shown = all ? msgs : msgs.slice(-5);
   const root = [...roots].sort((a, b) => a.ago - b.ago)[0];
   const attach = useAttach(setError, c.live);
+  const lost = useLost(text, setText, setError, attach);
   const others = [t.assignee, ...(t.helpers || [])].filter((l): l is string => Boolean(l) && l !== ME && inTeamList(c.data, l));
   const send = (e: FormEvent) => {
     e.preventDefault();
     if ((!text.trim() && !attach.any) || attach.busy) return;
-    const err = c.act({ name: 'postNote', text: attach.compose(text), to: others.length ? others.join(',') : 'all', about: `#${t.number}`, ...(root ? { replyTo: root.id } : {}) });
+    const err = c.act({ name: 'postNote', text: attach.compose(text), to: others.length ? others.join(',') : 'all', about: `#${t.number}`, ...(root ? { replyTo: root.id } : {}) }, undefined, { lost });
     if (err) setError(err);
     else { setText(''); setError(''); attach.clear(); }
   };
@@ -375,7 +394,7 @@ function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c
           <svg className="task-chev" width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6 4.5 9" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
           {showWho && <Avatar login={t.assignee} main={c.main} size={28} />}
           <span className="row-main">
-            <b>{taskNo(t)} {t.title}{!controls || !can(c.actor, 'setLevel', t, c.lctx).ok || t.state === 'done' ? <> <LevelTag level={t.level} /></> : null}</b>
+            <b className="with-tag"><i>{taskNo(t)} {t.title}</i>{!controls || !can(c.actor, 'setLevel', t, c.lctx).ok || t.state === 'done' ? <LevelTag level={t.level} /> : null}</b>
             <span>
               {[
                 showWho ? withWords(t, c.data) : t.assignee && t.assignee !== ME && t.helpers?.includes(ME) ? `Helping ${firstName(t.assignee)}` : !!t.helpers?.length && `with ${andList(t.helpers.map((h) => (h === ME ? 'you' : firstName(h))))}`,
@@ -512,10 +531,10 @@ export function Mine(c: Ctx) {
 // ---------------- Tasks ----------------
 /** The big card in the middle of the screen, the page behind blurred: for adding and changing things.
  * Escape closes an open menu or calendar first, then the card. */
-export function ModalCard({ id, title, onClose, onSubmit, children, actions, wide = false, required = true, className = '' }: { id: string; title: string; onClose: () => void; onSubmit: (e: FormEvent) => void; children: ReactNode; actions: ReactNode; wide?: boolean; required?: boolean; className?: string }) {
+export function ModalCard({ id, title, onClose, onSubmit, children, actions, wide = false, required = true, className = '', lost }: { lost?: string; id: string; title: string; onClose: () => void; onSubmit: (e: FormEvent) => void; children: ReactNode; actions: ReactNode; wide?: boolean; required?: boolean; className?: string }) {
   const ref = useModal<HTMLFormElement>(true);
   // Typed something? A stray click outside or Escape asks before throwing it away. Cancel and Save stay direct.
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(Boolean(lost));
   const [asking, setAsking] = useState(false);
   const leave = useCallback(() => { if (dirty) setAsking(true); else onClose(); }, [dirty, onClose]);
   useEffect(() => {
@@ -535,6 +554,7 @@ export function ModalCard({ id, title, onClose, onSubmit, children, actions, wid
           <h2 id={id}>{title}</h2>
           {required && <p><b className="req" aria-hidden="true">*</b> required</p>}
         </div>
+        {lost && <p className="form-error" role="alert">{lost} Everything you typed is still here.</p>}
         {children}
         {asking
           ? <div key="discard" className="form-actions discard danger" role="alert">
@@ -553,24 +573,30 @@ const Opt = () => <em className="opt">optional</em>;
 
 /** Edit a task in the same card: title, description, checklist, and (for a lead) its phase. Owner and helpers stay
  * on the task itself, where requests and confirms already work. */
-function EditTask({ c, t, onDone }: { c: Ctx; t: Task; onDone: () => void }) {
+function EditTask({ c, t, onDone, again, before, lost }: { c: Ctx; t: Task; onDone: () => void; again?: Extract<ActionInput, { name: 'editTask' }>; before?: Task; lost?: string }) {
   const lead = c.actor.role === 'lead';
-  const [title, setTitle] = useState(t.title);
-  const [body, setBody] = useState(t.body || '');
-  const [items, setItems] = useState(() => (t.checklist || []).map((i, k) => ({ ...i, k })));
+  const [title, setTitle] = useState(again?.title ?? t.title);
+  const [body, setBody] = useState(again?.body ?? t.body ?? '');
+  const [items, setItems] = useState(() => (again?.checklist || t.checklist || []).map((i, k) => ({ ...i, k })));
   const [phase, setPhaseV] = useState(t.phase);
   const [error, setError] = useState('');
   const next = useRef(items.length);
+  const was = useRef(before ?? t); // the task these words were typed over: `t` moves on when a teammate changes it
+  const words = (x: Task) => JSON.stringify([x.title, x.body || '', x.checklist || []]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const err = c.act({ name: 'editTask', n: t.number, title, body, checklist: items.filter((i) => i.text.trim()).map(({ text, done, note }) => ({ text, done, ...(note?.trim() ? { note } : {}) })) }, t.number, { quiet: phase !== t.phase });
+    const typed = items.filter((i) => i.text.trim()).map(({ text, done, note }) => ({ text: text.trim(), done, ...(note?.trim() ? { note: note.trim() } : {}) }));
+    // Sent before, and it did land though no answer came: nothing left to send.
+    if (again && phase === t.phase && words(t) === words({ ...t, title: title.trim(), body: body.trim(), checklist: typed })) { onDone(); return; }
+    if (words(t) !== words(was.current)) { setError('Someone changed this task while you were editing. Copy what you need, press Cancel to see their version, then edit again.'); return; }
+    const err = c.act({ name: 'editTask', n: t.number, title, body, checklist: items.filter((i) => i.text.trim()).map(({ text, done, note }) => ({ text, done, ...(note?.trim() ? { note } : {}) })) }, t.number, { quiet: phase !== was.current.phase });
     if (err) { setError(err); return; }
-    if (lead && phase !== t.phase) { const e2 = c.act({ name: 'setPhase', n: t.number, phase }, t.number); if (e2) { setError(e2); return; } }
+    if (lead && phase !== was.current.phase) { const e2 = c.act({ name: 'setPhase', n: t.number, phase }, t.number); if (e2) { setError(e2); return; } }
     onDone();
   };
   const set = (k: number, v: Partial<{ text: string; done: boolean; note: string }>) => setItems((l) => l.map((i) => (i.k === k ? { ...i, ...v } : i)));
   return (
-    <ModalCard id="edit-task-title" title={`Edit #${t.number}`} onClose={onDone} onSubmit={submit}
+    <ModalCard id="edit-task-title" title={`Edit #${t.number}`} lost={lost} onClose={onDone} onSubmit={submit}
       actions={<><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">Save</button></>}>
       <label className="labelled"><span>Title <Req /></span><input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} autoFocus required aria-required="true" /></label>
       {lead && c.data.phases.length > 0 && <div className="labelled"><span>Phase <Req /></span><Select label="Phase" value={phase} options={phaseOptions(c.data)} onChange={setPhaseV} /></div>}
@@ -597,16 +623,17 @@ function EditTask({ c, t, onDone }: { c: Ctx; t: Task; onDone: () => void }) {
 }
 
 /** Add a task: a big card in the middle, the page behind blurred. Required fields carry a *, the rest say optional. */
-export function NewTask({ c, onDone, from }: { c: Ctx; onDone: () => void; from?: Idea }) {
+export function NewTask({ c, onDone, from, again, lost }: { c: Ctx; onDone: () => void; from?: Idea; again?: Extract<ActionInput, { name: 'createTask' | 'makeTask' }>; lost?: string }) {
+  const made = again?.name === 'createTask' ? again : undefined;
   const lead = c.actor.role === 'lead';
   const hasPhases = c.data.phases.length > 0;
-  const [title, setTitle] = useState(from?.title || '');
-  const [who, setWho] = useState('');
-  const [helpers, setHelpers] = useState('');
-  const [due, setDueV] = useState<string | null>(null);
-  const [phase, setPhaseV] = useState(planPhases(c.data.phases).find((p) => p.due && daysUntil(p.due) >= 0)?.number || c.data.phases[0]?.number || 0);
-  const [body, setBody] = useState(from?.body || '');
-  const [checks, setChecks] = useState('');
+  const [title, setTitle] = useState(again?.title ?? from?.title ?? '');
+  const [who, setWho] = useState(again?.assignee || '');
+  const [helpers, setHelpers] = useState(made?.helpers?.join(',') || '');
+  const [due, setDueV] = useState<string | null>(again?.due || null);
+  const [phase, setPhaseV] = useState(again?.phase || planPhases(c.data.phases).find((p) => p.due && daysUntil(p.due) >= 0)?.number || c.data.phases[0]?.number || 0);
+  const [body, setBody] = useState(again ? again.body || '' : from?.body || '');
+  const [checks, setChecks] = useState(made?.checklist?.join('\n') || '');
   const [error, setError] = useState('');
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -619,7 +646,7 @@ export function NewTask({ c, onDone, from }: { c: Ctx; onDone: () => void; from?
   };
   const ph = phaseOf(c.data, phase);
   return (
-    <ModalCard id="new-title" title={from ? 'Make it a task' : 'New task'} onClose={onDone} onSubmit={submit}
+    <ModalCard id="new-title" title={from ? 'Make it a task' : 'New task'} lost={lost} onClose={onDone} onSubmit={submit}
       actions={<><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">{from ? 'Make it a task' : 'Add task'}</button></>}>
         {from && <p className="panel-note">#{from.number} stays the same issue: it leaves Ideas and shows on Tasks and the Plan. {firstName(from.by)} is kept as who had it.</p>}
         <label className="labelled"><span>Title <Req /> <small className="count" aria-live="polite">{title.length > TITLE_MAX - 30 ? `${title.length} / ${TITLE_MAX}` : ''}</small></span>
@@ -665,7 +692,7 @@ function CopyCmd({ text }: { text: string }) {
     <button type="button" className="cmd-chip" onClick={copy}>
       <code ref={code}>{text}</code>
       <Icon name={state === 'ok' ? 'check' : 'copy'} size={14} />
-      <span className={state === 'failed' ? 'cmd-hint' : 'sr-only'} aria-live="polite">{state === 'ok' ? 'Copied' : state === 'failed' ? `Press ${/Mac|iP/.test(navigator.platform) ? '⌘' : 'Ctrl+'}C to copy` : 'Copy command'}</span>
+      <span className={state === 'failed' ? 'cmd-hint' : 'sr-only'} aria-live="polite">{state === 'ok' ? 'Copied' : state === 'failed' ? `Press ${/Mac|iP/.test(navigator.platform) ? '⌘' : 'Ctrl+'}C to copy` : 'Copy'}</span>
     </button>
   );
 }
@@ -677,7 +704,8 @@ function useFilter() {
   const set = (next: Partial<typeof f>) => {
     const v = { ...f, ...next };
     setF(v);
-    const p = new URLSearchParams();
+    const p = read(); // keeps ?repo=, so a shared link opens the same repo
+    for (const k of ['q', 'phase', 'late']) p.delete(k);
     if (v.q) p.set('q', v.q);
     if (v.phase) p.set('phase', String(v.phase));
     if (v.late) p.set('late', '1');
@@ -823,9 +851,9 @@ export function Ideas(c: Ctx & { ideas: Idea[] }) {
   );
 }
 
-function IdeaForm({ c, onDone }: { c: Ctx; onDone: () => void }) {
-  const [title, setTitle] = useState('');
-  const [body, setBody] = useState('');
+function IdeaForm({ c, onDone, again, lost }: { c: Ctx; onDone: () => void; again?: Extract<ActionInput, { name: 'addIdea' }>; lost?: string }) {
+  const [title, setTitle] = useState(again?.title || '');
+  const [body, setBody] = useState(again?.body || '');
   const [error, setError] = useState('');
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -833,7 +861,7 @@ function IdeaForm({ c, onDone }: { c: Ctx; onDone: () => void }) {
     if (err) setError(err); else onDone();
   };
   return (
-    <ModalCard id="idea-title" title="New idea" onClose={onDone} onSubmit={submit}
+    <ModalCard id="idea-title" title="New idea" lost={lost} onClose={onDone} onSubmit={submit}
       actions={<><button className="btn-quiet small" type="button" onClick={onDone}>Cancel</button><button className="btn small" type="submit">Add idea</button></>}>
       <label className="labelled"><span>Idea <Req /></span>
         <input className="text-field" value={title} onChange={(e) => { setTitle(e.target.value); setError(''); }} maxLength={TITLE_MAX} placeholder="What could the team do?" autoFocus required aria-required="true" aria-invalid={!!error && !title.trim()} /></label>
@@ -995,10 +1023,11 @@ function PhaseSteps({ tasks, phases: raw }: { tasks: Task[]; phases: Phase[] }) 
 export const PLAN_ASK = 'Plan the project in crew: here is our plan. ';
 
 /** A lead adds a phase, or changes one: a name, a deadline and a one-line goal. Saved as a GitHub milestone. */
-function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => void }) {
-  const [title, setTitle] = useState(phase?.title || '');
-  const [due, setDueV] = useState<string | null>(phase?.due || null);
-  const [goal, setGoal] = useState(phase?.goal || '');
+function PhaseForm({ c, phase, onDone, again, lost }: { c: Ctx; phase?: Phase; onDone: () => void; again?: Extract<ActionInput, { name: 'createPhase' | 'editPhase' }>; lost?: string }) {
+  const [was] = useState((again?.name === 'editPhase' && again.base) || (phase && { title: phase.title, due: phase.due, goal: phase.goal })); // a card that opens again keeps the version it started from
+  const [title, setTitle] = useState(again?.title ?? phase?.title ?? '');
+  const [due, setDueV] = useState<string | null>(again?.due || phase?.due || null);
+  const [goal, setGoal] = useState(again?.goal ?? phase?.goal ?? '');
   const [error, setError] = useState('');
   const [missing, setMissing] = useState<'' | 'title' | 'due'>('');
   const submit = (e: FormEvent) => {
@@ -1007,13 +1036,13 @@ function PhaseForm({ c, phase, onDone }: { c: Ctx; phase?: Phase; onDone: () => 
     if (!title.trim()) { setMissing('title'); setError(''); return; }
     if (!due) { setMissing('due'); setError(''); return; }
     const err = phase
-      ? c.act({ name: 'editPhase', n: phase.number, title, due, goal }, undefined, { quiet: true })
+      ? c.act({ name: 'editPhase', n: phase.number, title, due, goal, base: was }, undefined, { quiet: true })
       : c.act({ name: 'createPhase', title, due, goal }, undefined, { quiet: true });
     if (err) setError(err);
     else onDone();
   };
   return (
-    <ModalCard id="phase-card-title" title={phase ? `Change “${phase.title}”` : 'New phase'} onClose={onDone} onSubmit={submit}
+    <ModalCard id="phase-card-title" title={phase ? `Change “${phase.title}”` : 'New phase'} lost={lost} onClose={onDone} onSubmit={submit}
       actions={<>
         {phase && <button className="link-btn danger" type="button" onClick={() => { onDone(); c.act({ name: 'removePhase', n: phase.number }); }}>Remove phase</button>}
         <span className="spacer" />
@@ -1066,7 +1095,7 @@ function PlanStart({ c, onAdd }: { c: Ctx; onAdd: () => void }) {
 function PlanDoc({ c }: { c: Ctx }) {
   const lead = c.actor.role === 'lead';
   // An unsaved draft is kept in this browser, so closing the tab or a crash never loses a long edit.
-  const draftKey = `crew:plan-draft:${store.snap.repo.owner}/${store.snap.repo.name}`;
+  const draftKey = planDraftKey();
   const [draft, setDraftState] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
   const [error, setError] = useState('');
@@ -1085,12 +1114,10 @@ function PlanDoc({ c }: { c: Ctx }) {
   return (
     <section className="panel plan-doc" aria-labelledby="doc-title">
       <PanelHead id="doc-title" title="Project plan">
-        {draft === null && (
-          <span className="plan-doc-links">
-            {c.data.planDoc && <button type="button" className="link-btn" onClick={() => setHistory(true)}>History</button>}
-            {lead ? <button type="button" className="link-btn" onClick={startEdit}>{c.data.planDoc ? 'Edit' : 'Write the plan'}</button> : <span className="panel-aside">Only a lead can change it</span>}
-          </span>
-        )}
+        <span className="plan-doc-links">
+          {c.data.planDoc && <button type="button" className="link-btn" onClick={() => setHistory(true)}>History</button>}
+          {lead ? <button type="button" className="link-btn" onClick={startEdit}>{c.data.planDoc ? 'Edit' : 'Write the plan'}</button> : <span className="panel-aside">Only a lead can change it</span>}
+        </span>
       </PanelHead>
       {draft !== null && (
         <ModalCard id="plan-card-title" title="Project plan" wide required={false} onClose={cancel} onSubmit={(e) => { e.preventDefault(); save(); }}
@@ -1137,7 +1164,7 @@ function MiniCard({ c, t }: { c: Ctx; t: Task }) {
   return (
     <button type="button" draggable={drag || undefined} onDragStart={drag ? (e) => { e.dataTransfer.setData('text/x-crew-task', String(t.number)); e.dataTransfer.effectAllowed = 'move'; } : undefined} className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} disabled={isNew(t)} onClick={() => c.openTask(t.number)}>
       <span className="mini-state" aria-hidden="true">{stateIcon(t)}</span>
-      <span className="mini-words"><b>{taskNo(t)} {t.title} <LevelTag level={t.level} /></b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
+      <span className="mini-words"><b className="with-tag"><i>{taskNo(t)} {t.title}</i><LevelTag level={t.level} /></b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
       <span className="sr-only">. Open details.</span>
     </button>
   );
@@ -1360,10 +1387,11 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
   const attach = useAttach(setError, c.live);
+  const lost = useLost(text, setText, setError, attach);
   const send = (e?: FormEvent) => {
     e?.preventDefault();
     if ((!text.trim() && !attach.any) || attach.busy) return;
-    const err = c.act({ name: 'postNote', text: attach.compose(text), to: 'all', replyTo: n.id }, undefined, { quiet: true });
+    const err = c.act({ name: 'postNote', text: attach.compose(text), to: 'all', replyTo: n.id }, undefined, { quiet: true, lost });
     if (err) setError(err);
     else { setText(''); setError(''); attach.clear(); }
   };
@@ -1421,18 +1449,19 @@ function ThreadPanel({ n, replies, c, reply, onClose }: { n: Note; replies: Note
 }
 
 /** Write a note, from anywhere: Notes, "Leave a note about this", or asking someone to change their task. */
-export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<Ctx['compose']>; onClose: () => void }) {
-  const [text, setText] = useState('');
+export function NoteWriter({ c, start, onClose, lost }: { c: Ctx; start: NonNullable<Ctx['compose']>; onClose: () => void; lost?: string }) {
+  const [was] = useState(() => unpack(start.text || ''));
+  const [text, setText] = useState(was.text);
   const [to, setTo] = useState(start.to || 'all');
   const [about, setAbout] = useState(start.about || '');
   const [error, setError] = useState('');
   const task = c.tasks.find((t) => `#${t.number}` === about);
-  const attach = useAttach(setError, c.live);
+  const attach = useAttach(setError, c.live, was.ids);
   const post = (e: FormEvent) => {
     e.preventDefault();
     if (attach.busy) return;
     if (!text.trim() && !attach.any) { setError('Write the note first.'); return; }
-    const err = c.act({ name: 'postNote', text: attach.compose(text), to, ...(about ? { about } : {}) });
+    const err = c.act({ name: 'postNote', text: attach.compose(text), to, ...(about ? { about } : {}), ...(start.replyTo ? { replyTo: start.replyTo } : {}) });
     if (err) setError(err);
     else onClose();
   };
@@ -1442,9 +1471,9 @@ export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<C
     ...c.tasks.filter(open).map((t) => ({ value: `#${t.number}`, label: `#${t.number} ${t.title}`, hint: t.assignee ? nameOf(t.assignee) : 'Free' })),
     ...[...new Set(c.tasks.filter(open).map((t) => t.branch).filter((b): b is string => Boolean(b)))].map((b) => ({ value: `branch:${b}`, label: b, hint: 'Branch' })),
   ];
-  const title = start.ask && task?.assignee ? `Ask ${firstName(task.assignee)} about #${task.number}` : 'Write a note';
+  const title = start.ask && task?.assignee ? `Ask ${firstName(task.assignee)} about #${task.number}` : start.replyTo ? 'Send your reply again' : 'Write a note';
   return (
-    <ModalCard id="note-card-title" title={title} className="note-box" onClose={onClose} onSubmit={post}
+    <ModalCard id="note-card-title" title={title} className="note-box" lost={lost} onClose={onClose} onSubmit={post}
       actions={<>
         <span className={`count${text.length > 4000 ? ' over' : ''}`}>{text.length ? `${text.length} / 4000` : ''}</span>
         {attach.button}
@@ -1452,10 +1481,10 @@ export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<C
         <button className="btn-quiet small" type="button" onClick={onClose}>Cancel</button>
         <button className="btn small" type="submit" disabled={(!text.trim() && !attach.any) || attach.busy}>{start.ask ? 'Send' : 'Post note'}</button>
       </>}>
-      <div className="note-controls task-card-row">
+      {!start.replyTo && <div className="note-controls task-card-row">
         <div className="labelled"><span>To <Req /></span><Select label="To" value={to} options={toOptions} onChange={setTo} multi /></div>
         <div className="labelled"><span>About <Opt /></span><Select label="About" value={about} options={aboutOptions} onChange={setAbout} /></div>
-      </div>
+      </div>}
       <label className="labelled"><span>Note <Req /></span>
         <textarea className="text-field" value={text} onChange={(e) => { setText(e.target.value); setError(''); }} rows={5} autoFocus aria-label="Note" aria-invalid={!!error} onPaste={attach.onPaste} onDragOver={attach.onDragOver} onDrop={attach.onDrop}
           placeholder={start.ask ? 'What should change, and why? The first line is the title.' : 'The first line is the title.'} /></label>
@@ -1464,6 +1493,26 @@ export function NoteWriter({ c, start, onClose }: { c: Ctx; start: NonNullable<C
       {error && <p className="form-error" role="alert">{error}</p>}
     </ModalCard>
   );
+}
+
+/** Changes whose typed text is worth keeping when a save fails. The written plan keeps its own draft (PlanDoc). */
+export const canResend = (a: ActionInput) => ['postNote', 'createTask', 'makeTask', 'editTask', 'addIdea', 'createPhase', 'editPhase'].includes(a.name);
+
+/** The card a failed save came from, open again with everything typed in it and the reason. */
+export function Resend({ c, ideas, u, onDone }: { c: Ctx; ideas: Idea[]; u: Unsent; onDone: () => void }) {
+  const { a, why } = u;
+  const idea = a.name === 'makeTask' ? ideas.find((i) => i.number === a.n) : undefined;
+  const task = a.name === 'editTask' ? c.tasks.find((t) => t.number === a.n) : undefined;
+  const phase = a.name === 'editPhase' ? c.data.phases.find((p) => p.number === a.n) : undefined;
+  const gone = (a.name === 'makeTask' && !idea) || (a.name === 'editTask' && !task) || (a.name === 'editPhase' && !phase);
+  useEffect(() => { if (gone) onDone(); }, [gone]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (gone) return null;
+  if (a.name === 'postNote') return <NoteWriter c={c} start={{ to: a.to, about: a.about || '', text: a.text, replyTo: a.replyTo, key: u.key }} lost={why} onClose={onDone} />;
+  if (a.name === 'createTask' || a.name === 'makeTask') return <NewTask c={c} from={idea} again={a} lost={why} onDone={onDone} />;
+  if (a.name === 'editTask') return <EditTask c={c} t={task!} again={a} before={u.was} lost={why} onDone={onDone} />;
+  if (a.name === 'addIdea') return <IdeaForm c={c} again={a} lost={why} onDone={onDone} />;
+  if (a.name === 'createPhase' || a.name === 'editPhase') return <PhaseForm c={c} phase={phase} again={a} lost={why} onDone={onDone} />;
+  return null;
 }
 
 export function Notes(c: Ctx) {

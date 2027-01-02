@@ -7,7 +7,7 @@ import { Icon } from './Icons';
 import { justUpdated, watchUpdates } from './update';
 import { Members } from './Members';
 import { Settings } from './Settings';
-import { History, Ideas, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
+import { History, Ideas, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, Plan, PRs, canResend, Resend, TaskControls, TaskDetail, Tasks, type Ctx, type Lost, type Unsent } from './pages';
 import { Tour } from './Tour';
 import { How } from './How';
 import { Setup, setupHidden, showSetup } from './Setup';
@@ -16,8 +16,8 @@ import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
-import { applied, boardChanged, currentRepo, goLive, HOSTED, loadSnapshot, readSince, sendAction, subscribe } from './api';
-import { Avatar, Backdrop, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, repoUrl, savedLook, setMe, smooth, wearLook, type Look } from './shared';
+import { applied, boardChanged, currentRepo, goLive, HOSTED, loadSnapshot, readSince, sendAction, SignedOut, subscribe, Unsure } from './api';
+import { planDraftKey, Avatar, Backdrop, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, repoUrl, savedLook, setMe, smooth, wearLook, type Look } from './shared';
 import { Profile } from './Profile';
 
 export { Logo };
@@ -52,7 +52,7 @@ type Toast = { id: number; text: string; tone?: 'error' | 'warn'; undo?: () => v
 type Confirm = { title: string; message: string; yes: string; onYes: () => void; danger?: boolean };
 /** quiet: errors show by the field, not in a toast. confirmed: the person already said yes. base: the version an
  * undo is checked against. undo: this is an undo, so it doesn't offer another. */
-type ActOpts = { quiet?: boolean; confirmed?: boolean; base?: string; undo?: boolean };
+type ActOpts = { quiet?: boolean; confirmed?: boolean; base?: string; undo?: boolean; lost?: Lost };
 
 /** The real dashboard: load GitHub's data first, then show the same App on it. */
 export function Live() {
@@ -122,6 +122,28 @@ export function App() {
   const [flash, setFlash] = useState<number | null>(null);
   const [compose, setCompose] = useState<Ctx['compose']>(null);
   const [newTask, setNewTask] = useState(false);
+  // Typed text GitHub didn't take. Kept for this tab too, so it is still here after signing in again or a reload.
+  const unsentKey = `crew:unsent:${snap.repo.owner}/${snap.repo.name}`;
+  const [unsent, setUnsentState] = useState<Unsent[]>(() => { try { return live ? JSON.parse(sessionStorage.getItem(unsentKey) || '[]') : []; } catch { return []; } });
+  const unsentRef = useRef(unsent);
+  const setUnsent = (next: Unsent[]) => {
+    unsentRef.current = next; setUnsentState(next);
+    try { if (next.length) sessionStorage.setItem(unsentKey, JSON.stringify(next)); else sessionStorage.removeItem(unsentKey); } catch { /* storage full or off: it is still on screen */ }
+  };
+  const [resend, setResend] = useState<Unsent | null>(null);
+  // Its card opens by itself, but never on top of another one or in the middle of typing something else.
+  useEffect(() => {
+    if (!unsent.length || resend) return undefined;
+    const look = () => {
+      const el = document.activeElement as HTMLInputElement | null;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="listbox"]') || (el && /^(INPUT|TEXTAREA)$/.test(el.tagName) && el.value)) return;
+      setToast(null); // the card says it, and on a phone the message would sit on its buttons
+      setResend(unsentRef.current[0] || null);
+    };
+    const t = setInterval(look, 400);
+    look();
+    return () => clearInterval(t);
+  }, [unsent, resend]);
   const [sheet, setSheet] = useState<number | null>(null);
   const [picker, setPicker] = useState<'side' | 'top' | null>(null);
   const [more, setMore] = useState(false);
@@ -176,6 +198,9 @@ export function App() {
     history.replaceState(history.state, '', `${location.pathname}${q.toString() ? `?${q}` : ''}${location.hash}`);
     say({ text: 'Sign-in comes soon. This is a sample team to try in the meantime.' });
   }, [say]);
+  // Closing the More menu puts the page behind back where it was scrolled, after the new page is in: go to the top after that.
+  const toTop = useRef(false);
+  useEffect(() => { if (toTop.current) { toTop.current = false; scrollTo({ top: 0 }); } }, [route]);
   const go = useCallback((to: string, opts: { replace?: boolean } = {}) => {
     const next = { page: (to.split('/')[0] || 'overview') as Page, sub: to.split('/')[1] };
     smooth(() => {
@@ -183,7 +208,7 @@ export function App() {
       history[opts.replace ? 'replaceState' : 'pushState'](null, '', `#${to}`);
       setRoute(next);
       setMore(false);
-      if (!samePage) scrollTo({ top: 0 });
+      if (!samePage) { toTop.current = true; scrollTo({ top: 0 }); }
     });
   }, []);
 
@@ -213,7 +238,7 @@ export function App() {
       flashTask(n ?? after[after.length - 1]?.number ?? null);
       if (live && wire) {
         const board = (ts: Task[]): Board => ({ tasks: ts, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current });
-        save(wire, confirmed || Boolean(opts.confirmed), opts.base ?? (n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined), r, opts.undo ? undefined : { before: board(before), after: board(after) }, false, pending);
+        save(wire, confirmed || Boolean(opts.confirmed), opts.base ?? (n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined), r, opts.undo ? undefined : { before: board(before), after: board(after) }, false, pending, opts.lost);
         return null;
       }
       // The sample team offers Undo only where the real dashboard can (reverseOf), so both behave the same.
@@ -247,14 +272,61 @@ export function App() {
   };
   // Undo here is the opposite change, sent through the same rules on GitHub's current copy (reverseOf), so it is
   // refused with a reason if the task moved on. Changes with no safe opposite simply don't offer Undo.
-  const save = (a: ActionInput, confirmed: boolean, base: string | undefined, r: { activity: string; warning?: string }, sides?: { before: Board; after: Board }, quiet = false, pending?: number) => {
+  // Changes to one task go one after another. Sent together, each one writes the description it read before the other
+  // landed, so of three quick ticks only one stayed. `moved`: the version this page's own save turned another into, so
+  // the next one in line isn't refused as someone else's change.
+  const line = useRef(new Map<number, Promise<unknown>>());
+  const moved = useRef(new Map<string, string>());
+  const send = (a: ActionInput, confirmed: boolean, base: string | undefined) => {
+    const n = taskOf(a);
+    if (n === null) return sendAction(a, confirmed, base);
+    const go = async () => {
+      let from = base;
+      while (from && moved.current.has(`${n} ${from}`)) from = moved.current.get(`${n} ${from}`);
+      const out = await sendAction(a, confirmed, from);
+      if (out.ok && from && out.updatedAt && out.updatedAt > from) moved.current.set(`${n} ${from}`, out.updatedAt);
+      return out;
+    };
+    const before = line.current.get(n);
+    const mine = before ? before.then(go, go) : go();
+    line.current.set(n, mine);
+    return mine;
+  };
+  const save = (a: ActionInput, confirmed: boolean, base: string | undefined, r: { activity: string; warning?: string }, sides?: { before: Board; after: Board }, quiet = false, pending?: number, lost?: Lost) => {
     saving.current++;
     if (!quiet) say({ text: pending ? 'Saving: adding the task on GitHub…' : `Saving: you ${r.activity}…` });
     // A new task that GitHub didn't make leaves the screen; one it made takes GitHub's number straight away.
     const unmade = () => { if (pending) setTasks(tasksRef.current.filter((t) => t.number !== pending)); };
-    sendAction(a, confirmed, base).then((out) => {
+    // Not saved: take the change off the screen (unless something newer is already there) and keep what was typed.
+    const failed = (why: string, leaving = false, unsure = false) => {
+      unmade();
+      if (sides) {
+        const { before: b, after: f } = sides;
+        if (tasksRef.current === f.tasks) setTasks(b.tasks);
+        else {
+          // Something newer is on screen: take back only what this change did to its own task.
+          const n = taskOf(a), was = b.tasks.find((t) => t.number === n), made = f.tasks.find((t) => t.number === n);
+          const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+          if (was && made) setTasks(tasksRef.current.map((t) => (t.number === n ? { ...t, ...Object.fromEntries((Object.keys({ ...was, ...made }) as (keyof Task)[]).filter((k) => !same(was[k], made[k]) && same(t[k], made[k])).map((k) => [k, was[k]])) } : t)));
+        }
+        if (notesRef.current === f.notes) setNotes(b.notes);
+        if (phasesRef.current === f.phases) setPhases(b.phases);
+        if (f.ideas && b.ideas && ideasRef.current === f.ideas) setIdeas(b.ideas);
+        if (b.planDoc !== undefined && planRef.current === f.planDoc) setPlanDoc(b.planDoc);
+        if (b.settings && settingsRef.current === f.settings) setSettings(b.settings);
+      }
+      if (sides && a.name === 'setPlan') {
+        try { localStorage.setItem(planDraftKey(), a.text); why += ' Your text is kept: press Edit to carry on.'; } catch { /* storage full or off */ }
+      } else if (sides && canResend(a)) {
+        if (!leaving && a.name === 'postNote' && lost?.(a.text, unsure ? why : `Not sent. ${why}`)) return;
+        const was = a.name === 'editTask' ? sides.before.tasks.find((t) => t.number === a.n) : undefined;
+        setUnsent([...unsentRef.current, { a, why: unsure ? why : `Not saved. ${why}`, key: Date.now() + Math.random(), ...(was ? { was } : {}) }]);
+      }
+      say({ text: why, tone: 'error' });
+    };
+    send(a, confirmed, base).then((out) => {
       if (out.snapshot) applySnap(out.snapshot);
-      if (!out.ok) { unmade(); say({ text: out.error || 'GitHub didn’t take that change.', tone: 'error' }); return; }
+      if (!out.ok) { failed(out.error || 'GitHub didn’t take that change.'); return; }
       if (pending) {
         const real = out.number;
         if (real) { setTasks(tasksRef.current.map((t) => (t.number === pending ? { ...t, number: real } : t))); flashTask(real); } else unmade();
@@ -266,7 +338,7 @@ export function App() {
         text: `Saved: you ${out.activity || r.activity}.${out.warning ? ' ' + out.warning : ''}`, tone: out.warning ? 'warn' : undefined,
         ...(back ? { undo: () => { act(back, taskOf(back) ?? undefined, { confirmed: true, base: out.updatedAt, undo: true }); } } : {}),
       });
-    }).catch((e: Error) => { unmade(); say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(true); }); // fresh: GitHub's copy after the save, never a kept read from before it
+    }).catch((e: Error) => failed(e.message, e instanceof SignedOut, e instanceof Unsure)).finally(() => { saving.current--; refresh(true); }); // fresh: GitHub's copy after the save, never a kept read from before it
   };
   const refresh = useCallback((fresh = false) => {
     if (!live || saving.current) return;
@@ -352,7 +424,7 @@ export function App() {
     if (r.value.tasks !== before.tasks) { setTasks(r.value.tasks); flashTask(a.name === 'makeTask' ? a.n : null); }
     const quiet = a.name === 'backIdea';
     if (!quiet) log('task', r.activity);
-    if (live) { save(a, true, a.name === 'makeTask' || a.name === 'dropIdea' ? before.ideas!.find((x) => x.number === a.n)?.updatedAt : undefined, r, opts.undo ? undefined : { before, after: r.value }, quiet); return null; }
+    if (live) { save(a, true, a.name === 'makeTask' || a.name === 'dropIdea' ? before.ideas!.find((x) => x.number === a.n)?.updatedAt : undefined, r, opts.undo ? undefined : { before, after: { ...r.value, ideas: next } }, quiet); return null; }
     if (quiet) return null;
     say({ text: a.name === 'makeTask' ? `#${a.n} is a task now. It shows on Tasks and the Plan.` : `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`, tone: r.warning ? 'warn' : undefined });
     return null;
@@ -369,7 +441,7 @@ export function App() {
     // A 👍 is yours alone too, and taking it back is one more tap: no toast, no Undo, nothing in the activity list.
     const quiet = a.name === 'markRead' || a.name === 'react' || (a.name === 'postNote' && Boolean(a.replyTo) && Boolean(opts.quiet));
     if (a.name !== 'markRead' && a.name !== 'react') log('note', r.activity);
-    if (live) { save(a, true, undefined, r, opts.undo ? undefined : { before, after: r.value }, quiet); return null; }
+    if (live) { save(a, true, undefined, r, opts.undo ? undefined : { before, after: r.value }, quiet, undefined, opts.lost); return null; }
     if (quiet) return null;
     if (a.name === 'postNote') {
       // Undo takes back only this note, never anything posted since.
@@ -381,7 +453,7 @@ export function App() {
   const writeNote = (to: string, about: string, ask = false) => { setSheet(null); setCompose({ to, about, key: Date.now(), ...(ask ? { ask } : {}) }); };
 
   useEffect(() => {
-    const onPop = () => smooth(() => setRoute(readRoute()));
+    const onPop = () => smooth(() => { setRoute(readRoute()); setMore(false); setSheet(null); setPicker(null); }); // Back leaves no menu over the page it goes to
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || tour) return;
       if (confirm) setConfirm(null);
@@ -463,7 +535,7 @@ export function App() {
   const repoKey = `${snap.repo.owner}/${snap.repo.name}`;
   const setupGone = setupHidden(repoKey);
   const bringSetup = () => { showSetup(repoKey); setSetupRev((n) => n + 1); };
-  const hideSetup = () => { setSetupRev((n) => n + 1); say({ text: 'Get set up is hidden. Bring it back from your profile or the shortcuts list (press ?).', undo: bringSetup }); };
+  const hideSetup = () => { setSetupRev((n) => n + 1); say({ text: `Get set up is hidden. Bring it back from your profile${matchMedia('(hover: none)').matches ? '' : ' or the shortcuts list (press ?)'}.`, undo: bringSetup }); document.getElementById('main')?.focus({ preventScroll: true }); };
   const ctx: Ctx = {
     main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, act, live, compose, data: DATA,
     setup: <Setup key={setupRev} onHide={hideSetup} me={me} team={snap.team} phases={phases} planWritten={Boolean(planDoc?.trim())} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={picked || colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,
@@ -589,7 +661,7 @@ export function App() {
                 <span className="repo-change">Switch</span>
               </a>
             )}
-            <div>{(['plan', 'members', 'notes', 'history', 'settings', 'how'] as Page[]).map(navItem)}</div>
+            <div>{(['plan', 'ideas', 'members', 'notes', 'history', 'settings', 'how'] as Page[]).map(navItem)}</div>
             <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}{live && <button type="button" className="tour-again" onClick={() => { setMore(false); setProfile(true); }}>Your profile</button>}</div>
           </div>
         </>
@@ -657,6 +729,7 @@ export function App() {
 
       {newTask && <NewTask c={ctx} onDone={() => setNewTask(false)} />}
       {compose && <NoteWriter c={ctx} start={compose} key={compose.key} onClose={() => setCompose(null)} />}
+      {resend && <Resend c={ctx} ideas={ideas} u={resend} key={resend.key} onDone={() => { setUnsent(unsentRef.current.filter((x) => x.key !== resend.key)); setResend(null); }} />}
       {tour && settled && <Tour go={go} onClose={() => setTour(false)} />}
     </>
   );

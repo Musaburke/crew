@@ -1,7 +1,7 @@
 // Collects what everyone is doing from GitHub and git, finds clashes, and renders it as text.
 // Used by the session-start hook, the status line (through the cache), /crew:status and the CLI.
 import { spawnSync } from 'node:child_process';
-import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, addCollaborators, isSolo, FENCE_START, FENCE_END } from './lib.mjs';
+import { run, runAsync, git, parseJson, loadConfig, myLogin, whyNoLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, addCollaborators, isSolo, FENCE_START, FENCE_END, githubSlug } from './lib.mjs';
 import { readUnread } from './notes.mjs';
 import { chatMap } from './chats.mjs';
 
@@ -242,12 +242,12 @@ export async function collect(root, { fetch = true } = {}) {
   if (fetch) await runAsync('git', ['fetch', '--quiet', '--prune', 'origin'], { cwd: root, timeout: 6000 });
 
   status.me = myLogin(root);
-  if (!status.me) status.problems.push("Not signed in to GitHub: run crew login (it prints a code to paste in the browser).");
+  if (!status.me) status.problems.push(whyNoLogin());
   status.branch = git(['branch', '--show-current'], { cwd: root }) || '';
   status.behind = Number(git(['rev-list', '--count', `HEAD..origin/${main}`], { cwd: root }) || 0);
   status.guard = guardMode(root);
   status.main = main;
-  status.repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+  status.repo = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
   if (!status.me) return status;
   if (isSolo(cfg)) status.mode = 'solo'; else await refreshCollaborators(root, status.repo, cfg);
 
@@ -269,7 +269,7 @@ export async function collect(root, { fetch = true } = {}) {
   status.mainChecks = await mainChecksFor(root, status.repo, main);
   status.mainSha = git(['rev-parse', '--short', `origin/${main}`], { cwd: root }) || '';
   status.unread = (unread || []).map((u) => ({ ...u, from: nameOf(cfg, u.from) }));
-  if (!prs) status.problems.push('Could not read pull requests from GitHub (offline, or no access).');
+  if (!prs) status.problems.push('Could not read pull requests from GitHub (offline, or no access): crew doctor says which.');
   if ((prs || []).length >= LIMIT) status.problems.push(`Showing the ${LIMIT} most recent open pull requests only.`);
 
   const staleMs = cfg.staleDays * 86400000;
@@ -539,7 +539,9 @@ export async function digest(root, sinceIso) {
   if (outsiders) L.push(`- ${outsiders} new issue${outsiders > 1 ? 's' : ''} from people outside the team (not shown; see GitHub).`);
   for (const i of at) L.push(`- You were mentioned on #${i.number} ${isTeam(cfg, i.author?.login) ? t(i.title) : '(from outside the team, title not shown)'}`);
   if (notes) L.push('- Shared notes changed (read docs/ before starting):', ...notes.split('\n').slice(0, 8).map((x) => `  - ${clean(x.replace(/^- /, ''), 120)}`));
-  if (L.length === 1) L.push('- Nothing new.');
+  const unread = [merged ? '' : 'merged pull requests', opened ? '' : 'new issues', mentions ? '' : 'mentions'].filter(Boolean);
+  if (unread.length) L.push(`- Could not read ${unread.join(', ')} from GitHub, so there may be more than this. Ask again in a minute; crew doctor says what is wrong.`);
+  else if (L.length === 1) L.push('- Nothing new.');
   return `${FENCE_START}\n${L.join('\n')}\n${FENCE_END}`;
 }
 

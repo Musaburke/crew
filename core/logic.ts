@@ -700,7 +700,8 @@ export function setPlanDoc(current: string, text: unknown, actor: Actor, ctx: Ct
 // ---------- phases ----------
 export const GOAL_MAX = 280;
 /** A lead renames a phase, moves its deadline or rewrites its goal. Same checks as adding one. */
-export function editPhase(phases: Phase[], n: number, input: { title: unknown; due: unknown; goal: unknown }, actor: Actor, ctx: Ctx): Change<Phase[]> {
+/** `base` is the phase as the form opened with it, so a teammate's change in between is never overwritten. */
+export function editPhase(phases: Phase[], n: number, input: { title: unknown; due: unknown; goal: unknown }, actor: Actor, ctx: Ctx, base?: { title: string; due: string; goal: string }): Change<Phase[]> {
   const allowed = can(actor, 'editPlan', null, ctx);
   if (!allowed.ok) return { ok: false, error: allowed.reason };
   const p = phases.find((x) => x.number === n);
@@ -713,6 +714,7 @@ export function editPhase(phases: Phase[], n: number, input: { title: unknown; d
   const goal = cleanTitle(input.goal);
   if (goal.length > GOAL_MAX) return { ok: false, error: `Keep the goal under ${GOAL_MAX} characters.` };
   if (title === p.title && input.due === p.due && goal === p.goal) return { ok: true, value: phases, activity: '', unchanged: true };
+  if (base && (base.title !== p.title || base.due !== p.due || base.goal !== p.goal)) return { ok: false, error: 'Someone changed this phase while you were editing. Press Cancel to see their version, then edit again.' };
   const what = title !== p.title ? `renamed the phase ${p.title} to ${title}` : `changed the phase ${title}`;
   const warning = input.due !== p.due && daysBetween(ctx.today, input.due) < 0 ? 'That deadline is already past.' : undefined;
   return { ok: true, value: phases.map((x) => (x.number === n ? { ...x, title, due: input.due as string, goal } : x)), activity: what, warning };

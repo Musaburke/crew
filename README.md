@@ -29,10 +29,11 @@ When two or three people each have Claude writing code in the same repo, things 
 
 You need [Claude Code](https://claude.com/claude-code), git, and a project that is on GitHub.
 
-**1. Install (once per computer).** Paste this line in a terminal:
+**1. Install (once per computer).** Paste these two lines in a terminal:
 
 ```
-claude plugin marketplace add Musaburke/crew; claude plugin install crew@crew
+claude plugin marketplace add Musaburke/crew
+claude plugin install crew@crew
 ```
 
 No `claude` command in your terminal? Type these in Claude Code instead, one at a time:

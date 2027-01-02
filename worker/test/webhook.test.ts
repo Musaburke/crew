@@ -14,9 +14,9 @@ test("webhook: only GitHub's signature with our secret passes", async () => {
   assert.equal(await signed('', body.buffer, sig('', body)), false); // no secret set: nothing passes
 });
 
-test('webhook: the repo it is about, lower-case, or null', () => {
-  assert.equal(repoOf({ repository: { full_name: 'Musaburke/Crew' } }), 'musaburke/crew');
-  for (const bad of [null, {}, { repository: {} }, { repository: { full_name: 'no-slash' } }, { repository: { full_name: 'a/b/c' } }, { repository: { full_name: 42 } }]) assert.equal(repoOf(bad), null);
+test('webhook: the repo it is about, by its GitHub number (a rename keeps it), or null', () => {
+  assert.equal(repoOf({ repository: { id: 42, full_name: 'Musaburke/Crew' } }), '42');
+  for (const bad of [null, {}, { repository: {} }, { repository: { full_name: 'a/b' } }, { repository: { id: '42' } }, { repository: { id: 0 } }, { repository: { id: 1.5 } }]) assert.equal(repoOf(bad), null);
 });
 
 test('webhook: a body is read only up to the cap, even with no length header', async () => {

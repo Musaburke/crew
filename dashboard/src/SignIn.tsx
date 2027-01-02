@@ -82,7 +82,7 @@ export function SignIn() {
 
         <section className="install" aria-labelledby="install-title">
           <h2 id="install-title">Add it to your repo</h2>
-          <p className="lede">Run these in Claude Code. Setup asks who is on the team and writes the rest.</p>
+          <p className="lede">Run these in Claude Code. Setup finds your team on GitHub and writes the rest.</p>
           <div className="cmds">{INSTALL.map((c) => <Copy key={c} text={c} />)}</div>
         </section>
 

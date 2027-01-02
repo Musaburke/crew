@@ -201,7 +201,7 @@ test('8010583: git -C with a variable set earlier is judged in that folder', () 
 
 // a82ff72 (#97): a branch switch earlier in the same command makes the branch read before it stale.
 test('a82ff72: switching to main and then committing, merging or pushing in one command is stopped', () => {
-  for (const c of ['git switch main && git commit -am x', 'git checkout main; git commit -am x', 'git checkout main && git merge feature', 'git switch main && git rebase x', 'git checkout main && git cherry-pick abc', 'git checkout main && git revert abc', 'git checkout main && git am p.patch', 'git checkout main && git pull', 'git switch -C main origin/main && git commit -m x', 'git checkout main && git push', 'git switch main && git push origin HEAD', 'git checkout main && git push origin +HEAD'])
+  for (const c of ['git switch main && git commit -am x', 'git checkout main; git commit -am x', 'git checkout main && git merge feature', 'git switch main && git rebase x', 'git checkout main && git cherry-pick abc', 'git checkout main && git revert abc', 'git checkout main && git am p.patch', 'git checkout main && git pull origin me/2-y', 'git switch -C main origin/main && git commit -m x', 'git checkout main && git push', 'git switch main && git push origin HEAD', 'git checkout main && git push origin +HEAD'])
     assert.equal(stops(c), true, c);
   for (const c of ['git switch main && echo x > a.txt', 'git checkout main && rm -rf site', 'git checkout main; cp /tmp/x a.txt'])
     assert.equal(stops(c), true, c);
@@ -214,9 +214,8 @@ test('a82ff72: switching branch and then doing harmless things, or restoring fil
   assert.equal(stops('git checkout -- a.txt && git commit -am x', onMain), true);
 });
 
-// Found by this suite, not fixed (guard.mjs is not changed here). A new branch cannot be main, but any "switch -c" or
-// "checkout -b" followed by a commit is stopped, so the usual "start a branch and commit" one-liner is refused.
-test.skip('BUG: "git switch -c me/2-y && git commit -am x" is stopped though the new branch cannot be main', () => {
+// A new branch cannot be main, so from another branch the usual "start a branch and commit" one-liner goes through.
+test('"git switch -c me/2-y && git commit -am x" on a branch is allowed: the new branch cannot be main', () => {
   for (const c of ['git switch -c me/2-y && git commit -am x', 'git checkout -b me/2-y && git commit -am x', 'git switch -c me/2-y; git push -u origin me/2-y'])
     assert.equal(stops(c), false, c);
 });
@@ -277,4 +276,33 @@ test('#125: a git commit in a subshell is judged in the folder the subshell cds 
   assert.equal(run(home, `(cd ${q(other)} && git commit -am x)`), 'deny');
   assert.equal(run(other, `(cd ${q(home)} && git commit -am x)`), 'allow');
   assert.equal(run(home, `(cd ${q(other)} && git status); git commit -am x`), 'allow');
+});
+
+// A newcomer's ordinary work on main: none of it can put anything on main.
+test('on main: ignored files, backing out, tags and other branches are left alone', () => {
+  const r = repo('newcomer');
+  fs.writeFileSync(path.join(r, '.gitignore'), 'node_modules\ndist/\nkept/\n.env\n');
+  fs.mkdirSync(path.join(r, 'node_modules')); fs.mkdirSync(path.join(r, 'kept'));
+  fs.writeFileSync(path.join(r, 'kept', 'in-git.txt'), 'x'); fs.writeFileSync(path.join(r, '.env.example'), 'A=1');
+  g(r, 'add', '-A'); g(r, 'add', '-f', 'kept/in-git.txt'); g(r, 'commit', '-qm', 'more');
+  for (const c of ['cp .env.example .env', 'echo "KEY=1" >> .env', 'rm -rf node_modules && npm install', 'rm -rf dist && npm run build', 'rm -f .git/index.lock', 'git merge --abort', 'git rebase --abort', 'git cherry-pick --quit', 'git commit --help', 'git push --tags', 'git push origin v1.0', 'git push origin --delete old', 'git push -u origin me/1-x'])
+    assert.equal(live(r, c), 'allow', c);
+  for (const c of ['cp .env a.txt', 'rm -rf node_modules a.txt', 'rm -rf kept', 'rm kept/in-git.txt', 'rm -rf .git', 'echo x > .git/config', 'git merge --abort x && git merge y', 'git push', 'git push origin HEAD', 'git push origin @', 'git push origin "$B"', 'git push origin v1 main', 'git push --tags origin main', 'git push --tags origin HEAD', 'git push --follow-tags', 'git push origin --delete main', 'git push -f --tags'])
+    assert.equal(live(r, c), 'deny', c);
+  const edit = (f) => hook(r, { tool_name: 'Edit', tool_input: { file_path: path.join(r, f) } });
+  assert.equal(edit('.env'), 'allow');
+  for (const f of ['a.txt', 'kept/in-git.txt', '.git/config', '.env.example']) assert.equal(edit(f), 'deny', f);
+});
+
+test('from a branch: updating main in one line is fine; landing something on it is not', () => {
+  for (const c of ['git checkout main && git pull', 'git switch main; git pull --ff-only; git switch -', 'git checkout -b me/2-y && git add -A && git commit -m x && git push -u origin me/2-y'])
+    assert.equal(stops(c), false, c);
+  for (const c of ['git checkout main && git pull && git commit -am x', 'git checkout main && git pull origin me/1-x', 'git checkout -b me/2-y && git push', 'git checkout -b x; git checkout main; git commit -am x', 'git checkout main && git checkout -b x; git commit -am x', 'git checkout -B main && git commit -am x', 'git switch -c main && git commit -am x', 'git checkout -b "$X" && git commit -am x',
+    // -c before the word checkout is a git setting, not a new branch; and a new branch can be renamed over main
+    'git -c core.bare checkout main && git commit -am x', 'git -c core.pager switch main && git merge y', 'git checkout -b x && git branch -M main && git commit -am x', 'git switch -c x; git branch --move --force main; git commit -am x'])
+    assert.equal(stops(c), true, c);
+  assert.equal(stops('git -c core.pager=cat checkout -b me/2-y && git commit -am x'), false);
+  assert.equal(stops('git.exe commit -am x', onMain), true);
+  assert.equal(stops('git checkout -b x; git commit -am x', onMain), true);
+  assert.equal(stops(`python3 - <<'E'\nt("git switch -c a && git commit -am x")\nE`), false);
 });

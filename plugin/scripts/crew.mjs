@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
-import { run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, isTeam, clean } from './lib.mjs';
+import { githubSlug, run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, askLogin, whyNoLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, isTeam, clean, issueFromBranch } from './lib.mjs';
 import { commonDir, claimTask, releaseClaims, terminalId } from './chats.mjs';
 import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf, chatsHere, readWaits, waitWords } from './status.mjs';
 
@@ -22,10 +22,12 @@ const pos = argv.slice(1).filter((a, i, all) => !a.startsWith('--') && !(all[i -
 
 const say = (s = '') => process.stdout.write(`${s}\n`);
 function fail(msg, code = 1) { say(msg); process.exit(code); }
-function sh(cmdName, args, root, timeout = 60000) {
+// A push also runs the project's own pre-push hook, often its whole test suite: it gets the 10 minutes finish gives tests.
+function sh(cmdName, args, root, timeout = cmdName === 'git' && args[0] === 'push' ? 600000 : 60000) {
   const [c, a] = resolveCmd(cmdName, args);
-  const r = spawnSync(c, a, { cwd: root, encoding: 'utf8', timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' } });
-  return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
+  const r = spawnSync(c, a, { cwd: root, encoding: 'utf8', timeout, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' } });
+  const late = r.error?.code === 'ETIMEDOUT' ? `no answer after ${timeout / 1000} seconds` : '';
+  return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() || late };
 }
 function need(root) {
   if (!root) fail('Not inside a git repo.');
@@ -67,7 +69,7 @@ const commands = {
     const n = Number(pos[0]);
     if (!n) fail('Usage: crew clash <issue number>');
     const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root);
-    if (!issue) fail(`Could not read issue #${n}.`);
+    if (!issue) fail(cantRead(root, `issue #${n}`));
     const s = await collect(root, { fetch: true });
     const planned = plannedFiles(issue.body);
     const areaLabel = issue.labels.map((l) => l.name).find((l) => l.startsWith('area:'))?.slice(5);
@@ -95,7 +97,9 @@ const commands = {
     const cfg = need(root);
     const n = Number(pos[0]);
     if (!n) fail('Usage: crew start <issue number> [--worktree] [--ok-clash] [--ok-blocked]');
-    const me = myLogin(root) || fail("Not signed in to GitHub. Run: crew login (it prints a code to paste in the browser)");
+    const me = myLogin(root) || fail(whyNoLogin());
+    const noName = gitNameFix(root);
+    if (noName) fail(noName);
     const dirty = git(['status', '--porcelain'], { cwd: root });
     // Changes made on main before the task existed come along to the new branch; work on another task never does.
     const onMainNow = git(['branch', '--show-current'], { cwd: root }) === cfg.mainBranch;
@@ -107,7 +111,7 @@ const commands = {
     const busy = !apart && !flag('same-folder') && chat ? chatsHere(root).find((c) => c.id !== chat && c.root === root && !c.tasks?.some((x) => x.number === n)) : null; // the same task: the claim below says so
     if (busy) fail(`Another of your chats is working in this folder on ${busy.branch || 'no branch'} (${Object.keys(busy.files).length ? `last edit ${relativeTime(busy.at)}: ${Object.keys(busy.files).slice(0, 3).join(', ')}` : `last active ${relativeTime(busy.at)}, task ${busy.tasks.map((x) => `#${x.number}`).join(', ')}`}). Starting #${n} here would switch the branch under it.\nRun start ${n} --worktree to give this task a folder of its own. If that chat is finished, run it again with --same-folder.`, 3);
     let carried = false;
-    const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root) || fail(`Could not read issue #${n}.`);
+    const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root) || fail(cantRead(root, `issue #${n}`));
     if (issue.state !== 'OPEN') fail(`#${n} is ${issue.state.toLowerCase()}.`);
     // Solo: GitHub sees one person, so the claim between their chats is made here, before anything changes.
     // Without a chat id (a plain terminal) every start counts as someone else, so two of them never share a task.
@@ -132,7 +136,7 @@ const commands = {
       say(`- #${n} was an idea: it is a task now.`);
     }
     // Who holds it: the owner of its open PR (crew opens one at the start), else the assignees.
-    const openPrs = ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author', '--limit', '100'], root) || [];
+    const openPrs = ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author', '--limit', '100'], root) || fail(`Could not read the open pull requests, so crew can't tell whether someone has #${n} already. Nothing was changed. ${askLogin().why || 'Try again in a minute.'}`);
     // A stranger's pull request (public repos) never holds a task.
     const pr0 = openPrs.find((p) => issueOfPr(p) === n && (isTeam(cfg, ownerOf(cfg, p)) || ownerOf(cfg, p) === me));
     // With helpers, the owner is written in the issue (crew:with), the way the dashboard reads it; else the first assignee.
@@ -248,11 +252,14 @@ const commands = {
     for (const o of lead ? others : []) edit.push('--remove-assignee', o);
     // A lead taking over a task that has helpers becomes its owner in the issue too, so the dashboard agrees.
     if (lead && others.length && withOwner) edit.push('--body', (issue.body || '').replace(/(<!--\s*crew:with\s+owner=)[A-Za-z0-9-]+/, `$1${me}`));
-    sh('gh', edit, root);
+    const claimed = editIssue(cfg, edit.slice(2));
     const body = `Closes #${n}\n\nWork in progress. crew opened this draft when the task started, so the team can see it. Commits land here as the work goes.`;
     const prArgs = ['pr', 'create', '--draft', '--title', issue.title, '--body', body, '--base', main, '--head', branch];
     if (area) prArgs.push('--label', area);
-    const pr = sh('gh', prArgs, dir);
+    let pr = sh('gh', prArgs, dir);
+    // GitHub's free plan has no drafts in private repos. An ordinary pull request claims the task just as well.
+    const plain = !pr.ok && /draft pull requests are not supported/i.test(pr.err);
+    if (plain) pr = sh('gh', prArgs.filter((a) => a !== '--draft').map((a) => (a === body ? body.replace('this draft', 'this') : a)), dir);
     // Two people starting at the same moment both pass the check above. Whoever opened their PR first keeps it.
     if (pr.ok && !lead) {
       const lost = raceLoser(ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author,createdAt', '--limit', '100'], root) || [], n, me, cfg);
@@ -264,7 +271,8 @@ const commands = {
       }
     }
     settle(branch, dir);
-    say(`Started #${n} ${issue.title}\n- Branch: ${branch}${exists ? ' (reused from an earlier try)' : ''}\n- Draft PR: ${pr.ok ? pr.out : `not opened (${pr.err})`}${carried0 ? `\n- Your uncommitted changes from ${main} came along to this branch.` : ''}${apart ? `\n- Folder: ${dir}\n- Work only in that folder from now on (cd there, and use its paths for every edit). It is a fresh checkout: install packages first if the project needs them. After the merge: git worktree remove "${dir}"` : ''}`);
+    say(`Started #${n} ${issue.title}\n- Branch: ${branch}${exists ? ' (reused from an earlier try)' : ''}\n- ${plain ? 'Pull request (not a draft: GitHub\'s free plan has none in private repos)' : 'Draft PR'}: ${pr.ok ? pr.out : `not opened (${pr.err})`}${carried0 ? `\n- Your uncommitted changes from ${main} came along to this branch.` : ''}${apart ? `\n- Folder: ${dir}\n- Work only in that folder from now on (cd there, and use its paths for every edit). It is a fresh checkout: install packages first if the project needs them. After the merge: git worktree remove "${dir}"` : ''}`);
+    if (!claimed.ok) say(`- #${n} could not be assigned to you or marked "doing": ${claimed.err.split('\n')[0]}`);
     await refresh(root, { fetch: false });
   },
 
@@ -289,7 +297,7 @@ const commands = {
     const cfg = need(root);
     const branch = git(['branch', '--show-current'], { cwd: root });
     if (!branch || branch === cfg.mainBranch) fail('Nothing to pause: you are not on a task branch.');
-    if (git(['status', '--porcelain'], { cwd: root })) fail('Commit your changes first (a "WIP:" commit is fine), then pause.');
+    if (git(['status', '--porcelain'], { cwd: root })) fail(midMerge(root) || 'Commit your changes first (a "WIP:" commit is fine), then pause.');
     const n = Number((/(?:^|\/)(\d+)-/.exec(branch) || [])[1]);
     const note = opt('note-file') ? fs.readFileSync(opt('note-file'), 'utf8') : pos.join(' ');
     // Nothing secret leaves this computer: not in the commits being pushed, not in the handover note.
@@ -298,12 +306,15 @@ const commands = {
     const noteHits = findSecretsInText(note);
     if (noteHits.length) fail(`Not paused: possible secret in your handover note (${noteHits.map((h) => h.kind).join(', ')}). Take it out and try again.`, 8);
     pushReady();
-    const r = sh('git', ['push', '-u', 'origin', branch], root); if (!r.ok) fail(r.err);
+    const r = sh('git', ['push', '-u', 'origin', branch], root); if (!r.ok) fail(notPushed(branch, r.err));
+    let marked = null, posted = null;
     if (n) {
-      sh('gh', ['issue', 'edit', String(n), '--remove-label', 'doing', '--add-label', 'paused'], root);
-      if (note) sh('gh', ['issue', 'comment', String(n), '--body', `Paused.\n\n${note}`], root);
+      marked = editIssue(cfg, [String(n), '--remove-label', 'doing', '--add-label', 'paused']);
+      if (note) posted = sh('gh', ['issue', 'comment', String(n), '--body', `Paused.\n\n${note}`], root);
     }
     if (n && isSolo(cfg)) releaseClaims(root, process.env.CLAUDE_CODE_SESSION_ID, n);
+    const broken = [marked && !marked.ok && `#${n} is not marked as paused (${marked.err.split('\n')[0]})`, note && (!posted ? 'the handover note was not posted, because this branch has no task number' : !posted.ok && `the handover note was NOT posted (${posted.err.split('\n')[0]})`)].filter(Boolean);
+    if (broken.length) fail(`Your work is pushed (${branch}), but ${broken.join(' and ')}.${n ? ' Keep the note and run pause again in a minute.' : ''}`);
     say(`Paused${n ? ` #${n}` : ''}. Pushed ${branch}.${note ? ' Handover note posted.' : ''} To carry on later, just ask to resume${n ? ` #${n}` : ' it'}.`);
   },
 
@@ -312,7 +323,7 @@ const commands = {
     const cfg = need(root);
     const branch = git(['branch', '--show-current'], { cwd: root });
     if (!branch || branch === cfg.mainBranch) fail('Not on a task branch.');
-    if (git(['status', '--porcelain'], { cwd: root })) fail('Commit your changes first.');
+    if (git(['status', '--porcelain'], { cwd: root })) fail(midMerge(root) || 'Commit your changes first.');
     sh('git', ['fetch', 'origin'], root);
     const m = sh('git', ['merge', '--no-edit', `origin/${cfg.mainBranch}`], root);
     if (!m.ok) fail(`Merging the latest ${cfg.mainBranch} hit conflicts. Resolve them (ask before touching someone else's files), commit, then finish again.\n${m.out}`, 4);
@@ -326,21 +337,31 @@ const commands = {
     }
     for (const [name, c] of cmds) {
       say(`Running ${name}: ${c}`);
-      const r = spawnSync(c, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
-      if (r.status !== 0) fail(`${name} failed:\n${(r.stdout + r.stderr).trim().split('\n').slice(-30).join('\n') || '(no output)'}`, 5);
+      const r = spawnSync(c, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000, maxBuffer: 256 * 1024 * 1024 }); // Node's own 1 MB limit would stop a chatty test run and call it failed
+      if (r.error?.code === 'ETIMEDOUT') fail(`${name} was stopped after 10 minutes: ${c}. Does it wait for input or keep watching files? Put a command that ends by itself in crew.json.`, 5);
+      if (r.status !== 0) fail(`${name} failed:\n${((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-30).join('\n') || '(no output)'}`, 5);
     }
     const leaks = branchLeaks(root, cfg.mainBranch);
     if (leaks.length) fail(`Not pushed: ${leaks.join(' ')}`, 8);
     pushReady();
-    const p = sh('git', ['push', '-u', 'origin', branch], root); if (!p.ok) fail(p.err);
-    const pr = ghJson(['pr', 'view', '--json', 'number,title,url,isDraft,body'], root);
-    if (!pr) fail(`Pushed, but this branch has no PR. Open one: crew pr-create`);
-    if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
+    const p = sh('git', ['push', '-u', 'origin', branch], root); if (!p.ok) fail(notPushed(branch, p.err));
+    const pr = readPr('', 'number,title,url,isDraft,body,state');
+    const over = pr && pr.state && pr.state !== 'OPEN' ? pr.state.toLowerCase() : '';
+    if (!pr || over) fail(`Pushed, but ${over ? `this branch's pull request (#${pr.number} ${pr.title}) is already ${over}, so this work is in none` : 'this branch has no pull request'}. Open one, then run finish again: crew gh pr create --base ${cfg.mainBranch} --head ${branch} --title "<what changed>" --body "Closes #${issueFromBranch(branch) || '<issue number>'}"`);
+    const ready = pr.isDraft ? sh('gh', ['pr', 'ready', String(pr.number)], root) : { ok: true };
+    if (!ready.ok) fail(`Pushed, but PR #${pr.number} ${pr.title} is still a draft: ${ready.err.split('\n')[0]} Run finish again.`);
     const me = (myLogin(root) || '').toLowerCase();
     const reviewers = cfg.review === 'off' ? [] : cfg.people.map((x) => x.github).filter((g) => g && g.toLowerCase() !== me);
     // Ask each reviewer on their own, so one bad login (typo, not a collaborator, or the author) never hides the rest.
-    const asked = [], missed = [];
+    let asked = [], missed = [];
     for (const r of reviewers) (sh('gh', ['pr', 'edit', String(pr.number), '--add-reviewer', r], root).ok ? asked : missed).push(r);
+    // gh says yes even when GitHub quietly leaves out someone who cannot open the repo, so look at who was really asked.
+    const now = asked.length ? ghJson(['pr', 'view', String(pr.number), '--json', 'reviewRequests'], root)?.reviewRequests : null;
+    if (now) {
+      const got = (g) => now.some((x) => String(x.login || '').toLowerCase() === g.toLowerCase());
+      missed = [...missed, ...asked.filter((g) => !got(g))];
+      asked = asked.filter(got);
+    }
     const n = issueOfPr({ headRefName: branch, body: pr.body });
     if (n) sh('gh', ['issue', 'edit', String(n), '--remove-label', 'paused', '--add-label', 'doing'], root);
     say(`PR #${pr.number}${pr.title ? ` ${pr.title}` : ''} is ready for review${asked.length ? `, requested from ${asked.map((g) => nameOf(cfg, g)).join(', ')}` : ''}: ${pr.url}`);
@@ -353,7 +374,7 @@ const commands = {
   async merge() {
     const cfg = need(root);
     const n = pos[0] ? String(Number(pos[0])) : '';
-    const pr = ghJson(['pr', 'view', ...(n ? [n] : []), '--json', 'number,title,url,author,reviewDecision,reviews,statusCheckRollup,isDraft,headRefName,state,body,mergeable'], root) || fail('No PR found for this branch.');
+    const pr = readPr(n, 'number,title,url,author,reviewDecision,reviews,statusCheckRollup,isDraft,headRefName,state,body,mergeable') || fail('No PR found for this branch.');
     if (pr.state !== 'OPEN') fail(`PR #${pr.number} is ${pr.state.toLowerCase()}.`);
     const me = myLogin(root);
     const owner = ownerOf(cfg, pr);
@@ -372,8 +393,8 @@ const commands = {
     if (pr.mergeable === 'CONFLICTING') fail(`PR #${pr.number} ${pr.title} conflicts with ${cfg.mainBranch}. Catch up with it first (the finish skill does this), then merge.`);
     // A teammate's PR built on this branch: deleting the branch would pull the ground from under it. Stop and say
     // whose; with --keep-branch it merges and leaves the branch, so their PR is untouched.
-    const dependents = (ghJson(['pr', 'list', '--state', 'open', '--base', pr.headRefName, '--json', 'number,title,author'], root) || []);
     const keepBranch = flag('keep-branch');
+    const dependents = ghJson(['pr', 'list', '--state', 'open', '--base', pr.headRefName, '--json', 'number,title,author'], root) || (keepBranch ? [] : fail(`Not merged: could not check whether someone's pull request builds on your branch, which the merge deletes. ${askLogin().why || 'Try again in a minute.'}`));
     if (dependents.length && !keepBranch) fail(dependentWarning(cfg, pr, dependents), 10);
     if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
     const unreviewed = approval !== 'APPROVED' && !solo;
@@ -395,8 +416,14 @@ const commands = {
     if (issue) sh('gh', ['issue', 'edit', String(issue), '--remove-label', 'doing', '--remove-label', 'paused'], root);
     if (issue && isSolo(cfg)) releaseClaims(root, process.env.CLAUDE_CODE_SESSION_ID, issue);
     const stay = flag('no-switch'); // Go live merges its version PR without moving the person off their own branch
-    if (!stay) { sh('git', ['switch', cfg.mainBranch], root); sh('git', ['pull', '--ff-only'], root); }
-    say(`Merged PR #${pr.number} ${pr.title}${unreviewed ? ' without review (flagged for everyone until reviewed)' : ''}. ${stay ? 'You stayed on your branch.' : `You are back on ${cfg.mainBranch}, up to date.`}\n${keepBranch ? `The branch ${pr.headRefName} was kept${dependents.length ? `, because ${dependents.map((d) => `PR #${d.number} ${d.title}`).join(' and ')} builds on it. Once ${dependents.length > 1 ? 'they move' : 'it moves'} onto ${cfg.mainBranch}, the branch can go` : ''}.` : `The branch ${pr.headRefName} was deleted on GitHub. Need it back? Open ${pr.url} and press Restore branch.`}`);
+    // The switch fails in a task's own folder (main is open in the other one) or over unsaved changes: say where they really are.
+    const back = stay ? null : sh('git', ['switch', cfg.mainBranch], root);
+    const fresh = back?.ok && sh('git', ['pull', '--ff-only'], root).ok;
+    const here = git(['branch', '--show-current'], { cwd: root });
+    const where = stay ? 'You stayed on your branch.' : fresh ? `You are back on ${cfg.mainBranch}, up to date.` : back.ok ? `You are back on ${cfg.mainBranch}, but it could not be updated: run git pull.`
+      : /already (used|checked out)/i.test(back.err) ? `This folder is still on ${here}: ${cfg.mainBranch} is open in the project's other folder. Carry on there (git pull first); this folder can go.`
+        : `This folder is still on ${here}, because git could not switch to ${cfg.mainBranch}: ${back.err.split('\n')[0]} Commit or set those changes aside, then: git switch ${cfg.mainBranch} && git pull`;
+    say(`Merged PR #${pr.number} ${pr.title}${unreviewed ? ' without review (flagged for everyone until reviewed)' : ''}. ${where}\n${keepBranch ? `The branch ${pr.headRefName} was kept${dependents.length ? `, because ${dependents.map((d) => `PR #${d.number} ${d.title}`).join(' and ')} builds on it. Once ${dependents.length > 1 ? 'they move' : 'it moves'} onto ${cfg.mainBranch}, the branch can go` : ''}.` : `The branch ${pr.headRefName} was deleted on GitHub. Need it back? Open ${pr.url} and press Restore branch.`}`);
     await refresh(root, { fetch: false });
   },
 
@@ -420,7 +447,7 @@ const commands = {
       counts[key] = (counts[key] || 0) + 1;
     }
     const pkg = parseJson(fs.existsSync(path.join(root, 'package.json')) ? fs.readFileSync(path.join(root, 'package.json'), 'utf8') : null);
-    const remote = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+    const remote = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
     const collaborators = remote ? parseJson(run('gh', ['api', `repos/${remote}/collaborators`, '--jq', '[.[].login]'])) : null;
     const main = git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: root })?.replace('origin/', '') || git(['branch', '--show-current'], { cwd: root }) || 'main';
     say(JSON.stringify({ repo: remote, mainBranch: main, me: myLogin(root), collaborators, folders: counts, scripts: pkg?.scripts || {}, hasCrewJson: fs.existsSync(path.join(root, 'crew.json')), existing: loadConfig(root) }, null, 2));
@@ -460,7 +487,9 @@ const commands = {
     put('docs/contract.md', tpl('docs/contract.md'));
     put('docs/decisions.md', tpl('docs/decisions.md'));
     put('docs/notes.md', tpl('docs/notes.md'));
-    put('.github/pull_request_template.md', tpl('github/pull_request_template.md'));
+    // GitHub also reads one from the top folder or docs/, and ours in .github would quietly win over the team's own.
+    const hasTemplate = ['', 'docs', '.github'].some((d) => { try { return fs.readdirSync(path.join(root, d)).some((f) => /^pull_request_template(\.(md|txt))?$/i.test(f)); } catch { return false; } });
+    if (!hasTemplate) put('.github/pull_request_template.md', tpl('github/pull_request_template.md'));
     put('.github/ISSUE_TEMPLATE/task.md', tpl('github/ISSUE_TEMPLATE/task.md'));
     // Pinned to this version, so a later change to crew never reaches the team's CI until they choose it.
     put('.github/workflows/crew-check.yml', pinTo(tpl('github/workflows/crew-check.yml'), VERSION));
@@ -468,13 +497,15 @@ const commands = {
     // AGENTS.md: the same rules for teammates who use another AI tool, or none.
     const solo = a.mode === 'solo';
     const rules = tpl(solo ? 'AGENTS.solo.md' : 'AGENTS.md');
+    // Mac and Windows open Agents.md when asked for AGENTS.md, but git only takes the name the file really has.
+    const real = (name) => fs.readdirSync(root).find((f) => f === name) || fs.readdirSync(root).find((f) => f.toLowerCase() === name.toLowerCase()) || name;
     const agents = path.join(root, 'AGENTS.md');
     if (!fs.existsSync(agents)) put('AGENTS.md', rules);
-    else if (!fs.readFileSync(agents, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(agents, `\n${rules}`); written.push('AGENTS.md (crew section added)'); }
+    else if (!fs.readFileSync(agents, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(agents, `\n${rules}`); written.push(`${real('AGENTS.md')} (crew section added)`); }
     const claudeMd = path.join(root, 'CLAUDE.md');
-    const pointer = solo ? '\n<!-- crew -->\nThis repo uses crew in solo mode: read AGENTS.md before changing files. Use crew\'s skills yourself; the user never needs to type a crew command.\n' : '\n<!-- crew -->\nThis repo uses crew: read AGENTS.md (team rules) and docs/ before starting. Use crew\'s skills yourself to start, pause and finish work; the user never needs to type a crew command.\n';
+    const pointer = crewPointer(solo);
     if (!fs.existsSync(claudeMd)) put('CLAUDE.md', `# CLAUDE.md\n${pointer}`);
-    else if (!fs.readFileSync(claudeMd, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(claudeMd, pointer); written.push('CLAUDE.md (crew line added)'); }
+    else if (!fs.readFileSync(claudeMd, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(claudeMd, pointer); written.push(`${real('CLAUDE.md')} (crew line added)`); }
 
     // Project settings: teammates who open the repo in Claude Code get asked to install crew. Solo has no teammates, so
     // setup leaves every settings file alone.
@@ -483,12 +514,7 @@ const commands = {
     const settings = parseJson(fs.existsSync(sp) ? fs.readFileSync(sp, 'utf8') : '{}');
     if (!settings || typeof settings !== 'object') warnings.push('.claude/settings.json is not valid JSON, so setup left it alone: fix it and run setup again so teammates get asked to install crew.');
     else {
-    settings.extraKnownMarketplaces = { ...(settings.extraKnownMarketplaces || {}), crew: { source: { source: 'github', repo: 'Musaburke/crew' } } };
-    settings.enabledPlugins = { ...(settings.enabledPlugins || {}), 'crew@crew': true };
-    const allow = new Set((settings.permissions?.allow || []).filter((p) => p !== 'Bash(git branch:*)')); // crew's old, too-wide rule
-    // Read-only commands only. Never 'git branch:*': it would cover git branch -D.
-    for (const p of ['Bash(gh issue list:*)', 'Bash(gh issue view:*)', 'Bash(gh pr list:*)', 'Bash(gh pr view:*)', 'Bash(gh pr diff:*)', 'Bash(gh pr checks:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git fetch:*)', 'Bash(git branch --show-current)', 'Bash(git branch --list:*)', 'Skill(crew:status)', 'Skill(crew:catchup)', 'Skill(crew:guard)', 'Skill(crew:doctor)']) allow.add(p);
-    settings.permissions = { ...(settings.permissions || {}), allow: [...allow] };
+    crewSettings(settings);
     fs.mkdirSync(path.dirname(sp), { recursive: true });
     fs.writeFileSync(sp, `${JSON.stringify(settings, null, 2)}\n`);
     written.push('.claude/settings.json');
@@ -496,7 +522,7 @@ const commands = {
     }
 
     // A typo in a GitHub login only shows up much later (no reviews, missing from status), so check now.
-    const remote = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+    const remote = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
     const collab = remote ? parseJson(run('gh', ['api', `repos/${remote}/collaborators`, '--paginate', '--jq', '[.[].login]'], { timeout: 15000 })) : null;
     if (Array.isArray(collab)) {
       const known = new Set(collab.map((l) => l.toLowerCase()));
@@ -517,50 +543,79 @@ const commands = {
   async 'auto-setup'() {
     if (!root) fail('Not inside a git repo.');
     const repo = repoName(root);
+    const origin = git(['remote', 'get-url', 'origin'], { cwd: root });
+    if (!repo && origin) fail(`crew only works with GitHub, and this repo's origin is somewhere else: ${origin.replace(/\/\/[^@/]*@/, '//')}`);
     if (!repo) fail('This repo has no GitHub remote yet. Put it on GitHub first (git remote add origin <url> and push), then set up crew.');
     const r = readiness();
     if (!r.ok) fail(`First:\n${r.problems.map((p) => `- ${p.text}${p.run ? ` run: ${p.run}` : ''}${p.manual ? ` the user types: ${p.manual}` : ''}`).join('\n')}\nThen run auto-setup again.`, 2);
     const solo = flag('solo');
     undecline(repo);
     const info = parseJson(run('gh', ['api', `repos/${repo}`], { cwd: root, timeout: 15000 }));
-    if (fs.existsSync(path.join(root, 'crew.json'))) {
+    // On means committed. A crew.json only on disk is left from a setup that stopped half way (or written by hand): finish it.
+    const isOn = () => fs.existsSync(path.join(root, 'crew.json')) && Boolean(git(['ls-tree', '--name-only', 'HEAD', '--', 'crew.json'], { cwd: root }));
+    const already = async () => {
       say(`crew is on in ${repo} (the team already set it up). To change the team, areas or commands, ask for crew setup.`);
       // Set up before the App was offered, or nobody clicked Install: offer it now, as setup would have.
       if ((await appOn(repo)) === false) askInstall(repo, info, false);
-      return;
-    }
+    };
+    if (isOn()) return already();
+    const noName = gitNameFix(root);
+    if (noName) fail(noName);
+    // Without write access nothing below can work: say so before writing ten files into their folder.
+    if (info?.permissions && info.permissions.push === false) fail(`You can read ${repo} but not change it, so you can't set crew up there. Nothing was changed. Ask ${repo.split('/')[0]} to give you write access, or to set crew up themselves.`);
     // Without gh, crew talks to GitHub through the crew App, so the App has to be on the repo before anything else.
     const viaApp = ghBin().cmd !== 'gh';
     const installed = Boolean(await hostedFor(repo));
     if (viaApp && (!info || !installed)) return askInstall(repo, info, true);
-    const main = info?.default_branch || git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: root })?.replace('origin/', '') || 'main';
     const branch = git(['branch', '--show-current'], { cwd: root });
+    // Nothing on GitHub yet: the first branch pushed becomes the repo's main one, whatever GitHub calls it until then.
+    const empty = branch && git(['ls-remote', '--heads', 'origin'], { cwd: root }) === '';
+    const main = (empty && branch) || info?.default_branch || git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: root })?.replace('origin/', '') || 'main';
     if (branch !== main) fail(`Switch to ${main} first (you are on ${branch || 'no branch'}), then run auto-setup again.`);
-    if (git(['status', '--porcelain', '--untracked-files=no'], { cwd: root })) fail(`You have uncommitted changes on ${main}. Commit or stash them, then run auto-setup again.`);
+    const half = fs.existsSync(path.join(root, 'crew.json')); // left by an earlier try, or written by hand
+    if (userEdits(half)) fail(`You have uncommitted changes on ${main}. Commit or stash them, then run auto-setup again.`);
     sh('git', ['pull', '--ff-only', 'origin', main], root);
+    if (isOn()) return already(); // a teammate set it up since this clone last caught up
+    if (git(['cat-file', '-e', `origin/${main}:crew.json`], { cwd: root }) !== null) fail(`crew is already set up on GitHub's ${main}, but this copy could not catch up with it. Run git pull, sort out what it says, and crew is on.`);
+    // Setup pushes ${main}, and that would publish commits the user has not pushed yet.
+    const mine = git(['log', '--format=%s', empty ? 'HEAD' : `origin/${main}..HEAD`, '--'], { cwd: root })?.split('\n').filter(Boolean) || [];
+    const behind = !empty && Number(git(['rev-list', '--count', `HEAD..origin/${main}`], { cwd: root })) > 0;
+    if (mine.length && behind) fail(`Your ${main} and GitHub's have both moved on: you have ${mine.length} commit${mine.length === 1 ? '' : 's'} GitHub does not, and it has some you don't. Nothing was changed. Run git pull --no-rebase origin ${main}, sort out what it says, git push, then run auto-setup again.`);
+    if (mine.length) fail(`${main} has ${mine.length} commit${mine.length === 1 ? '' : 's'} not on GitHub yet (${mine.slice(0, 3).map((m) => `"${clean(m)}"`).join(', ')}${mine.length > 3 ? ', ...' : ''}), and setting up crew would push ${mine.length === 1 ? 'it' : 'them'} too. Nothing was changed. Ask the user if that is fine. If so, run git push origin ${main}, then auto-setup again.`);
+    const crewJson = path.join(root, 'crew.json');
+    const before = half ? fs.readFileSync(crewJson, 'utf8') : null;
     const result = await commands.setup(solo ? soloAnswers(defaultAnswers(root, repo, main), myLogin(root)) : defaultAnswers(root, repo, main));
+    // A crew.json someone wrote or edited before it was ever committed keeps their choices.
+    if (before && parseJson(before) && isSolo(parseJson(before)) === solo) fs.writeFileSync(crewJson, before);
     // The status line lives in the user's own settings: solo setup offers it instead of adding it.
     if (!solo) try { if (!statuslineConf().installed) installStatusline(); } catch {}
     // Commit only what setup wrote, never anything else lying around.
     const files = [...new Set([...result.written.map((f) => f.replace(/ \(.*\)$/, '')), ...SETUP_FILES])].filter((f) => !(solo && f.startsWith('.claude/')) && fs.existsSync(path.join(root, f)));
     sh('git', ['add', '--', ...files], root);
+    const ignored = files.filter((f) => git(['check-ignore', '-q', '--', f], { cwd: root }) !== null);
+    if (ignored.length) result.warnings.push(`.gitignore leaves out ${ignored.join(', ')}, so ${ignored.length === 1 ? 'it stays' : 'they stay'} on this computer only.${ignored.includes('.claude/settings.json') ? ' Teammates will not be asked to install crew: send them the two install lines from https://github.com/Musaburke/crew.' : ''}`);
     const c = sh('git', ['commit', '-m', 'Set up crew', '-m', 'Adds crew.json, team docs, PR and issue templates and the crew PR check.'], root);
     if (!c.ok && !/nothing to commit/.test(c.out + c.err)) fail(`Setup wrote the files, but the commit failed: ${c.err || c.out}`);
     pushReady();
     let how;
-    const p = sh('git', ['push', 'origin', `HEAD:${main}`], root, 60000);
+    const p = sh('git', ['push', 'origin', `HEAD:${main}`], root);
     if (p.ok) how = `Committed "Set up crew" to ${main} and pushed it.`;
-    else if (!/protected|GH006|GH013|rule violations|required status|review/i.test(p.err)) {
+    else if (!/protected|GH006|GH013|rule violations|required status|review/i.test(p.err.replaceAll(repo, '').replaceAll(origin, ''))) { // a repo called code-review is not a protected one
       if (c.ok) sh('git', ['reset', '--soft', 'HEAD~1'], root); // keep the files, undo the commit, so a retry starts clean
       fail(`Setup wrote the files, but GitHub refused the push: ${p.err.split('\n').find((l) => /denied|not granted|403|error/i.test(l)) || p.err}\n${viaApp ? 'If the crew App was installed before, its new permissions need accepting: open https://github.com/settings/installations, click Configure next to crew dashboard, then Review request and Accept. ' : ''}Then run auto-setup again.`);
     } else {
       // main is protected: the same change goes through a pull request instead.
-      sh('git', ['branch', '-f', 'crew-setup', 'HEAD'], root);
+      // Someone may have asked already: their pull request is the one to merge, and never pushed over.
+      const waiting = Boolean(git(['ls-remote', '--heads', 'origin', 'crew-setup'], { cwd: root }));
+      const open = waiting ? parseJson(run('gh', ['pr', 'list', '--head', 'crew-setup', '--state', 'open', '--json', 'url'], { cwd: root, timeout: 15000 }))?.[0] : null;
+      if (waiting) sh('git', ['fetch', 'origin', '+refs/heads/crew-setup:refs/remotes/origin/crew-setup'], root);
+      sh('git', ['branch', '-f', 'crew-setup', waiting ? 'origin/crew-setup' : 'HEAD'], root);
       sh('git', ['reset', '--hard', `origin/${main}`], root);
+      if (open) return say(`crew's setup for ${repo} is already waiting in a pull request: ${open.url}. ${main} is protected, so crew turns on once that is merged. Nothing else was changed.`);
+      const pushed = waiting ? { ok: true } : sh('git', ['push', '-u', 'origin', 'crew-setup'], root);
+      if (!pushed.ok) fail(`${main} is protected and pushing the crew-setup branch failed too: ${pushed.err}`);
       const issue = sh('gh', ['issue', 'create', '--title', 'Set up crew', '--body', "Add crew so our Claude Code sessions don't clash."], root);
       const n = /\/issues\/(\d+)/.exec(issue.out)?.[1];
-      const pushed = sh('git', ['push', '-u', 'origin', 'crew-setup'], root, 60000);
-      if (!pushed.ok) fail(`${main} is protected and pushing the crew-setup branch failed too: ${pushed.err}`);
       sh('git', ['switch', 'crew-setup'], root);
       const pr = sh('gh', ['pr', 'create', '--title', 'Set up crew', '--body', `${n ? `Closes #${n}\n\n` : ''}Adds crew.json, team docs, PR and issue templates and the crew PR check.`, '--base', main, '--head', 'crew-setup', '--label', 'area:shared'], root);
       how = `${main} is protected, so the setup is a pull request: ${pr.ok ? pr.out : `(could not open it: ${pr.err})`}. ${solo ? 'Merge it once its checks pass.' : 'It needs one approval and a merge.'}`;
@@ -625,21 +680,26 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     if (latest) ok(newer(latest, VERSION) === false, newer(latest, VERSION) ? `crew ${latest} is out (you have ${VERSION})` : 'crew is up to date', 'Update: claude plugin marketplace update crew && claude plugin update crew@crew, then run crew pin to move the PR check to the new version');
     ok(Boolean(run('git', ['--version'])), 'git installed', process.platform === 'win32' ? 'Install Git for Windows (Claude Code needs its Git Bash too): winget install -e --id Git.Git, or download it from https://git-scm.com/download/win, then restart Claude Code' : 'Install git: https://git-scm.com');
     if (process.platform === 'win32') ok(Boolean(run('bash', ['--version'])), 'Git Bash found (crew\'s hooks run in it)', 'Install Git for Windows (it brings Git Bash): winget install -e --id Git.Git, then restart Claude Code. No WSL needed');
-    const me = run('gh', ['api', 'user', '-q', '.login'], { timeout: 8000 });
-    ok(Boolean(me), `Signed in to GitHub${me ? ` as ${me} (${ghBin().cmd === 'gh' ? 'through gh' : "crew's own sign-in"})` : ''}`, 'Run: crew login (prints a code to paste in the browser)');
+    const { login: me, kind, why } = askLogin();
+    ok(Boolean(me), me ? `Signed in to GitHub as ${me} (${ghBin().cmd === 'gh' ? 'through gh' : "crew's own sign-in"})` : kind === 'out' ? 'Signed in to GitHub' : why, kind === 'out' ? 'Run: crew login (prints a code to paste in the browser)' : '');
+    const noName = gitNameFix(root || process.cwd());
+    ok(!noName, noName ? 'git has no name and email to commit with' : 'git knows your name and email', noName.split('\n').slice(1).join('\n     -> '));
     ok(Boolean(root), 'Inside a git repo', 'cd into your project folder');
     if (root) {
       const remote = git(['remote', 'get-url', 'origin'], { cwd: root });
-      ok(Boolean(remote), `GitHub remote${remote ? `: ${remote}` : ''}`, 'git remote add origin <url>');
+      ok(Boolean(remote), `GitHub remote${remote ? `: ${remote.replace(/\/\/[^@/]*@/, '//')}` : ''}`, 'git remote add origin <url>'); // an address can hold a token: never print it
+      const hidden = me && noAccess(root, me);
+      if (hidden) ok(false, hidden);
       const cfg = loadConfig(root);
       ok(cfg && !cfg.error, cfg?.error || (cfg ? 'crew.json found' : 'crew.json missing'), 'Run /crew:setup');
       if (cfg && !cfg.error) {
         const p = personByLogin(cfg, me);
-        ok(Boolean(p), p ? `You are in crew.json as ${p.name}${[].concat(p.area || []).length ? ` (area: ${[].concat(p.area).join(', ')})` : ''}` : `Your login (${me}) is not in crew.json people`, 'Add yourself to "people" in crew.json');
+        if (me) ok(Boolean(p), p ? `You are in crew.json as ${p.name}${[].concat(p.area || []).length ? ` (area: ${[].concat(p.area).join(', ')})` : ''}` : `Your login (${me}) is not in crew.json people`, 'Add yourself to "people" in crew.json');
         for (const ar of Object.keys(cfg.areas)) if (!(cfg.areas[ar].paths || []).length) ok(false, `Area "${ar}" has no paths`, 'Give it "paths" in crew.json');
-        const labels = parseJson(run('gh', ['label', 'list', '--limit', '100', '--json', 'name'], { cwd: root })) || [];
-        const missing = ['doing', 'paused'].filter((n) => !labels.some((l) => l.name === n));
-        ok(!missing.length, missing.length ? `Missing labels: ${missing.join(', ')}` : 'Labels in place', `Run: node "${path.join(HERE, 'crew.mjs')}" labels`);
+        // No answer (signed out, offline, no access) says nothing about the labels, so nothing is said about them.
+        const labels = parseJson(run('gh', ['label', 'list', '--limit', '100', '--json', 'name'], { cwd: root }));
+        const missing = ['doing', 'paused'].filter((n) => !labels?.some((l) => l.name === n));
+        if (labels) ok(!missing.length, missing.length ? `Missing labels: ${missing.join(', ')}` : 'Labels in place', `Run: node "${path.join(HERE, 'crew.mjs')}" labels`);
         const wf = path.join(root, '.github', 'workflows', 'crew-check.yml');
         ok(fs.existsSync(wf), 'PR check workflow', `Run: crew pin (puts it back), then commit it through a PR`);
         if (fs.existsSync(wf)) {
@@ -671,7 +731,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const cfg = need(root);
     const r = readiness();
     if (!r.ok) fail(`The dashboard needs this first:\n${r.problems.map((p) => `- ${p.text}${p.run ? `\n  run: ${p.run}` : ''}${p.manual ? `\n  the user types: ${p.manual}` : ''}`).join('\n')}`);
-    const repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+    const repo = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) fail('This repo has no GitHub remote, so there is nothing to show yet.');
     void cfg;
     // The hosted page when the crew App is installed on this repo (works on a phone too); else the local one.
@@ -709,23 +769,25 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const file = opt('file'), doc = opt('doc');
     if (!file && !doc) fail('Usage: crew plan --file plan.json [--doc plan.md]');
     if (!isLead(root)) fail('Only a lead can change the plan (phases and other people\'s tasks). Tell a lead what you would add, or write a note: crew note "<idea>" --to all.');
-    const docLine = doc ? savePlanDoc(root, cfg.mainBranch, fs.readFileSync(doc, 'utf8')) : '';
-    if (!file) return say(docLine);
+    for (const x of [file, doc]) if (x && !fs.existsSync(x)) fail(`There is no file ${x}. Nothing was created.`);
+    const saveDoc = () => savePlanDoc(root, cfg.mainBranch, fs.readFileSync(doc, 'utf8'));
+    if (!file) return say(saveDoc());
     const p = parseJson(fs.readFileSync(file, 'utf8'));
-    if (!p || !Array.isArray(p.phases) || !p.phases.length) fail('The plan file needs a "phases" list.');
-    const repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
-    const me = myLogin(root);
+    if (!p) fail(`${file} is not valid JSON. Nothing was created.`);
+    if ( !Array.isArray(p.phases) || !p.phases.length) fail('The plan file needs a "phases" list.');
+    const repo = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
     const team = new Set(cfg.people.map((x) => String(x.github).toLowerCase()));
-    const date = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+    // A real day: GitHub turns 31 February into 3 March without a word.
+    const date = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d)) && new Date(d).toISOString().startsWith(d);
     const problems = [];
     p.phases.forEach((ph, i) => {
       if (!ph.title) problems.push(`Phase ${i + 1} has no title.`);
-      if (!date(ph.due)) problems.push(`Phase "${ph.title}" needs a deadline as YYYY-MM-DD.`);
+      if (!date(ph.due)) problems.push(`Phase "${ph.title}" needs a deadline that is a real day, as YYYY-MM-DD.`);
       for (const t of ph.tasks || []) {
         if (!t.title) problems.push(`A task in "${ph.title}" has no title.`);
         if (t.assignee && !team.has(String(t.assignee).toLowerCase())) problems.push(`"${t.title}": ${t.assignee} isn't in crew.json.`);
         if (t.after !== undefined && (!Array.isArray(t.after) || t.after.some((x) => typeof x !== 'string'))) problems.push(`"${t.title}": "after" must be a list of task titles.`);
-        if (t.due && !date(t.due)) problems.push(`"${t.title}": the date must be YYYY-MM-DD.`);
+        if (t.due && !date(t.due)) problems.push(`"${t.title}": the date must be a real day, as YYYY-MM-DD.`);
       }
     });
     // "after": the tasks this one waits for, by title. Each must be in this plan or already open.
@@ -736,9 +798,14 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const loops = (t, seen = []) => (seen.includes(t) ? t === seen[0] : [].concat(t.after || []).some((x) => inPlan.has(key(x)) && loops(inPlan.get(key(x)), [...seen, t])));
     for (const t of links) if (loops(t)) problems.push(`"${t.title}" waits for itself, through its "after" list.`);
     if (problems.length) fail(`Nothing was created. Fix these first:\n- ${problems.join('\n- ')}`);
-    const milestones = parseJson(run('gh', ['api', `repos/${repo}/milestones?state=all&per_page=100`], { cwd: root, timeout: 20000 })) || [];
-    const openIssues = parseJson(run('gh', ['issue', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title'], { cwd: root, timeout: 20000 })) || [];
-    const numberOf = new Map(openIssues.map((x) => [key(x.title), x.number]));
+    const milestones = parseJson(run('gh', ['api', `repos/${repo}/milestones?state=all&per_page=100`], { cwd: root, timeout: 20000 }));
+    const issues = milestones && allIssues(repo);
+    // Not knowing what is there is not the same as nothing there: going on would make everything twice.
+    if (!issues) fail(`Could not read the phases and tasks already on GitHub, so nothing was created. ${askLogin().why || 'Try again in a minute.'}`);
+    // A task counts as there when it is open, or was already finished in this same phase.
+    const there = (t, ph) => issues.find((x) => key(x.title) === key(t.title) && (x.state === 'open' || (x.state_reason !== 'not_planned' && key(x.milestone?.title) === key(ph.title))));
+    const numberOf = new Map(issues.filter((x) => x.state === 'open').map((x) => [key(x.title), x.number]));
+    for (const ph of p.phases) for (const t of ph.tasks || []) { const x = there(t, ph); if (x && !numberOf.has(key(t.title))) numberOf.set(key(t.title), x.number); }
     const lost = links.flatMap((t) => t.after.filter((x) => !inPlan.has(key(x)) && !numberOf.has(key(x))).map((x) => `"${t.title}" waits for "${x}", which is not in this plan or among the open issues.`));
     if (lost.length) fail(`Nothing was created. Fix these first:\n- ${lost.join('\n- ')}`);
     const made = { phases: 0, tasks: 0, reused: 0 };
@@ -750,10 +817,19 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
         m = parseJson(r.out);
         if (!r.ok || !m) fail(`Stopped: GitHub refused the phase "${ph.title}". ${r.err.split('\n')[0]}\n${lines.join('\n')}`);
         made.phases++;
+        milestones.push(m);
       } else made.reused++;
-      lines.push(`${ph.title} (deadline ${ph.due})`);
+      // A finished phase that gets a new task is open again: gh can't add to a closed one, and the board would hide it.
+      const reopen = m.state === 'closed' && (ph.tasks || []).some((t) => !there(t, ph));
+      if (reopen) {
+        const r = sh('gh', ['api', '-X', 'PATCH', `repos/${repo}/milestones/${m.number}`, '-f', 'state=open'], root);
+        if (!r.ok) fail(`Stopped: the phase "${ph.title}" is closed and could not be opened again. ${r.err.split('\n')[0]}\n${lines.join('\n')}`);
+        m.state = 'open';
+      }
+      lines.push(`${ph.title} (deadline ${ph.due})${reopen ? ' (was closed, open again)' : ''}`);
       for (const t of ph.tasks || []) {
-        if (openIssues.some((x) => x.title.toLowerCase() === String(t.title).toLowerCase())) { made.reused++; lines.push(`  - ${t.title} (already there)`); continue; }
+        const old = there(t, ph);
+        if (old) { made.reused++; lines.push(`  - ${t.title} (already ${old.state === 'open' ? 'there' : 'done'})`); continue; }
         const body = `${t.due ? `<!-- crew:due ${t.due} -->\n` : ''}${t.body || ''}`;
         const args = ['issue', 'create', '--title', t.title, '--body', body, '--milestone', m.title];
         if (t.assignee) args.push('--assignee', t.assignee);
@@ -764,7 +840,6 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
         lines.push(`  - #${r.out.split('/').pop()} ${t.title}${t.assignee ? ` (${nameOf(cfg, t.assignee)})` : ''}`);
       }
     }
-    void me;
     // GitHub's own "blocked by" links, once every task has its number. It wants the blocker's id, not its number.
     for (const t of links) for (const x of t.after) {
       const a = numberOf.get(key(t.title)), b = numberOf.get(key(x));
@@ -772,6 +847,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
       const r = /^\d+$/.test(id || '') ? sh('gh', ['api', '-X', 'POST', `repos/${repo}/issues/${a}/dependencies/blocked_by`, '-F', `issue_id=${id}`], root) : { ok: false, err: 'could not read the task it waits for' };
       lines.push(r.ok || /already/i.test(r.err) ? `  #${a} ${t.title} waits for #${b} ${x}` : `  "${t.title}" could not be linked to "${x}": ${r.err.split('\n')[0]}`);
     }
+    const docLine = doc ? saveDoc() : '';
     say(`Created ${made.phases} phase${made.phases === 1 ? '' : 's'} and ${made.tasks} task${made.tasks === 1 ? '' : 's'}${made.reused ? ` (${made.reused} already there, kept)` : ''}. They show in the dashboard within 30 seconds.\n${lines.join('\n')}${docLine ? `\n${docLine}` : ''}`);
   },
 
@@ -783,7 +859,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const rep = await import('./report.mjs');
     // Words that could say who or where: this repo, its owner, the people on the team, and you.
     const cfg = root ? loadConfig(root) : null;
-    const slug = root ? (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '') : '';
+    const slug = root ? githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root })) : '';
     const known = [slug, ...slug.split('/'), root ? path.basename(root) : '', myLogin(root) || '', git(['config', 'user.name']) || '', ...(git(['config', 'user.name']) || '').split(/\s+/), (git(['config', 'user.email']) || '').split('@')[0], ...((cfg && !cfg.error && cfg.people) || []).flatMap((p) => [p.github, p.name]), os.userInfo().username].filter((w) => w && w.toLowerCase() !== 'crew');
     const what = rep.scrub(what0, { known }).slice(0, 2000);
     const error = opt('error') ? rep.scrub(String(opt('error')), { known }).slice(0, 1500) : '';
@@ -838,8 +914,10 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
   async login() {
     const auth = await import('./auth.mjs');
     if (flag('out')) { auth.forgetAuth(); return say('Signed crew out on this computer (gh, if you use it, is untouched).'); }
-    const who = run('gh', ['api', 'user', '--jq', '.login'], { timeout: 8000 });
+    const { login: who, kind, why } = askLogin();
     if (who) { say(`Already signed in to GitHub as ${who}.`); return; }
+    // A new code only helps someone who is signed out, and never while gh's own broken sign-in is the one in use.
+    if (kind !== 'out' && !(kind === 'bad' && ghBin().cmd !== 'gh')) fail(why);
     let dev;
     try { dev = await auth.startDevice(); } catch (e) { fail(`GitHub sign-in didn't start: ${e.message}`); }
     spawn(process.execPath, [path.join(HERE, 'auth.mjs'), 'poll', dev.device_code, String(dev.interval || 5), String(dev.expires_in || 900)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
@@ -960,7 +1038,7 @@ Every team's crew updates within the hour, and the hosted dashboard deploys from
     const event = parseJson(process.env.GITHUB_EVENT_PATH ? fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8') : null);
     const n = String(pos[0] || event?.pull_request?.number || '');
     if (!n) fail('No pull request number (run inside a pull_request workflow, or pass one).');
-    const pr = ghJson(['pr', 'view', n, '--json', 'body,labels,files,isDraft,headRefName,baseRefName'], root) || fail(`Could not read PR #${n}.`);
+    const pr = ghJson(['pr', 'view', n, '--json', 'body,labels,files,isDraft,headRefName,baseRefName'], root) || fail(cantRead(root, `PR #${n}`));
     const cfg = baseConfig(pr.baseRefName);
     if (flag('test-command')) return say(cfg.checks?.tests === false ? '' : cfg.commands?.test || '');
     const checks = { issue: true, area: Object.keys(cfg.areas).length > 0, shared: true, secrets: true, ...(cfg.checks || {}) };
@@ -977,8 +1055,9 @@ Every team's crew updates within the hour, and the hosted dashboard deploys from
       }
     }
     if (checks.secrets) {
-      const diff = run('gh', ['pr', 'diff', n], { cwd: root, timeout: 30000 }) || '';
-      for (const hit of findSecrets(diff)) problems.push(`Possible secret in ${hit.file}: ${hit.kind}. Remove it, rotate it, and keep it in an env var.`);
+      const diff = run('gh', ['pr', 'diff', n], { cwd: root, timeout: 60000 });
+      if (diff == null) say('crew check: could not read this PR\'s changes (GitHub gives no diff for very big ones), so it was not checked for secrets. Look for keys and passwords yourself.');
+      for (const hit of findSecrets(diff || '')) problems.push(`Possible secret in ${hit.file}: ${hit.kind}. Remove it, rotate it, and keep it in an env var.`);
       for (const f of files) if (/(^|\/)\.env(\..+)?$/.test(f) && !/\.example$|\.sample$/.test(f)) problems.push(`${f} looks like an env file with real values. Do not commit it; add it to .gitignore.`);
     }
     if (problems.length) fail(`crew check: ${problems.length} thing${problems.length > 1 ? 's' : ''} to fix\n${problems.map((p) => `- ${p}`).join('\n')}`);
@@ -1056,7 +1135,7 @@ export const SECRET_PATTERNS = [
 
 /** crew.json as it is on the base branch, so a pull request cannot loosen the rules it is checked by. */
 function baseConfig(base) {
-  const repo = process.env.GITHUB_REPOSITORY || (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+  const repo = process.env.GITHUB_REPOSITORY || githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
   const text = repo && base ? run('gh', ['api', `repos/${repo}/contents/crew.json?ref=${encodeURIComponent(base)}`, '-H', 'Accept: application/vnd.github.raw'], { timeout: 15000 }) : null;
   const cfg = parseJson(text);
   if (!cfg) return loadConfig(root); // no crew.json on the base yet (the setup PR itself)
@@ -1275,6 +1354,42 @@ export function raceLoser(prs, n, me, cfg) {
   return forIssue.some((p) => same(ownerOf(cfg, p), me)) ? { number: first.number, owner: ownerOf(cfg, first) } : null;
 }
 
+/** Changes an issue's labels or people. A label someone deleted makes GitHub refuse the whole change, so put crew's back and try once more. */
+function editIssue(cfg, args) {
+  const r = sh('gh', ['issue', 'edit', ...args], root);
+  if (r.ok || !/not found/i.test(r.err)) return r;
+  makeLabels(cfg);
+  return sh('gh', ['issue', 'edit', ...args], root);
+}
+
+/** In the middle of a merge with conflicts "commit first" would put the conflict markers in a commit. */
+function midMerge(r) {
+  const files = git(['diff', '--name-only', '--diff-filter=U'], { cwd: r });
+  return files ? `A merge is half done, with conflicts in:\n${files}\nResolve those (no <<<<<<< or >>>>>>> left) and commit, or undo the merge with git merge --abort. Then try again.` : '';
+}
+
+/** Why git did not take the push, in plain words, with what to do. The commits are still here either way. */
+function notPushed(branch, err) {
+  if (/\[rejected\]|non-fast-forward|fetch first/i.test(err)) return `Not pushed: GitHub's copy of ${branch} has commits that are not here (a helper, or you on another computer). Your commits are safe on this computer. Run git pull --no-rebase origin ${branch}, sort out what it says, then try again.`;
+  if (/could not resolve host|could not connect|failed to connect|timed out|network is (down|unreachable)/i.test(err)) return 'Not pushed: crew could not reach GitHub. Your commits are safe on this computer. Check the connection, then try again.';
+  return `Not pushed, but your commits are safe on this computer: ${err}`;
+}
+
+/** Every issue in the repo, open and closed (newest 2,000), or null when GitHub did not answer. */
+function allIssues(repo) {
+  // The full list runs a few seconds behind, so a plan run again at once would miss what it just made. This one doesn't.
+  const now = ghJson(['issue', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title'], root);
+  if (!now) return null;
+  const all = now.map((x) => ({ ...x, state: 'open' }));
+  for (let page = 1; page <= 20; page++) {
+    const l = parseJson(run('gh', ['api', `repos/${repo}/issues?state=all&per_page=100&page=${page}`], { cwd: root, timeout: 20000 }));
+    if (!Array.isArray(l)) return null;
+    all.push(...l.filter((x) => !x.pull_request));
+    if (l.length < 100) break;
+  }
+  return all;
+}
+
 /** The written plan (docs/plan.md) saved on main as one commit through GitHub, the same way the dashboard saves it.
  * Main protected: says so, and the plan can go in through a pull request instead. Returns one line to show. */
 function savePlanDoc(r, main, text) {
@@ -1452,6 +1567,54 @@ export function pinTo(text, version) {
   return String(text).replace(/github:Musaburke\/crew(?:#[\w.-]+)?(?=\s|$)/gm, `github:Musaburke/crew#v${version}`);
 }
 
+/** The line setup adds to CLAUDE.md. */
+const crewPointer = (solo) => solo ? '\n<!-- crew -->\nThis repo uses crew in solo mode: read AGENTS.md before changing files. Use crew\'s skills yourself; the user never needs to type a crew command.\n' : '\n<!-- crew -->\nThis repo uses crew: read AGENTS.md (team rules) and docs/ before starting. Use crew\'s skills yourself to start, pause and finish work; the user never needs to type a crew command.\n';
+/** What setup adds to the project's Claude settings: teammates get asked to install crew. */
+function crewSettings(settings) {
+  settings.extraKnownMarketplaces = { ...(settings.extraKnownMarketplaces || {}), crew: { source: { source: 'github', repo: 'Musaburke/crew' } } };
+  settings.enabledPlugins = { ...(settings.enabledPlugins || {}), 'crew@crew': true };
+  const allow = new Set((settings.permissions?.allow || []).filter((p) => p !== 'Bash(git branch:*)')); // crew's old, too-wide rule
+  // Read-only commands only. Never 'git branch:*': it would cover git branch -D.
+  for (const p of ['Bash(gh issue list:*)', 'Bash(gh issue view:*)', 'Bash(gh pr list:*)', 'Bash(gh pr view:*)', 'Bash(gh pr diff:*)', 'Bash(gh pr checks:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git fetch:*)', 'Bash(git branch --show-current)', 'Bash(git branch --list:*)', 'Skill(crew:status)', 'Skill(crew:catchup)', 'Skill(crew:guard)', 'Skill(crew:doctor)']) allow.add(p);
+  settings.permissions = { ...(settings.permissions || {}), allow: [...allow] };
+  return settings;
+}
+
+/** Has the user changed a tracked file? What an earlier setup itself left behind (`half`) doesn't count, and nothing else
+ * in those files is let through: setup commits them whole, so one unfinished line of the user's would go to GitHub. */
+function userEdits(half) {
+  const status = git(['status', '--porcelain', '--untracked-files=no'], { cwd: root });
+  if (!status || !half) return Boolean(status);
+  const mine = SETUP_FILES.map((f) => f.toLowerCase()); // a repo's own Agents.md is the same file on Mac and Windows
+  const lf = (s) => s.replace(/\r\n/g, '\n');
+  const head = git(['ls-tree', '-r', '-z', '--name-only', 'HEAD'], { cwd: root }); // null in a repo with no commit yet
+  const inHead = new Set((head || '').split('\0'));
+  const changed = git(head !== null ? ['diff', '--name-only', '-z', '--no-renames', 'HEAD'] : ['ls-files', '-z'], { cwd: root });
+  // The commit takes what is staged, which can differ from what the folder shows.
+  const list = (args) => git(['diff', '--name-only', '-z', '--no-renames', ...args], { cwd: root });
+  const staged = head !== null ? list(['--cached', 'HEAD']) : '', loose = list([]);
+  if (changed === null || staged === null || loose === null) return true;
+  const both = new Set(loose.split('\0'));
+  if (staged.split('\0').some((f) => inHead.has(f) && f && both.has(f))) return true;
+  return [...changed.split('\0'), ...staged.split('\0')].filter(Boolean).some((f) => {
+    const at = mine.indexOf(f.toLowerCase());
+    if (at < 0) return true;
+    if (!inHead.has(f)) return false; // new, so setup made it
+    try {
+      const now = lf(fs.readFileSync(path.join(root, f), 'utf8'));
+      const [c, a] = resolveCmd('git', ['show', `HEAD:${f}`]); // not git(): that trims the end, and the end is what's compared
+      const shown = spawnSync(c, a, { cwd: root, encoding: 'utf8' });
+      if (shown.status !== 0) return true;
+      const was = lf(shown.stdout);
+      if (now === was) return false;
+      if (SETUP_FILES[at] === 'AGENTS.md') return !['AGENTS.md', 'AGENTS.solo.md'].some((t) => now === `${was}\n${lf(fs.readFileSync(path.join(PLUGIN, 'templates', t), 'utf8'))}`);
+      if (SETUP_FILES[at] === 'CLAUDE.md') return ![true, false].some((solo) => now === was + crewPointer(solo));
+      if (SETUP_FILES[at] === '.claude/settings.json') return now !== `${JSON.stringify(crewSettings(JSON.parse(was)), null, 2)}\n`;
+    } catch { /* gone, or can't be read: the user's doing */ }
+    return true; // setup leaves the other files alone once they exist
+  });
+}
+
 /** Every file setup can write: a retry after a failed push commits them all, even ones kept from the first try. */
 const SETUP_FILES = ['crew.json', 'docs/contract.md', 'docs/decisions.md', 'docs/notes.md', '.github/pull_request_template.md', '.github/ISSUE_TEMPLATE/task.md', '.github/workflows/crew-check.yml', 'AGENTS.md', 'CLAUDE.md', '.claude/settings.json'];
 
@@ -1474,9 +1637,7 @@ export function openDashboardLater(r = root) {
 /** owner/name of a repo's GitHub origin, or null. */
 export function repoName(r) {
   const url = git(['remote', 'get-url', 'origin'], { cwd: r }) || '';
-  if (!/github\.com[:/]/.test(url)) return null;
-  const full = url.replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
-  return /^[\w.-]+\/[\w.-]+$/.test(full) ? full : null;
+  return githubSlug(url) || null;
 }
 
 // ---------- consent: crew only ever runs in repos someone said yes to ----------
@@ -1565,9 +1726,9 @@ function copyText(text) {
 
 /** Make sure git can push to GitHub. Where git has no sign-in of its own, point this repo (only) at crew's token. */
 export function pushReady(r = root) {
-  const test = () => sh('git', ['push', '--dry-run', '--quiet', 'origin', 'HEAD:refs/heads/crew-push-check'], r, 30000);
+  const test = () => sh('git', ['push', '--dry-run', '--no-verify', '--quiet', 'origin', 'HEAD:refs/heads/crew-push-check'], r, 30000);
   let t = test();
-  if (t.ok || !/auth|could not read username|403|denied|terminal prompts disabled|permission/i.test(t.err)) return t;
+  if (t.ok || !/auth|could not read username|403|denied|terminal prompts disabled|permission|repository.*not found/i.test(t.err)) return t;
   const bin = syncBin();
   const helper = `!"${process.execPath.replace(/\\/g, '/')}" "${path.join(bin, 'crew.mjs').replace(/\\/g, '/')}" credential`;
   git(['config', '--local', 'credential.https://github.com.helper', ''], { cwd: r }); // drop helpers above this one, for GitHub only
@@ -1576,12 +1737,45 @@ export function pushReady(r = root) {
   return t;
 }
 
+/** GitHub answers "not found" for a repo this account may not see (invite not accepted, or another account signed in).
+ * What to do about it, or '' when the repo can be read or GitHub gave no clear answer. */
+function noAccess(r, me) {
+  const repo = repoName(r);
+  const t = repo ? sh('gh', ['api', `repos/${repo}`, '--jq', '.id'], r, 15000) : { ok: true };
+  if (t.ok || !/404|not found/i.test(t.err)) return '';
+  const gh = ghBin().cmd === 'gh';
+  return `${me} can't see ${repo} on GitHub. Invited? Accept it at https://github.com/${repo}/invitations. Another account has access? Sign in with that one: ${gh ? 'the user types gh auth login (or gh auth switch) in a terminal' : 'crew login --out, then crew login'}.${gh ? '' : ` A private repo also needs the crew App: ask ${repo.split('/')[0]} to install it from https://github.com/apps/crew-dashboard.`}`;
+}
+/** A pull request (this branch's without a number). Null only when GitHub says there is none; when it could not answer, stop and say so. */
+function readPr(n, fields) {
+  const r = sh('gh', ['pr', 'view', ...(n ? [n] : []), '--json', fields], root);
+  const pr = r.ok ? parseJson(r.out) : null;
+  if (r.ok || /no pull requests found/i.test(r.err)) return pr;
+  if (/rate limit/i.test(r.err)) fail('GitHub is refusing requests for now (too many this hour). It clears within the hour: try again then.');
+  fail(n ? cantRead(root, `PR #${n}`) : `Could not read this branch's pull request: ${askLogin().why || r.err.split('\n')[0] || 'GitHub did not answer'} Then try again.`);
+}
+/** Why an issue or pull request could not be read, and what to do. */
+function cantRead(r, what) {
+  const { login, why } = askLogin();
+  // GitHub counts issues and pull requests (GraphQL) apart from the rest, so "who am I" can still answer.
+  const busy = login && /rate limit/i.test(sh('gh', ['api', 'graphql', '-f', 'query={ viewer { login } }'], r, 15000).err);
+  return `Could not read ${what}. ${!login ? why : busy ? 'GitHub is refusing requests for now (too many this hour). It clears within the hour: try again then.' : noAccess(r, login) || `Check the number: it may not be in ${repoName(r) || 'this repo'}.`}`;
+}
+
+/** git refuses to commit without a name and email. What to run, with this person's own GitHub name filled in, or ''. */
+function gitNameFix(r) {
+  if (git(['var', 'GIT_COMMITTER_IDENT'], { cwd: r }) && git(['var', 'GIT_AUTHOR_IDENT'], { cwd: r })) return '';
+  const login = myLogin(r) || 'your-github-name';
+  const id = parseJson(run('gh', ['api', `users/${login}`], { cwd: r, timeout: 8000 }))?.id;
+  return `git doesn't know who you are on this computer, so it can't commit. Nothing was changed. Run these (they use GitHub's private address; use another name or email if the user prefers), then try again:\ngit config --global user.name "${login}"\ngit config --global user.email "${id ? `${id}+` : ''}${login}@users.noreply.github.com"`;
+}
+
 /** What this computer still needs for crew, with the exact fix for its system. Claude runs "run"; "manual"
  * needs the person (a password or a browser sign-in). */
 /** The command that installs Node for crew, on any system (on Windows it runs in Git Bash, which Claude Code uses). */
 export function nodeFix() { return `bash "${path.join(HERE, 'node-install.sh').replace(/\\/g, '/')}"`; }
 
-export function readiness({ platform = process.platform, has = (c, a = ['--version']) => Boolean(run(c, a, { timeout: 8000 })), signedIn = () => has('gh', ['auth', 'token']) } = {}) {
+export function readiness({ platform = process.platform, has = (c, a = ['--version']) => Boolean(run(c, a, { timeout: 8000 })), signedIn = () => has('gh', ['auth', 'token']) || askLogin().kind !== 'out' } = {}) {
   const problems = [];
   const major = Number(process.versions.node.split('.')[0]);
   // crew's own installer on every system: no password, no admin prompt, nothing outside the user's folder (Git Bash on Windows).

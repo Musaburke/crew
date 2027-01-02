@@ -33,9 +33,13 @@ export function decide(input, ctx) {
       const words = gitWords(part, env, piped);
       if (!words) continue;
       const sub = subOf(words);
-      if (moved.test(sub || '') && !words.includes('--')) { switched = true; continue; }
-      if (switched && ['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am', 'pull'].includes(sub)) return deny(`This command switches branch and then runs git ${sub}. ${later}`);
+      // From a branch, making a new one (-b, -c) can't end on main, even when it fails: only a bare push still waits.
+      if (moved.test(sub || '') && !words.includes('--')) { switched = switched === true || onMain || !makesBranch(words.slice(words.indexOf(sub, words.findIndex(isGit) + 1)), main) ? true : 'new'; continue; }
+      if (switched && sub === 'branch' && words.some((w) => /^(-[a-zA-Z]*[mM]|--move)/.test(w))) switched = true; // the new branch can be renamed over main
       const at = words.indexOf(sub, words.findIndex(isGit) + 1);
+      if (/^(--abort|--quit|--help)$/.test(words[at + 1] || '') && words.length === at + 2) continue; // backs out or explains: nothing lands
+      // A plain "git pull" is fine on any branch, main included, so it is fine after a switch too.
+      if (switched === true && (['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am'].includes(sub) || (sub === 'pull' && pushArgs(words.slice(at + 1)).targets.length))) return deny(`This command switches branch and then runs git ${sub}. ${later}`);
       // Settings given on the command line can rename a push or choose what it sends: then the words below mean nothing.
       if (words.slice(0, Math.max(at, 0)).some((w) => /^(alias\.|push\.default=(matching|upstream|tracking)|remote\.[^=]*\.(push|mirror)=)/i.test(w)))
         return deny('Run git without alias, push.default or remote push settings on the command line, so crew can see what it does.');
@@ -49,12 +53,16 @@ export function decide(input, ctx) {
         if (targets.some((w) => landsOn(w, main)) || workedOut(targets, main))
           return deny(`Never push to ${main}. Open a pull request instead (the crew finish skill does it).`);
         if (/^(\S*\/)?xargs$/.test(words[0])) return deny('Name the branch in the push itself, not through xargs, so crew can check where it goes.');
+        // Tags alone: git then pushes no branch at all.
+        if (flags.includes('--tags') && targets.length <= 1) continue;
         // No refspec given: git pushes to @{push}, which can be main (push.default=upstream with main as upstream).
         if (targets.length <= 1 && ctx.pushDest && ctx.pushDest.replace(/^[^/]+\//, '') === main)
           return deny(`This branch pushes to ${main} by default. Push to your own branch: git push -u origin HEAD:<your-branch>.`);
         // No refspec, or a bare HEAD, pushes whatever branch the switch landed on: main, maybe.
         if (switched && (targets.length <= 1 || targets.slice(1).some((w) => /^(HEAD|@)$/.test(w)))) return deny(`This command switches branch and then pushes without naming the branch. ${later}`);
-        if (onMain) return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
+        // Every target named, and none of them main (checked above): a tag, another branch, an old branch to delete.
+        const named = targets.length > 1 && targets.slice(1).every((w) => /^[\w./:-]+$/.test(w) && !/^(HEAD|@)$/.test(w));
+        if (onMain && !named) return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
       }
       if (onMain && ['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am'].includes(sub) && !(sub === 'merge' && words.includes('--ff-only')))
         return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
@@ -63,7 +71,7 @@ export function decide(input, ctx) {
   }
 
   // File edits.
-  if (rel == null) return null; // outside this repo
+  if (rel == null || (onMain && ctx.root && neverCommitted(ctx.root, rel))) return null; // outside this repo, or git ignores it (.env)
   if (onMain) return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
   if (mode === 'off') return null;
   // Another chat of the same person changed this file a moment ago: ask once, before one undoes the other.
@@ -93,6 +101,23 @@ export function decide(input, ctx) {
   const tip = 'To stop these questions, tell Claude "just warn me about other areas" or "turn the area check off".';
   if (mode === 'warn') return { warn: `${why} (guard: warn)` };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Allow this edit? ${tip}` } };
+}
+
+/** Does this checkout or switch make a new branch with a plain name that is not main? `words` start at checkout or
+ * switch: before that, -c is one of git's own settings. */
+function makesBranch(words, main) {
+  const i = words.findIndex((w) => /^-[bc]$/.test(w));
+  return i > 0 && /^[\w./-]+$/.test(words[i + 1] || '') && words[i + 1] !== main;
+}
+
+/** A file that can't end up on main: git ignores it (.env, node_modules, dist), or it is a stale .git lock. git does not
+ * call a folder ignored while a tracked file is in it. */
+function neverCommitted(root, rel) {
+  const p = toPosix(rel);
+  if (/^\.git\/([\w.-]+\/)*[\w.-]+\.lock$/.test(p)) return true;
+  if (!p) return false;
+  // "dist/" in .gitignore only matches a folder, and one that is not there yet needs the slash to read as one.
+  return git(['check-ignore', '--', p, ...(fs.existsSync(path.join(root, p)) ? [] : [`${p}/`])], { cwd: root }) !== null;
 }
 
 /** Commands whose arguments are only text or a search: a git command quoted inside them is not run. */
@@ -196,7 +221,8 @@ function substitutions(s) {
 /** The command without its heredoc bodies, which are text (cat <<EOF > file still writes the file). Two bodies stay: one
  * fed to a shell or saved as a .sh script, and the $( ) parts of an unquoted one, which the shell runs. A heredoc that never ends stays too. */
 function withoutDocs(cmd) {
-  return String(cmd).replace(/([^\n]*?)(?<!<)<<(?!<)-?[ \t]*(['"]?)([A-Za-z_]\w*)\2([^\n]*)\n(?:([\s\S]*?)\n)?[ \t]*\3[ \t]*(?=\n|\)|$)/g, (m, before, q, tag, rest, body = '') => {
+  // It starts at a line's start, or at the ")" right after another one's end: trying every letter took 30 s on a long line.
+  return String(cmd).replace(/(?:(?<![^\n])|(?=\))(?<=\n[ \t]*\w+[ \t]*))([^\n]*?)(?<!<)<<(?!<)-?[ \t]*(['"]?)([A-Za-z_]\w*)\2([^\n]*)\n(?:([\s\S]*?)\n)?[ \t]*\3[ \t]*(?=\n|\)|$)/g, (m, before, q, tag, rest, body = '') => {
     const shell = /(^|[\s;&|(/])(?:[bzdk]?a?sh|eval|source)\b[^|;&]*$/.test(before) || /\|\s*(?:sudo\s+)?(?:\S*\/)?[bzdk]?a?sh\b/.test(rest)
       || />\s*\S*\.(?:[bzdk]?a?sh|command)\b/.test(`${before} ${rest}`);
     const runs = shell ? body : q ? '' : substitutions(body.replace(/['"]/g, ' ')).join('\n');
@@ -284,7 +310,7 @@ function shellScript(words) {
   return null;
 }
 
-const isGit = (w) => w === 'git' || /[\\/]git(\.exe)?$/.test(w);
+const isGit = (w) => /^git(\.exe)?$/.test(w) || /[\\/]git(\.exe)?$/.test(w);
 /** git subcommands that change which branch HEAD is on. */
 const SWITCHED = /^(checkout|switch)$/;
 /** Does any part of this command switch branch (not "git checkout -- file", which only restores files)? */
@@ -441,7 +467,7 @@ function partWrite(part, root, cwd, env) {
     if (/\$/.test(x)) return false;
     const abs = realish(path.resolve(cwd, x.replace(/^~(?=[\\/])/, os.homedir())));
     const rel = path.relative(root, abs);
-    return !rel.startsWith('..') && !path.isAbsolute(rel);
+    return !rel.startsWith('..') && !path.isAbsolute(rel) && !neverCommitted(root, rel);
   };
   const toks = lexWords(part);
   if (toks[0]?.v === '{') toks.shift();
@@ -449,7 +475,7 @@ function partWrite(part, root, cwd, env) {
   const words = [];
   for (let i = 0; i < toks.length; i++) {
     const { v, raw } = toks[i];
-    const { targets, any } = /^["']/.test(raw) ? { targets: [], any: false } : redirsIn(raw);
+    const { targets, any } = redirsIn(raw);
     if (!any) { words.push(v); continue; }
     for (let n = 0; n < targets.length; n++) {
       let t = targets[n];
@@ -565,11 +591,24 @@ function worktreeOf(input, start, home) {
   return there && there !== home && commonDir(there) === commonDir(home) ? there : home;
 }
 
+/** A command from Claude Code's PowerShell tool (Windows), written the way the checks above read a shell: backslashes
+ * are folders there, a backtick is the escape, and the file cmdlets are the same acts as tee, rm, cp and mv. */
+export function fromPowerShell(cmd) {
+  const same = { 'set-content': 'tee', 'add-content': 'tee', 'out-file': 'tee', 'tee-object': 'tee', 'new-item': 'touch', ni: 'touch', 'remove-item': 'rm', del: 'rm', 'copy-item': 'cp', copy: 'cp', 'move-item': 'mv', move: 'mv' };
+  return String(cmd || '')
+    .replace(/`\r?\n/g, ' ').replace(/`/g, '').replace(/\\/g, '/')
+    .replace(/(\d|\*)?>>?\s*\$null\b/gi, '')
+    .replace(/(^|[\s;|&({])([a-z]+(?:-[a-z]+)?)(?=\s)/gi, (m, before, w) => (same[w.toLowerCase()] ? before + same[w.toLowerCase()] : m))
+    .replace(/\s-(Value|ItemType|Encoding|InputObject|Filter|ErrorAction|EA)\s+("[^"]*"|'[^']*'|[^\s;|&]+)/gi, '');
+}
+
 async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   let input;
   try { input = JSON.parse(raw); } catch { return; }
+  if (!input || typeof input !== 'object') return;
+  if (input.tool_name === 'PowerShell') input = { ...input, tool_name: 'Bash', tool_input: { ...input.tool_input, command: fromPowerShell(input.tool_input?.command) } };
   const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const home = repoRoot(start);
   let out = null;

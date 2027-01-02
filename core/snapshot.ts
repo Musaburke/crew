@@ -35,7 +35,12 @@ export interface Raw {
   versions: Map<string, { id: string; v: string }>;
   /** The people the repo makes leads: admins and maintainers. */
   admins: Set<string>;
+  /** Why there is no config: crew.json is missing, or it is there and can't be read. */
+  noConfig?: string;
+  /** This person can read the repo on GitHub but not write to it. */
+  readOnly: boolean;
 }
+const BROKEN = 'This repo’s crew.json can’t be read: it isn’t valid JSON, or its people list is missing.';
 
 export const QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = false) {
   viewer { login }
@@ -43,7 +48,7 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boo
     viewerPermission
     deleteBranchOnMerge
     collaborators(first: 50) { edges { permission node { login } } }
-    board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } } }
+    board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } early: comments(first: 100) { nodes { databaseId body author { login } } } } }
     defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
     crew: object(expression: "HEAD:crew.json") { ... on Blob { text } }
     plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
@@ -53,11 +58,11 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boo
       target { ... on Commit { committedDate } ... on Tag { target { ... on Commit { committedDate } } } }
     } }
     refs(refPrefix: "refs/heads/", first: 100) { nodes { name } }
-    milestones(first: 50, states: [OPEN, CLOSED]) { nodes { number title description dueOn state createdAt } }
+    milestones(first: 100, states: [OPEN, CLOSED]) { nodes { number title description dueOn state createdAt } }
     issues(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
       number title body state createdAt updatedAt closedAt
       author { login }
-      assignees(first: 5) { nodes { login } }
+      assignees(first: 10) { nodes { login } }
       labels(first: 20) { nodes { name } }
       milestone { number }
       thumbs: reactions(content: THUMBS_UP, first: 50) { nodes { databaseId user { login } } }
@@ -162,27 +167,43 @@ export function adminsOf(r: any, me: string): Set<string> {
 }
 
 // ---------- the snapshot ----------
+/** GitHub puts null in a list for anything it can't show this person (a deleted or hidden item). Taken out everywhere
+ * at once: one null in one old issue's history used to stop the whole board from opening. */
+function withoutHoles(x: any): any {
+  if (Array.isArray(x)) return x.filter((v) => v !== null).map(withoutHoles);
+  if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, withoutHoles(v)]));
+  return x;
+}
 export async function readSnapshot(gh: GitHub, repo: Repo, now = Date.now()): Promise<{ snap: Snapshot; raw: Raw }> {
   // crew's own repo also reads what Go live needs (its version and last release); every other repo skips it.
   const data = await gh.graphql(QUERY, { owner: repo.owner, name: repo.name, crew: isCrewRepo(repo.owner, repo.name) });
   return buildSnapshot(data, repo, now);
 }
 
-export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: Snapshot; raw: Raw } {
+export function buildSnapshot(given: any, repo: Repo, now = Date.now()): { snap: Snapshot; raw: Raw } {
+  const data = withoutHoles(given);
   const r = data.repository;
   const me: string = data.viewer.login;
   const today = new Date(now - new Date(now).getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const problems: string[] = [];
   const parsed = parseConfig(r.crew?.text);
   const cfg = parsed && withCollaborators(parsed, r.collaborators);
-  if (!cfg) problems.push('This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.');
+  // crew.json doesn't say which branch is the main one: it is the one GitHub says, which isn't always called main.
+  if (cfg && typeof jsonOf(r.crew?.text)?.mainBranch !== 'string' && r.defaultBranchRef?.name) cfg.mainBranch = r.defaultBranchRef.name;
+  const noConfig = cfg ? undefined : r.crew?.text?.trim() ? BROKEN : 'This repo has no crew.json yet, so crew can’t check who may do what.';
+  const readOnly = r.viewerPermission === 'READ';
+  if (!cfg) problems.push(noConfig === BROKEN ? `${BROKEN} Nobody shows as a teammate until it is fixed. Ask Claude to fix crew.json.` : 'This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.');
   const inCfg = (l: string | null | undefined) => Boolean(l && cfg?.people.some((p) => lower(p.github) === lower(l)));
-  // The crew board: the open issue labelled crew:board that a teammate opened. Notes and profiles live in its comments.
-  const boardIssue = (r.board?.nodes || []).find((i: any) => inCfg(i.author?.login)) || null;
+  // The crew board: the oldest open issue labelled crew:board. Notes and profiles live in its comments, and only a
+  // teammate's count. Whoever opened it may have left the team since: the board stays (adding a label needs access).
+  const boardIssue = r.board?.nodes?.[0] || null;
   const boardComments: any[] = boardIssue?.comments?.nodes || [];
+  // Names, colours and versions are often set in a team's first days: the board's first 100 comments are looked through
+  // for those as well, so they don't vanish once 100 notes have come after them. Older first: the latest one wins.
+  const standing: any[] = [...(boardIssue?.early?.nodes || []), ...boardComments];
   // Profiles: each person's latest crew:profile comment (written by them) sets their name and colour.
   const profileOf = new Map<string, { id: string; name: string; colour: string }>();
-  for (const c of boardComments) {
+  for (const c of standing) {
     const m = readMarker(c.body);
     if (m?.kind !== 'profile' || !inCfg(c.author?.login)) continue;
     const name = String(m.attrs.name || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 40);
@@ -190,7 +211,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   }
   // Versions: each person's latest crew:version comment, written by their own crew.
   const versionOf = new Map<string, { id: string; v: string }>();
-  for (const c of boardComments) {
+  for (const c of standing) {
     const m = readMarker(c.body);
     if (m?.kind === 'version' && inCfg(c.author?.login) && parseVersion(m.attrs.v || '')) versionOf.set(lower(c.author.login), { id: String(c.databaseId), v: m.attrs.v });
   }
@@ -201,6 +222,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   const isTeam = (l: string | null | undefined) => Boolean(l && team.has(lower(l)));
   const isLead = (l: string | null | undefined) => Boolean(l && team.get(lower(l))?.role === 'lead');
   if (cfg && !isTeam(me)) problems.push(`You (${me}) aren't in this repo's crew.json, so you can look but not change anything. Ask a lead to add you.`);
+  else if (cfg && readOnly) problems.push('You can only read this repo on GitHub, so you can look but not change anything. Ask its owner for write access.');
 
   // Phases: GitHub milestones. The deadline is the milestone's due date.
   // A phase starts when its milestone was made, unless the deadline came first.
@@ -210,7 +232,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
     return { number: m.number, title: m.title, due, goal: m.description || '', ...(made && (!due || made <= due) ? { start: made } : {}) };
   });
 
-  const raw: Raw = { issues: new Map(), config: cfg, reactions: new Map(), thumbs: new Map(), ideaThumbs: new Map(), profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])), versions: versionOf, admins };
+  const raw: Raw = { issues: new Map(), config: cfg, reactions: new Map(), thumbs: new Map(), ideaThumbs: new Map(), profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])), versions: versionOf, admins, readOnly, ...(noConfig ? { noConfig } : {}) };
   const prsRaw: any[] = r.pullRequests?.nodes || [];
   const issues: any[] = r.issues?.nodes || [];
   if (issues.length >= 100) problems.push('Showing the 100 most recently changed issues only.');

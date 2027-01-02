@@ -12,10 +12,11 @@ export async function signed(secret: string, body: ArrayBuffer, header: string |
   return diff === 0;
 }
 
-/** The repo a webhook is about, lower-case "owner/name", or null for events with no single repo. */
+/** The repo a webhook is about, as GitHub's number for it, or null for events with no single repo. Never its name: after
+ * a rename GitHub sends the new name, while open dashboards and old links still ask for the old one. */
 export function repoOf(payload: unknown): string | null {
-  const name = (payload as { repository?: { full_name?: unknown } })?.repository?.full_name;
-  return typeof name === 'string' && /^[\w.-]{1,39}\/[\w.-]{1,100}$/.test(name) ? name.toLowerCase() : null;
+  const id = (payload as { repository?: { id?: unknown } })?.repository?.id;
+  return Number.isSafeInteger(id) && (id as number) > 0 ? String(id) : null;
 }
 
 /** A request body, read only up to `max` bytes: a chunked body has no Content-Length, so the size is checked as it

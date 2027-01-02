@@ -6,14 +6,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { git, run, readCache, writeCache, cacheDir, issueFromBranch, loadConfig, toPosix, testAs } from './lib.mjs';
+import { git, run, readCache, writeCache, cacheDir, issueFromBranch, loadConfig, toPosix, testAs, githubSlug } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEEK = 7 * 86400000;
 
 export const newCid = () => crypto.randomBytes(9).toString('hex');
 export function repoOf(root) {
-  const full = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+  const full = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
   const [owner, name] = full.split('/');
   return owner && name && /^[\w.-]+$/.test(owner) && /^[\w.-]+$/.test(name) ? { owner, name } : null;
 }
@@ -31,8 +31,8 @@ export function flushLater(root) {
   spawn(process.execPath, [path.join(HERE, 'crew.mjs'), 'outbox'], { cwd: root, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, CLAUDE_PROJECT_DIR: root } }).unref();
 }
 
-/** Worth trying again later: offline, GitHub down or busy. Anything else (a rule said no) never will work. */
-const retryable = (e) => !e?.status || e.status >= 500 || e.status === 429 || (e.status === 403 && /too many/i.test(e.message || ''));
+/** Worth trying again later: offline, GitHub down or busy, or a sign-in that expired (it works again after signing in). Anything else (a rule said no) never will work. */
+const retryable = (e) => !e?.status || e.status >= 500 || e.status === 401 || e.status === 429 || (e.status === 403 && /too many/i.test(e.message || ''));
 
 /** Post one entry. { ok, id, activity } when GitHub has it; { ok:false, keep } when it should stay queued. */
 export async function send(root, entry, core) {
@@ -120,9 +120,11 @@ export function sessionWork(root, start) {
   const main = cfg?.mainBranch || 'main';
   const branch = git(['branch', '--show-current'], { cwd: root }) || '';
   const head = start?.head;
-  const range = head ? `${head}..HEAD` : null;
-  const commits = range ? (git(['log', '--no-merges', '--format=%s', range], { cwd: root }) || '').split('\n').filter(Boolean).reverse() : [];
-  const changed = range ? [...new Set((git(['log', '--no-merges', '--name-only', '--format=', range], { cwd: root }) || '').split('\n').filter(Boolean).map(toPosix))] : [];
+  // Only this chat's own commits: a pull or a merge of main brings in teammates' work, which is not "Done" here.
+  const onMain = git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${main}`], { cwd: root });
+  const range = head ? [`${head}..HEAD`, ...(onMain ? [`^${onMain}`] : [])] : null;
+  const commits = range ? (git(['log', '--no-merges', '--format=%s', ...range], { cwd: root }) || '').split('\n').filter(Boolean).reverse() : [];
+  const changed = range ? [...new Set((git(['log', '--no-merges', '--name-only', '--format=', ...range], { cwd: root }) || '').split('\n').filter(Boolean).map(toPosix))] : [];
   const uncommitted = (run('git', ['status', '--porcelain'], { cwd: root, trim: false }) || '').split('\n').filter(Boolean).map((l) => toPosix(l.slice(3).replace(/^.* -> /, '').replace(/^"|"$/g, '')));
   let scratch = { next: '', watch: '' };
   try { scratch = readScratch(fs.readFileSync(scratchFile(root), 'utf8')); } catch {}

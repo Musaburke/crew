@@ -13,6 +13,9 @@ export type Outcome = { ok: true; activity: string; warning?: string; number?: n
  * GitHub again; a task's own version is still read fresh (one small call) before anything is written. */
 export interface Cached { snap: Snapshot; raw: Raw; at: number }
 
+// GitHub lets anyone who can read a repo open issues and comment, but drops the owner, phase and labels without saying,
+// and the team never sees their notes: so say no before anything half-lands.
+const READ_ONLY = 'You can only read this repo on GitHub, so crew can’t save changes for you. Ask its owner for write access.';
 const STATE_LABEL: Partial<Record<TaskState, string>> = { doing: 'doing', paused: 'paused', review: 'crew:review' };
 const ALL_STATE_LABELS = ['doing', 'paused', 'crew:review'];
 /** People's text can't carry markers of its own: an HTML comment opener is shown, not hidden. */
@@ -154,8 +157,9 @@ async function saveSettings(gh: GitHub, main: string, next: Settings, seen: Sett
 
 export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { base?: string; confirmed?: boolean; now?: number; cached?: Cached | null } = {}): Promise<Outcome> {
   const t0 = opts.now ?? Date.now();
-  // Going live always reads GitHub fresh: the version, the last release and main's checks must be right now.
-  const recent = opts.cached && t0 - opts.cached.at < 10000 && a.name !== 'goLive' && a.name !== 'mergeRelease' ? opts.cached : null;
+  // Going live always reads GitHub fresh: the version, the last release and main's checks must be right now. So does a
+  // phase edit: a phase has no version to ask about, so a kept copy would miss a change made seconds ago.
+  const recent = opts.cached && t0 - opts.cached.at < 10000 && !['goLive', 'mergeRelease', 'editPhase'].includes(a.name) ? opts.cached : null;
   let { snap, raw } = recent || (await readSnapshot(gh, repo, opts.now));
   const n = taskOf(a);
   // The issue exactly as GitHub has it now. With a recent snapshot, one small read says whether it is still current.
@@ -166,10 +170,11 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
     if (got && got.updated_at === raw.issues.get(n)?.updatedAt) fresh = { body: got.body || '', labels: (got.labels || []).map((l: any) => (typeof l === 'string' ? l : l.name)), updatedAt: got.updated_at };
     else ({ snap, raw } = await readSnapshot(gh, repo, opts.now));
   }
-  if (!raw.config) return { ok: false, error: 'This repo has no crew.json yet, so crew can’t check who may do what.' };
+  if (!raw.config) return { ok: false, error: raw.noConfig! };
   const members = membersOf(raw.config, raw.admins, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])));
   const me = members.find((m) => m.login.toLowerCase() === snap.me.toLowerCase());
   if (!me) return { ok: false, error: `You (${snap.me}) aren’t in this repo’s crew.json. Ask a lead to add you.` };
+  if (raw.readOnly) return { ok: false, error: READ_ONLY };
   const actor = { login: me.login, role: me.role };
   const ctx: Ctx = { today: snap.today, team: members, phases: snap.phases, now: new Date(opts.now ?? Date.now()).toISOString(), branches: snap.branches };
 
@@ -266,7 +271,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       return done;
     }
     case 'postNote': {
-      const board = await ensureBoard(gh, snap.board);
+      const board = await ensureBoard(gh, repo, snap.board);
       const note = r.value.notes[0];
       const text = [note.title, note.text].filter(Boolean).join('\n');
       // A note to people starts with their @logins, so GitHub notifies each one. Notes to everyone mention nobody.
@@ -299,7 +304,7 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
       return done;
     }
     case 'setProfile': {
-      const board = await ensureBoard(gh, snap.board);
+      const board = await ensureBoard(gh, repo, snap.board);
       const p = { name: a.display.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(), colour: a.colour || undefined };
       const body = `${marker('profile', p)}\n${safeText(p.name)}’s crew profile.`;
       const mine = raw.profiles.get(snap.me.toLowerCase());
@@ -347,12 +352,13 @@ export async function postOnce(gh: GitHub, repo: Repo, n: CliNote, opts: { now?:
   const { snap, raw } = await readSnapshot(gh, repo, opts.now);
   const already = snap.notes.find((x) => x.cid === n.cid);
   if (already) return { ok: true, activity: 'already posted', id: already.id };
-  if (!raw.config) return { ok: false, error: 'This repo has no crew.json yet.' };
+  if (!raw.config) return { ok: false, error: raw.noConfig! };
   const members = membersOf(raw.config, raw.admins, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])));
   const me = members.find((m) => m.login.toLowerCase() === snap.me.toLowerCase());
   if (!me) return { ok: false, error: `You (${snap.me}) aren’t in this repo’s crew.json. Ask a lead to add you.` };
   const actor = { login: me.login, role: me.role };
   const ctx: Ctx = { today: snap.today, team: members, phases: snap.phases, now: new Date(opts.now ?? Date.now()).toISOString(), branches: snap.branches };
+  if (raw.readOnly) return { ok: false, error: READ_ONLY };
   const text = n.text.replace(/\r\n?/g, '\n').trim();
   if (n.kind === 'handoff') {
     if (!text || text.length > 8000) return { ok: false, error: 'A handoff needs some text, up to 8000 characters.' };
@@ -363,14 +369,14 @@ export async function postOnce(gh: GitHub, repo: Repo, n: CliNote, opts: { now?:
       await gh.rest('PATCH', `issues/comments/${last.id}`, { body: body(mergeHandoff([last.title, last.text].join('\n'), text)) });
       return { ok: true, activity: 'updated the handoff', id: last.id };
     }
-    const board = await ensureBoard(gh, snap.board);
+    const board = await ensureBoard(gh, repo, snap.board);
     const made = await gh.rest('POST', `issues/${board}/comments`, { body: body(text) });
     return { ok: true, activity: 'left a handoff', id: String(made.id) };
   }
   const r = runAction({ name: 'postNote', text, to: n.to, about: n.about, replyTo: n.replyTo }, { tasks: snap.tasks, notes: snap.notes, phases: snap.phases }, actor, ctx);
   if (!r.ok) return { ok: false, error: r.error || 'That note isn’t allowed.' };
   const note = r.value.notes[0];
-  const board = await ensureBoard(gh, snap.board);
+  const board = await ensureBoard(gh, repo, snap.board);
   const ping = pings(note.to);
   const made = await gh.rest('POST', `issues/${board}/comments`, { body: `${marker('note', { kind: 'note', to: note.to, about: note.about, reply: note.replyTo, cid: n.cid })}\n${ping}${safeText([note.title, note.text].filter(Boolean).join('\n'))}` });
   return { ok: true, activity: r.activity, id: String(made.id) };
@@ -409,9 +415,12 @@ export function mergeHandoff(older: string, newer: string): string {
   return [head, ...LABELS.filter((l) => out[l]).map((l) => `${l}: ${out[l].slice(0, 600)}`)].join('\n');
 }
 
-/** The crew board's number, making and pinning it first if the team has none yet. */
-async function ensureBoard(gh: GitHub, board: number | null): Promise<number> {
-  if (board) return board;
+const BOARD = `query Board($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { board: issues(first: 1, labels: ["${BOARD_LABEL}"], states: OPEN) { nodes { number } } } }`;
+/** The crew board's number, making and pinning it first if the team has none yet. GitHub is asked again right before
+ * making one: a teammate's first note may have made it since the board was read, and notes on a second one never show. */
+async function ensureBoard(gh: GitHub, repo: Repo, board: number | null): Promise<number> {
+  const open = board ?? (await gh.graphql(BOARD, { owner: repo.owner, name: repo.name }))?.repository?.board?.nodes?.[0]?.number;
+  if (open) return open;
   const made = await gh.rest('POST', 'issues', { title: 'crew board', labels: [BOARD_LABEL], body: `${marker('board')}\nThe team's notes from the crew dashboard live here as comments. Leave this issue open.` });
   try { await gh.graphql(PIN, { id: made.node_id }); } catch { /* pinning is a nicety; the board works unpinned */ }
   return made.number;

@@ -33,6 +33,8 @@ export function Logo({ size = 26 }: { size?: number }) {
 
 // ---- People ----
 export const person = (login: string) => store.snap.team.find((p) => p.login === login);
+/** Where this browser keeps a written plan that isn't saved yet, per repo. */
+export const planDraftKey = () => `crew:plan-draft:${store.snap.repo.owner}/${store.snap.repo.name}`;
 export const firstName = (login: string) => person(login)?.name || login;
 export const nameOf = (login: string) => (login === ME ? 'You' : firstName(login));
 export const colourOf = (login: string | null, main: string) => (!login ? '#6b6d73' : login === ME ? main : person(login)?.colour || '#a3a5ab');
@@ -43,7 +45,7 @@ export function Avatar({ login, main, size = 30 }: { login: string | null; main:
   const src = login ? person(login)?.avatar : undefined;
   return (
     <span className="avatar" style={{ width: size, height: size, background: `color-mix(in oklab, ${c} 30%, light-dark(#ffffff, #1a1a1d))`, ['--ring' as string]: c }} aria-hidden="true">
-      {login ? firstName(login)[0] : '?'}
+      {login ? [...firstName(login)][0] : '?'}
       {src && <img src={src} alt="" width={size} height={size} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={(e) => { e.currentTarget.hidden = true; }} />}
     </span>
   );
@@ -84,9 +86,13 @@ export function notesForMe(notes: Note[], tasks: Task[]) {
 
 /** Swap views smoothly where the browser can (Safari 18+, Chrome); otherwise just swap. */
 export function smooth(fn: () => void) {
-  const d = document as Document & { startViewTransition?: (cb: () => void) => void };
-  if (d.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) d.startViewTransition(fn);
-  else fn();
+  const d = document as Document & { startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> } };
+  if (d.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    // A hidden tab or a second change skips the animation: the views still swap, so that is not an error.
+    const t = d.startViewTransition(fn);
+    t.ready.catch(() => {});
+    t.finished.catch(() => {});
+  } else fn();
 }
 
 // ---- Headings ----

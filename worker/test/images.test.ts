@@ -18,7 +18,7 @@ function kv(putError = false) {
 /** GitHub where `access` is what this person can do: null = can't see the repo. */
 const github = (access: { push: boolean } | null, installed = true) => mockGitHub((u) => {
   if (u.endsWith('/installation')) return new Response('{}', { status: installed ? 200 : 404 });
-  return access ? Response.json({ permissions: access }) : new Response('{"message":"Not Found"}', { status: 404 });
+  return access ? Response.json({ id: 7, owner: { login: u.split('/repos/')[1]?.split('/')[0] }, permissions: access }) : new Response('{"message":"Not Found"}', { status: 404 });
 });
 const e = (images: any, extra: any = {}) => env({ IMAGES: images, GITHUB_APP_KEY: pem, ...extra });
 const upload = async (body: Uint8Array, repo = 'o/r', headers: Record<string, string> = dash) =>
@@ -59,6 +59,16 @@ test('an image only opens through its own repo', async () => {
   store.m.set(`o/secret/${id}`, { value: PNG.slice().buffer, metadata: {} });
   try { assert.equal((await worker.fetch(await view(id, 'o/mine'), e(store))).status, 404); }
   finally { m.restore(); }
+});
+
+test('renaming the repo keeps its images, and one saved under the name before still opens', async () => {
+  const store = kv(), old = 'c'.repeat(32), m = github({ push: true });
+  store.m.set(`o/was/${old}`, { value: PNG.slice().buffer, metadata: {} });
+  try {
+    const { id } = await (await worker.fetch(await upload(PNG, 'o/was'), e(store))).json() as any;
+    assert.equal((await worker.fetch(await view(id, 'o/now'), e(store))).status, 200);
+    assert.equal((await worker.fetch(await view(old, 'o/was'), e(store))).status, 200);
+  } finally { m.restore(); }
 });
 
 test('uploading needs push access, the crew App on the repo, and the dashboard’s own page', async () => {

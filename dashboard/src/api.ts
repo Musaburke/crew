@@ -4,6 +4,7 @@
 import type { ActionInput } from '../../core/actions';
 import type { RemovePlan, RemoveResult } from '../../core/remove';
 import type { Snapshot } from '../../core/types';
+import { busy } from './update';
 
 /** The key comes once in the address crew opens (?k=...), is kept for this tab only, and leaves the address. */
 function key(): string {
@@ -30,21 +31,40 @@ export function currentRepo(): string {
 }
 export const signInHref = (repo = currentRepo()) => `/auth/login${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`;
 
+/** The session ended: the page is on its way to GitHub's sign-in, so anything unsaved must be stored, not shown. */
+export class SignedOut extends Error {}
+/** A change was sent but no answer came back: it may be on GitHub already, so nobody is told it wasn't saved. */
+export class Unsure extends Error {}
+const UNSURE = 'No answer came back, so this may have saved. Check your connection, then look for it here before you send it again.';
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const repo = HOSTED && !/[?&]repo=/.test(path) ? currentRepo() : '';
   const url = repo ? `${path}${path.includes('?') ? '&' : '?'}repo=${encodeURIComponent(repo)}` : path;
   let res: Response;
+  const change = path === '/api/action';
   try {
     // x-crew: a header no other site can send without asking first, so a page elsewhere can't use your session.
     res = await fetch(url, { ...init, credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-crew': '1', ...(KEY ? { 'x-crew-key': KEY } : {}), ...(init.headers || {}) } });
   } catch {
+    if (change) throw new Unsure(HOSTED ? UNSURE : `${UNSURE} If crew’s server has stopped, ask Claude to open the dashboard again.`);
     throw new Error(HOSTED ? 'Can’t reach crew right now. Check your connection and try again.' : 'The dashboard’s server has stopped. Ask Claude to open the dashboard again.');
   }
   const body = await res.json().catch(() => null);
-  if (HOSTED && res.status === 401) { location.href = signInHref(); throw new Error('Signing you in again…'); }
+  if (HOSTED && res.status === 401) {
+    // Leaving for sign-in would throw away what is being typed. A check in the background waits; a picture says so.
+    if (path === '/api/image') throw new Error('You’ve been signed out. Send your message without the image: crew keeps it and signs you in again.');
+    if (/^\/api\/(changed|snapshot)/.test(path) && shownAt && busy()) throw new SignedOut('You’ve been signed out.');
+    location.href = signInHref();
+    throw new SignedOut('You were signed out before this was saved.');
+  }
+  if (change && !body) throw new Unsure(UNSURE);
   if (!res.ok && !body?.snapshot) throw new Error(body?.error || 'Something went wrong. Try again in a moment.');
+  // "Today" is this person's own day: the server's clock is on UTC, so a task due today showed as overdue in the evening
+  // in America, and as not due yet in the morning in Asia.
+  for (const s of [body, body?.snapshot]) if (s?.today && s.repo) s.today = localToday();
   return body as T;
 }
+const localToday = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 // Staying up to date cheaply. Reading the whole board is one big GitHub request; asking "anything changed?" with the
 // last answer's ETag is free when nothing has. So the page asks often and reads the board only on a yes, plus a full
@@ -103,11 +123,19 @@ export const loadRepos = () => call<Repos>('/api/repos');
 const forRepo = (repo: string) => `/api/remove?repo=${encodeURIComponent(repo)}`;
 export const loadRemovePlan = (repo: string) => call<RemovePlan>(forRepo(repo));
 export const sendRemove = (repo: string, body: { mode: string; confirm: string; extras: boolean }) => call<RemoveResult>(forRepo(repo), { method: 'POST', body: JSON.stringify(body) });
-export async function signOut() {
-  await fetch('/auth/logout', { method: 'POST', headers: { 'x-crew': '1' }, credentials: 'same-origin' }).catch(() => {});
+const OUT = 'crew:signed-out';
+// Signed out in another tab: leave this one too. Otherwise its next question to the server would send it to GitHub,
+// which signs the person straight back in.
+if (HOSTED) addEventListener('storage', (e) => { if (e.key === OUT && e.newValue) location.href = '/'; });
+/** False when crew couldn't be reached: the sign-in cookie is still there, so the page must not look signed out. */
+export async function signOut(): Promise<boolean> {
+  const r = await fetch('/auth/logout', { method: 'POST', headers: { 'x-crew': '1' }, credentials: 'same-origin' }).catch(() => null);
+  if (!r?.ok) return false;
   sessionStorage.removeItem('crew:repo');
   localStorage.removeItem('crew:repo');
+  localStorage.setItem(OUT, String(Date.now()));
   location.href = '/';
+  return true;
 }
 
 /** Calls `tick` every 15 s while the page is in view, and when it comes back into view. Returns a stop function.
@@ -154,8 +182,9 @@ export function goLive(on: { changed: () => void; opened: () => void }): () => v
 export const imageSrc = (id: string) => `/api/image?repo=${encodeURIComponent(currentRepo())}&id=${id}`;
 /** A photo carries hidden details, GPS place among them. Drawing it again keeps only the pixels (turned the right way
  * up). A GIF goes as it is: redrawing would stop it moving, and it has no camera details. */
+export const redrawn = (file: Blob) => ['image/jpeg', 'image/png', 'image/webp'].includes(file.type);
 async function clean(file: Blob): Promise<Blob> {
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return file; // the worker refuses other types
+  if (!redrawn(file)) return file; // the worker refuses other types
   const bad = () => new Error('Could not read that image.');
   const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => { throw bad(); });
   const scale = Math.min(1, 4096 / Math.max(bitmap.width, bitmap.height)); // phones refuse very large canvases

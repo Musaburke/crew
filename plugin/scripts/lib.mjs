@@ -1,5 +1,5 @@
 // Shared helpers for crew's scripts. Node 18+, no packages, works on macOS, Linux and Windows.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,9 +9,12 @@ import { authFile } from './auth.mjs';
 
 const ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GH_NO_UPDATE_NOTIFIER: '1' };
 
+/** Node's own limit is 1 MB, and going over it reads as "no answer": a big diff would skip the secrets check. */
+const MAX_OUTPUT = 256 * 1024 * 1024;
+
 function exec(cmd, args, { cwd, timeout = 8000, trim = true } = {}) {
   try {
-    const out = execFileSync(cmd, args, { cwd, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: ENV, windowsHide: true });
+    const out = execFileSync(cmd, args, { cwd, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: ENV, windowsHide: true, maxBuffer: MAX_OUTPUT });
     return trim ? out.trim() : out;
   } catch {
     return null;
@@ -52,17 +55,26 @@ export function run(cmd, args, opts) {
 export function runAsync(cmd, args, { cwd, timeout = 10000 } = {}) {
   const [c, a] = resolveCmd(cmd, args);
   return new Promise((resolve) => {
-    execFile(c, a, { cwd, timeout, encoding: 'utf8', env: ENV, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) =>
+    execFile(c, a, { cwd, timeout, encoding: 'utf8', env: ENV, windowsHide: true, maxBuffer: MAX_OUTPUT }, (err, stdout) =>
       resolve(err ? null : stdout.trim()),
     );
   });
 }
 
-export const git = (args, o) => run('git', args, o);
+/** File names come back as they are: git's default writes an accented name as "\303\251", which matches nothing. */
+export const git = (args, o) => run('git', ['-c', 'core.quotePath=false', ...args], o);
 
 export function parseJson(text) {
   if (text == null) return null;
   try { return JSON.parse(text); } catch { return null; }
+}
+
+/** owner/name from a GitHub remote address, or '' for any other host. Covers what people really have: https with or
+ * without .git or a trailing slash, git@, ssh:// with a port, ssh.github.com, and the "github.com-work" host names
+ * people with two accounts put in their ssh config. */
+export function githubSlug(url) {
+  const m = /^(?:.*[@/])?(?:(?:www|ssh)\.)?github\.com(?:-[\w.-]+)?(?::\d+(?=\/))?[:/]\/*([\w.-]+)\/([\w.-]+?)(?:\.git)?\/*$/i.exec(String(url || '').trim());
+  return m ? `${m[1]}/${m[2]}` : '';
 }
 
 /** The repo root for a starting folder, or null when not in a git repo. */
@@ -83,7 +95,7 @@ export function cacheDir(root) {
  * repo's .git (another worktree or a lost cache would forget it), and made with an atomic create, so two chats starting
  * at once can't both get true. */
 export function onceEver(root, name) {
-  const remote = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '').toLowerCase();
+  const remote = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root })).toLowerCase();
   const key = crypto.createHash('sha256').update(remote || fs.realpathSync.native(root)).digest('hex').slice(0, 16);
   const dir = path.join(os.homedir(), '.claude', 'crew', 'once');
   try {
@@ -113,7 +125,7 @@ export function declinedHere(root) {
   const f = path.join(os.homedir(), '.claude', 'crew', 'declined.json');
   if (!fs.existsSync(f)) return false;
   const d = parseJson(fs.readFileSync(f, 'utf8')) || {};
-  const remote = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+  const remote = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
   return Boolean(d[remote]?.declined || d[root]?.declined);
 }
 
@@ -184,10 +196,32 @@ export function myLogin(root, { cachedOnly = false } = {}) {
   const token = run('gh', ['auth', 'token'], { timeout: 3000 });
   const key = token ? crypto.createHash('sha256').update(token).digest('hex').slice(0, 16) : null;
   if (cached?.login && key && cached.key === key && Date.now() - cached.at < 86400000) return cached.login;
-  const login = run('gh', ['api', 'user', '-q', '.login'], { timeout: 5000 });
+  const { login } = askLogin(5000);
   if (login) writeCache(root, 'me.json', { login, key, at: Date.now() });
   return login;
 }
+
+let lastAsk = null;
+/** Who GitHub says this is, asked now: { login } or { login: null, kind, why }, where why says what to do. Being offline,
+ * or GitHub being down or busy, is not being signed out: telling those people to sign in sends them round in circles. */
+export function askLogin(timeout = 8000) {
+  const [c, a] = resolveCmd('gh', ['api', 'user', '-q', '.login']);
+  const r = spawnSync(c, a, { timeout, encoding: 'utf8', env: ENV, windowsHide: true });
+  const login = r.status === 0 ? (r.stdout || '').trim() : '';
+  if (login) return (lastAsk = { login });
+  const err = `${r.stderr || ''} ${r.error?.code || ''}`;
+  const has = (k, why) => (lastAsk = { login: null, kind: k, why });
+  if (/rate limit|HTTP 429|GitHub 429/i.test(err)) return has('busy', 'GitHub is refusing requests for now (too many this hour). It clears within the hour, nothing to fix.');
+  if (/bad credentials|HTTP 401|GitHub 401/i.test(err)) {
+    return has('bad', c === 'gh' ? "GitHub no longer accepts gh's sign-in (it expired or was removed). The user types this in a terminal: gh auth login" : 'GitHub no longer accepts this sign-in (it expired or was removed): run crew login (it prints a code to paste in the browser).');
+  }
+  if (/ETIMEDOUT|error connecting|fetch failed|could not reach|dial tcp|no such host|timeout|HTTP 5\d\d|GitHub 5\d\d/i.test(err) || run('gh', ['auth', 'token'], { timeout: 3000 })) {
+    return has('net', 'Could not reach GitHub (offline, or GitHub is down). Your sign-in is fine: try again when it is back.');
+  }
+  return has('out', 'Not signed in to GitHub: run crew login (it prints a code to paste in the browser).');
+}
+/** Why myLogin just came back empty, in words that say what to do. */
+export const whyNoLogin = () => (lastAsk && !lastAsk.login ? lastAsk : askLogin()).why || 'Could not read your GitHub login: try again.';
 
 /** Text from GitHub (titles, branch names, commit subjects) made safe to put in front of Claude:
  * no control or invisible characters (a person must be able to see everything Claude reads), no markdown links or
@@ -284,6 +318,6 @@ export function setGuardMode(root, mode) {
 
 /** Branch name for an issue: "<login>/<n>-<slug>". */
 export function branchFor(login, number, title) {
-  const slug = String(title || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').split('-').slice(0, 5).join('-');
+  const slug = String(title || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').split('-').slice(0, 5).join('-').slice(0, 100).replace(/-$/, '');
   return `${login}/${number}-${slug || 'work'}`;
 }

@@ -16,8 +16,11 @@ export function scrub(text, { home = os.homedir(), known = [] } = {}) {
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g, '<secret>')
     .replace(/\b[A-Fa-f0-9]{32,}\b/g, '<secret>')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>')
-    .replace(/(?:\/(?:Users|home)\/|[A-Za-z]:\\Users\\)[^\s'"`)]+/g, '<path>')
-    .replace(/~[\\/][^\s'"`)]+/g, '<path>');
+    // A folder name can hold spaces and quotes (C:\Users\Zoë O'Brien\OneDrive - Acme\...), so a path runs on to its
+    // last slash on the line. Better to hide a few words too many than to leave half a name.
+    .replace(/(?:file:\/\/\/?)?(?:(?<![A-Za-z])[A-Za-z]:[\\/](?!\/)|\\\\(?=\w)|(?<![\w.])\/[a-z](?=\/(?:Users|home)\/)|\/(?:Users|home)\/|(?<![\w.])\/(?:Volumes|mnt|media|private|var|opt|srv|tmp)\/|~[\\/])(?:[^\n"`:<>|]*[\\/])?[^\s'"`):<>|]*/g, '<path>')
+    .replace(/(github\.com[/:])(?!Musaburke\/crew(?![\w-]))[\w.-]+\/[\w.-]+/gi, '$1<hidden>')
+    .replace(/(<email>:)[\w.-]+\/[\w.-]+/g, '$1<hidden>');
   const words = [...new Set(known.filter((w) => typeof w === 'string' && w.length >= 3))].sort((a, b) => b.length - a.length);
   for (const w of words) t = t.replace(new RegExp(`(?<![A-Za-z0-9_-])${esc(w)}(?![A-Za-z0-9_-])`, 'gi'), '<hidden>');
   return t.trim();
