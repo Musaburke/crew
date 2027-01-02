@@ -12,8 +12,8 @@ export type ActionInput =
   | { name: 'createTask'; title: string; assignee: string | null; due: string | null; phase: number; body?: string; checklist?: string[]; helpers?: string[] }
   | { name: 'postNote'; text: string; to: string; about?: string; replyTo?: string }
   | { name: 'createPhase'; title: string; due: string; goal: string }
-  /** n is the phase's milestone number. */
-  | { name: 'editPhase'; n: number; title: string; due: string; goal: string }
+  /** n is the phase's milestone number. base: the phase as it was when the edit started. */
+  | { name: 'editPhase'; n: number; title: string; due: string; goal: string; base?: { title: string; due: string; goal: string } }
   | { name: 'removePhase'; n: number }
   | { name: 'setState'; n: number; state: TaskState }
   | { name: 'tick'; n: number; index: number; done: boolean }
@@ -78,7 +78,7 @@ export function runAction(a: ActionInput, b: Board, actor: Actor, ctx: Ctx, conf
       return r.ok ? { ...r, value: { ...b, phases: r.value } } : r;
     }
     case 'editPhase': {
-      const r = editPhase(b.phases, a.n, { title: a.title, due: a.due, goal: a.goal }, actor, ctx);
+      const r = editPhase(b.phases, a.n, { title: a.title, due: a.due, goal: a.goal }, actor, ctx, a.base);
       return r.ok ? { ...r, value: { ...b, phases: r.value } } : r;
     }
     case 'removePhase': {
@@ -151,7 +151,7 @@ export function parseAction(x: unknown): ActionInput | null {
       const text = str(o.text, 40000);
       if (text === null) return null;
       if (o.base === undefined) return { name: 'setPlan', text };
-      const base = str(o.base, 40000);
+      const base = str(o.base, 200000); // a plan that grew too long on GitHub can still be cut down here
       return base !== null ? { name: 'setPlan', text, base } : null;
     }
     case 'addIdea': {
@@ -183,7 +183,11 @@ export function parseAction(x: unknown): ActionInput | null {
     }
     case 'editPhase': {
       const title = str(o.title, 400), due = date(o.due), goal = str(o.goal ?? '', 1000);
-      return n !== null && n > 0 && title !== null && typeof due === 'string' && goal !== null ? { name: 'editPhase', n, title, due, goal } : null;
+      if (n === null || n <= 0 || title === null || typeof due !== 'string' || goal === null) return null;
+      if (o.base === undefined) return { name: 'editPhase', n, title, due, goal };
+      const was = (o.base || {}) as Record<string, unknown>; // as GitHub had it: a goal written there can be any length
+      const base = { title: str(was.title, 400), due: str(was.due, 10), goal: str(was.goal, 100000) };
+      return base.title !== null && base.due !== null && base.goal !== null ? { name: 'editPhase', n, title, due, goal, base: base as { title: string; due: string; goal: string } } : null;
     }
     case 'removePhase': return n !== null && n > 0 ? { name: 'removePhase', n } : null;
     case 'setState': return n !== null && STATES.includes(o.state as TaskState) ? { name: 'setState', n, state: o.state as TaskState } : null;
@@ -249,7 +253,10 @@ export function reverseOf(a: ActionInput, before: Board, after: Board, madeId?: 
     case 'react': return { name: 'react', id: a.id, on: !a.on };
     case 'backIdea': return { name: 'backIdea', n: a.n, on: !a.on };
     case 'postNote': return madeId ? { name: 'deleteNote', id: madeId } : null;
-    case 'editPhase': { const p = before.phases.find((x) => x.number === a.n); return p ? { name: 'editPhase', n: a.n, title: p.title, due: p.due, goal: p.goal } : null; }
+    case 'editPhase': {
+      const p = before.phases.find((x) => x.number === a.n), q = after.phases.find((x) => x.number === a.n);
+      return p && q ? { name: 'editPhase', n: a.n, title: p.title, due: p.due, goal: p.goal, base: { title: q.title, due: q.due, goal: q.goal } } : null;
+    }
     // The plan goes back to what it was, checked against what was just saved, so a teammate's later save is never lost.
     case 'setPlan': return before.planDoc?.trim() && after.planDoc !== undefined ? { name: 'setPlan', text: before.planDoc, base: after.planDoc } : null;
     case 'setSettings': return before.settings && after.settings ? { name: 'setSettings', settings: before.settings, base: after.settings } : null;

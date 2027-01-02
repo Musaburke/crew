@@ -1417,3 +1417,19 @@ test('snapshot: the branch name still says whose work it is, for teammates’ fo
   assert.equal(by({ author: { login: 'cy' }, isCrossRepository: true }), 'ana');
   assert.equal(by({ author: { login: 'some-bot' }, isCrossRepository: false }), 'ana', 'only people with push access can make a branch here');
 });
+
+test('a request the local server can’t read ends that request, and the dashboard carries on', async () => {
+  const net = await import('node:net');
+  const s = await start({ repo, token: 'not-used', onIdle: () => {} });
+  const ask = (path, header = '') => new Promise((resolve) => {
+    let got = '';
+    const c = net.connect(s.port, '127.0.0.1');
+    c.on('data', (d) => { got += d; }); c.on('error', () => {}); c.on('close', () => resolve(got.split('\r\n')[0]));
+    c.write(Buffer.from(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\n${header}Connection: close\r\n\r\n`, 'latin1'));
+  });
+  try {
+    assert.match(await ask('//'), / 400 /); // any web page can send this one
+    assert.match(await ask('/api/snapshot', `x-crew-key: ${'é'.repeat(48)}\r\n`), / 400 /);
+    assert.match(await ask('/'), / 200 /);
+  } finally { s.close(); }
+});

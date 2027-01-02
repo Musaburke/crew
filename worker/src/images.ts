@@ -16,6 +16,9 @@ export function sniff(b: Uint8Array): 'image/png' | 'image/jpeg' | 'image/gif' |
   return null;
 }
 
+/** Kept by the repo's GitHub number, so renaming the repo doesn't lose its pictures. "#" can't be in a repo name. */
+export const imageIdKey = (owner: string, repoId: number, id: string) => `${owner}/#${repoId}/${id}`.toLowerCase();
+/** Where images were kept before that: still read, never written. */
 export const imageKey = (repo: { owner: string; name: string }, id: string) => `${repo.owner}/${repo.name}/${id}`.toLowerCase();
 
 /** Bytes an owner already keeps. An image saved before sizes were recorded counts as the largest allowed. */

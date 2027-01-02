@@ -119,6 +119,7 @@ Newest first. One entry per decision: date, who, what, why. Claude adds to this 
 - Viewing needs a sign-in that can see the repo (checked with GitHub, kept 60 s). Uploading needs push access and the crew App on the repo. Type comes from the bytes; no SVG; 5 MB.
 - Hosted dashboard only. Deleting a note does not delete its image yet.
 - One repo owner keeps at most 100 MB (2027-01-02), counted from the size on each key. Anyone can install the App, so the shared 1 GB needs a per-owner cap. Several accounts together can still fill it.
+- Images and live rooms go by the repo's GitHub number, not its name (2027-01-02), so renaming a repo keeps both. Images saved before that are still read under the old name.
 
 ## 2026-12-30: Signing out ends both GitHub tokens
 - **Who:** Musa (overnight run, security pass)

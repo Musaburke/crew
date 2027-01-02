@@ -69,9 +69,17 @@ var GitHubError = class extends Error {
 		this.status = status;
 	}
 };
+/** Refusals that have nothing to do with the person's own access: saying "no write access" would send them the wrong way. */
+function refused(text) {
+	if (/SAML/i.test(text)) return "This organisation uses single sign-on (SAML SSO). Sign in to it on GitHub, then sign in to crew again.";
+	if (/archived/i.test(text)) return "This repo is archived on GitHub, so nothing in it can change.";
+	return null;
+}
 function friendly(status, text) {
 	if (status === 401) return "GitHub sign-in has expired. Ask Claude to sign you in to GitHub again.";
 	if (status === 403 && /rate limit/i.test(text)) return "GitHub says too many requests for now. Try again in a few minutes.";
+	if (status === 410) return "Issues are turned off in this repo, and crew keeps its tasks there. A repo admin can turn them on in the repo’s settings on GitHub.";
+	if (status === 403 && refused(text)) return refused(text);
 	if (status === 403 || status === 404) return "GitHub refused this: your account may not have write access to this repo.";
 	if (status === 422 && /"field":\s*"assignees?"/.test(text)) return "GitHub can only assign people who have access to this repo. Check their GitHub login in crew.json, or invite them to the repo.";
 	if (status === 422) return `GitHub could not save that: ${(/"message":\s*"([^"]+)"/.exec(text)?.[1] || "it did not accept the change").slice(0, 160)}.`;
@@ -116,6 +124,8 @@ function github(token, repo, f = fetch, api = "https://api.github.com") {
 				query,
 				variables
 			});
+			const hidden = out?.data?.repository === null && out.errors?.find((e) => e?.path?.length === 1 && e.path[0] === "repository");
+			if (hidden) throw new GitHubError(...hidden.type === "NOT_FOUND" ? ["You can’t see that repo: it was renamed, deleted or is private, or crew isn’t installed on it.", 404] : [refused(String(hidden.message)) || `GitHub: ${String(hidden.message).slice(0, 160)}`, 403]);
 			if (out?.errors?.length && !out.data) throw new GitHubError(`GitHub: ${String(out.errors[0].message).slice(0, 160)}`);
 			return out.data;
 		},
@@ -1315,7 +1325,8 @@ function setPlanDoc(current, text, actor, ctx, base) {
 	};
 }
 /** A lead renames a phase, moves its deadline or rewrites its goal. Same checks as adding one. */
-function editPhase(phases, n, input, actor, ctx) {
+/** `base` is the phase as the form opened with it, so a teammate's change in between is never overwritten. */
+function editPhase(phases, n, input, actor, ctx, base) {
 	const allowed = can(actor, "editPlan", null, ctx);
 	if (!allowed.ok) return {
 		ok: false,
@@ -1325,6 +1336,10 @@ function editPhase(phases, n, input, actor, ctx) {
 	if (!p) return {
 		ok: false,
 		error: "That phase isn’t there any more."
+	};
+	if (base && (base.title !== p.title || base.due !== p.due || base.goal !== p.goal)) return {
+		ok: false,
+		error: "Someone changed this phase while you were editing. Press Cancel to see their version, then edit again."
 	};
 	const title = cleanTitle(input.title);
 	if (!title) return {
@@ -1864,13 +1879,14 @@ var STATE_LABELS = [
 	"crew:review"
 ];
 var COMMENT = `databaseId body createdAt author { login } editor { login } reactions(content: EYES, first: 20) { nodes { databaseId user { login } } } thumbs: reactions(content: THUMBS_UP, first: 30) { nodes { databaseId user { login } } }`;
+var BROKEN = "This repo’s crew.json can’t be read: it isn’t valid JSON, or its people list is missing.";
 var QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = false) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     viewerPermission
     deleteBranchOnMerge
     collaborators(first: 50) { edges { permission node { login } } }
-    board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } } }
+    board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } early: comments(first: 100) { nodes { databaseId body author { login } } } } }
     defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
     crew: object(expression: "HEAD:crew.json") { ... on Blob { text } }
     plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
@@ -1880,11 +1896,11 @@ var QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = fa
       target { ... on Commit { committedDate } ... on Tag { target { ... on Commit { committedDate } } } }
     } }
     refs(refPrefix: "refs/heads/", first: 100) { nodes { name } }
-    milestones(first: 50, states: [OPEN, CLOSED]) { nodes { number title description dueOn state createdAt } }
+    milestones(first: 100, states: [OPEN, CLOSED]) { nodes { number title description dueOn state createdAt } }
     issues(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
       number title body state createdAt updatedAt closedAt
       author { login }
-      assignees(first: 5) { nodes { login } }
+      assignees(first: 10) { nodes { login } }
       labels(first: 20) { nodes { name } }
       milestone { number }
       thumbs: reactions(content: THUMBS_UP, first: 50) { nodes { databaseId user { login } } }
@@ -2017,6 +2033,13 @@ function adminsOf(r, me) {
 	if (["ADMIN", "MAINTAIN"].includes(r?.viewerPermission)) out.add(lower(me));
 	return out;
 }
+/** GitHub puts null in a list for anything it can't show this person (a deleted or hidden item). Taken out everywhere
+* at once: one null in one old issue's history used to stop the whole board from opening. */
+function withoutHoles(x) {
+	if (Array.isArray(x)) return x.filter((v) => v !== null).map(withoutHoles);
+	if (x && typeof x === "object") return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, withoutHoles(v)]));
+	return x;
+}
 async function readSnapshot(gh, repo, now = Date.now()) {
 	return buildSnapshot(await gh.graphql(QUERY, {
 		owner: repo.owner,
@@ -2024,19 +2047,24 @@ async function readSnapshot(gh, repo, now = Date.now()) {
 		crew: isCrewRepo(repo.owner, repo.name)
 	}), repo, now);
 }
-function buildSnapshot(data, repo, now = Date.now()) {
+function buildSnapshot(given, repo, now = Date.now()) {
+	const data = withoutHoles(given);
 	const r = data.repository;
 	const me = data.viewer.login;
 	const today = (/* @__PURE__ */ new Date(now - new Date(now).getTimezoneOffset() * 6e4)).toISOString().slice(0, 10);
 	const problems = [];
 	const parsed = parseConfig(r.crew?.text);
 	const cfg = parsed && withCollaborators(parsed, r.collaborators);
-	if (!cfg) problems.push("This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.");
+	if (cfg && typeof jsonOf(r.crew?.text)?.mainBranch !== "string" && r.defaultBranchRef?.name) cfg.mainBranch = r.defaultBranchRef.name;
+	const noConfig = cfg ? void 0 : r.crew?.text?.trim() ? BROKEN : "This repo has no crew.json yet, so crew can’t check who may do what.";
+	const readOnly = r.viewerPermission === "READ";
+	if (!cfg) problems.push(noConfig === BROKEN ? `${BROKEN} Nobody shows as a teammate until it is fixed. Ask Claude to fix crew.json.` : "This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.");
 	const inCfg = (l) => Boolean(l && cfg?.people.some((p) => lower(p.github) === lower(l)));
-	const boardIssue = (r.board?.nodes || []).find((i) => inCfg(i.author?.login)) || null;
+	const boardIssue = r.board?.nodes?.[0] || null;
 	const boardComments = boardIssue?.comments?.nodes || [];
+	const standing = [...boardIssue?.early?.nodes || [], ...boardComments];
 	const profileOf = /* @__PURE__ */ new Map();
-	for (const c of boardComments) {
+	for (const c of standing) {
 		const m = readMarker(c.body);
 		if (m?.kind !== "profile" || !inCfg(c.author?.login)) continue;
 		const name = String(m.attrs.name || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 40);
@@ -2047,7 +2075,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		});
 	}
 	const versionOf = /* @__PURE__ */ new Map();
-	for (const c of boardComments) {
+	for (const c of standing) {
 		const m = readMarker(c.body);
 		if (m?.kind === "version" && inCfg(c.author?.login) && parseVersion(m.attrs.v || "")) versionOf.set(lower(c.author.login), {
 			id: String(c.databaseId),
@@ -2061,6 +2089,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	const isTeam = (l) => Boolean(l && team.has(lower(l)));
 	const isLead = (l) => Boolean(l && team.get(lower(l))?.role === "lead");
 	if (cfg && !isTeam(me)) problems.push(`You (${me}) aren't in this repo's crew.json, so you can look but not change anything. Ask a lead to add you.`);
+	else if (cfg && readOnly) problems.push("You can only read this repo on GitHub, so you can look but not change anything. Ask its owner for write access.");
 	const phases = (r.milestones?.nodes || []).map((m) => {
 		const due = m.dueOn ? String(m.dueOn).slice(0, 10) : "";
 		const made = String(m.createdAt || "").slice(0, 10);
@@ -2080,7 +2109,9 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		ideaThumbs: /* @__PURE__ */ new Map(),
 		profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])),
 		versions: versionOf,
-		admins
+		admins,
+		readOnly,
+		...noConfig ? { noConfig } : {}
 	};
 	const prsRaw = r.pullRequests?.nodes || [];
 	const issues = r.issues?.nodes || [];
@@ -2644,7 +2675,7 @@ function runAction(a, b, actor, ctx, confirmed = false) {
 				title: a.title,
 				due: a.due,
 				goal: a.goal
-			}, actor, ctx);
+			}, actor, ctx, a.base);
 			return r.ok ? {
 				...r,
 				value: {
@@ -2843,7 +2874,7 @@ function parseAction(x) {
 				name: "setPlan",
 				text
 			};
-			const base = str(o.base, 4e4);
+			const base = str(o.base, 2e5);
 			return base !== null ? {
 				name: "setPlan",
 				text,
@@ -2920,12 +2951,27 @@ function parseAction(x) {
 		}
 		case "editPhase": {
 			const title = str(o.title, 400), due = date(o.due), goal = str(o.goal ?? "", 1e3);
-			return n !== null && n > 0 && title !== null && typeof due === "string" && goal !== null ? {
+			if (n === null || n <= 0 || title === null || typeof due !== "string" || goal === null) return null;
+			if (o.base === void 0) return {
 				name: "editPhase",
 				n,
 				title,
 				due,
 				goal
+			};
+			const was = o.base || {};
+			const base = {
+				title: str(was.title, 400),
+				due: str(was.due, 10),
+				goal: str(was.goal, 1e5)
+			};
+			return base.title !== null && base.due !== null && base.goal !== null ? {
+				name: "editPhase",
+				n,
+				title,
+				due,
+				goal,
+				base
 			} : null;
 		}
 		case "removePhase": return n !== null && n > 0 ? {
@@ -3106,13 +3152,18 @@ function reverseOf(a, before, after, madeId) {
 			id: madeId
 		} : null;
 		case "editPhase": {
-			const p = before.phases.find((x) => x.number === a.n);
-			return p ? {
+			const p = before.phases.find((x) => x.number === a.n), q = after.phases.find((x) => x.number === a.n);
+			return p && q ? {
 				name: "editPhase",
 				n: a.n,
 				title: p.title,
 				due: p.due,
-				goal: p.goal
+				goal: p.goal,
+				base: {
+					title: q.title,
+					due: q.due,
+					goal: q.goal
+				}
 			} : null;
 		}
 		case "setPlan": return before.planDoc?.trim() && after.planDoc !== void 0 ? {
@@ -3129,6 +3180,7 @@ function reverseOf(a, before, after, madeId) {
 	}
 }
 // ../core/write.ts
+var READ_ONLY = "You can only read this repo on GitHub, so crew can’t save changes for you. Ask its owner for write access.";
 var STATE_LABEL = {
 	doing: "doing",
 	paused: "paused",
@@ -3398,13 +3450,17 @@ async function perform(gh, repo, a, opts = {}) {
 	}
 	if (!raw.config) return {
 		ok: false,
-		error: "This repo has no crew.json yet, so crew can’t check who may do what."
+		error: raw.noConfig
 	};
 	const members = membersOf(raw.config, raw.admins, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])));
 	const me = members.find((m) => m.login.toLowerCase() === snap.me.toLowerCase());
 	if (!me) return {
 		ok: false,
 		error: `You (${snap.me}) aren’t in this repo’s crew.json. Ask a lead to add you.`
+	};
+	if (raw.readOnly) return {
+		ok: false,
+		error: READ_ONLY
 	};
 	const actor = {
 		login: me.login,
@@ -3601,7 +3657,7 @@ async function perform(gh, repo, a, opts = {}) {
 			await gh.rest("DELETE", `milestones/${a.n}`);
 			return done;
 		case "postNote": {
-			const board = await ensureBoard(gh, snap.board);
+			const board = await ensureBoard(gh, repo, snap.board);
 			const note = r.value.notes[0];
 			const text = [note.title, note.text].filter(Boolean).join("\n");
 			const ping = pings(note.to);
@@ -3642,7 +3698,7 @@ async function perform(gh, repo, a, opts = {}) {
 			}
 			return done;
 		case "setProfile": {
-			const board = await ensureBoard(gh, snap.board);
+			const board = await ensureBoard(gh, repo, snap.board);
 			const p = {
 				name: a.display.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim(),
 				colour: a.colour || void 0
@@ -3715,7 +3771,7 @@ async function postOnce(gh, repo, n, opts = {}) {
 	};
 	if (!raw.config) return {
 		ok: false,
-		error: "This repo has no crew.json yet."
+		error: raw.noConfig
 	};
 	const members = membersOf(raw.config, raw.admins, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])));
 	const me = members.find((m) => m.login.toLowerCase() === snap.me.toLowerCase());
@@ -3733,6 +3789,10 @@ async function postOnce(gh, repo, n, opts = {}) {
 		phases: snap.phases,
 		now: new Date(opts.now ?? Date.now()).toISOString(),
 		branches: snap.branches
+	};
+	if (raw.readOnly) return {
+		ok: false,
+		error: READ_ONLY
 	};
 	const text = n.text.replace(/\r\n?/g, "\n").trim();
 	if (n.kind === "handoff") {
@@ -3757,7 +3817,7 @@ async function postOnce(gh, repo, n, opts = {}) {
 				id: last.id
 			};
 		}
-		const board = await ensureBoard(gh, snap.board);
+		const board = await ensureBoard(gh, repo, snap.board);
 		const made = await gh.rest("POST", `issues/${board}/comments`, { body: body(text) });
 		return {
 			ok: true,
@@ -3781,7 +3841,7 @@ async function postOnce(gh, repo, n, opts = {}) {
 		error: r.error || "That note isn’t allowed."
 	};
 	const note = r.value.notes[0];
-	const board = await ensureBoard(gh, snap.board);
+	const board = await ensureBoard(gh, repo, snap.board);
 	const ping = pings(note.to);
 	const made = await gh.rest("POST", `issues/${board}/comments`, { body: `${marker("note", {
 		kind: "note",
@@ -3856,9 +3916,15 @@ function mergeHandoff(older, newer) {
 	};
 	return [newer.split("\n")[0], ...LABELS.filter((l) => out[l]).map((l) => `${l}: ${out[l].slice(0, 600)}`)].join("\n");
 }
-/** The crew board's number, making and pinning it first if the team has none yet. */
-async function ensureBoard(gh, board) {
-	if (board) return board;
+var BOARD = `query Board($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { board: issues(first: 1, labels: ["${BOARD_LABEL}"], states: OPEN) { nodes { number } } } }`;
+/** The crew board's number, making and pinning it first if the team has none yet. GitHub is asked again right before
+* making one: a teammate's first note may have made it since the board was read, and notes on a second one never show. */
+async function ensureBoard(gh, repo, board) {
+	const open = board ?? (await gh.graphql(BOARD, {
+		owner: repo.owner,
+		name: repo.name
+	}))?.repository?.board?.nodes?.[0]?.number;
+	if (open) return open;
 	const made = await gh.rest("POST", "issues", {
 		title: "crew board",
 		labels: [BOARD_LABEL],

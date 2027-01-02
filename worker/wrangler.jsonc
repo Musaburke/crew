@@ -19,7 +19,8 @@
     "GITHUB_APP_SLUG": "crew-dashboard"
   },
   "ratelimits": [
-    { "name": "AUTH_LIMIT", "namespace_id": "4101", "simple": { "limit": 20, "period": 60 } },
+    // Per address, and one sign-in is two requests: 20 stopped the 11th person in a class. 120 is 60 sign-ins a minute.
+    { "name": "AUTH_LIMIT", "namespace_id": "4101", "simple": { "limit": 120, "period": 60 } },
     { "name": "API_LIMIT", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } },
     { "name": "REPORT_LIMIT", "namespace_id": "4103", "simple": { "limit": 3, "period": 60 } },
     { "name": "UPLOAD_LIMIT", "namespace_id": "4104", "simple": { "limit": 10, "period": 60 } }

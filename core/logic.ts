@@ -700,11 +700,13 @@ export function setPlanDoc(current: string, text: unknown, actor: Actor, ctx: Ct
 // ---------- phases ----------
 export const GOAL_MAX = 280;
 /** A lead renames a phase, moves its deadline or rewrites its goal. Same checks as adding one. */
-export function editPhase(phases: Phase[], n: number, input: { title: unknown; due: unknown; goal: unknown }, actor: Actor, ctx: Ctx): Change<Phase[]> {
+/** `base` is the phase as the form opened with it, so a teammate's change in between is never overwritten. */
+export function editPhase(phases: Phase[], n: number, input: { title: unknown; due: unknown; goal: unknown }, actor: Actor, ctx: Ctx, base?: { title: string; due: string; goal: string }): Change<Phase[]> {
   const allowed = can(actor, 'editPlan', null, ctx);
   if (!allowed.ok) return { ok: false, error: allowed.reason };
   const p = phases.find((x) => x.number === n);
   if (!p) return { ok: false, error: 'That phase isn’t there any more.' };
+  if (base && (base.title !== p.title || base.due !== p.due || base.goal !== p.goal)) return { ok: false, error: 'Someone changed this phase while you were editing. Press Cancel to see their version, then edit again.' };
   const title = cleanTitle(input.title);
   if (!title) return { ok: false, error: 'Give the phase a name.' };
   if (title.length > TITLE_MAX) return { ok: false, error: `Keep the name under ${TITLE_MAX} characters.` };
