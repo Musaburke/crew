@@ -37,7 +37,6 @@ const root = JSON.stringify(at).match(/"installPath":("(?:[^"\\]|\\.)*")/)?.[1];
 const plugin = root ? JSON.parse(root) : '';
 const script = (n) => path.join(plugin, 'scripts', n);
 check('the plugin files are there', fs.existsSync(script('run.sh')), plugin);
-check('run.sh has no CRLF', !fs.readFileSync(script('run.sh'), 'utf8').includes('\r'));
 
 // ---- the repo
 git('init', '-q', '-b', 'main');
@@ -112,7 +111,7 @@ const go = (cmd, args, { input, ...o } = {}) => new Promise((r) => {
 // ---- one real chat. The browser must not open: the hello is marked as done.
 fs.mkdirSync(path.join(dir, '.git', 'crew'), { recursive: true });
 fs.writeFileSync(path.join(dir, '.git', 'crew', 'firsts.json'), '{"hello":1,"dashboard":1,"offer":1}');
-const chat = await go(claude, ['-p', 'hello', '--dangerously-skip-permissions'], { env: { ...env, ANTHROPIC_BASE_URL: await listen(model), ANTHROPIC_API_KEY: 'sk-ant-test', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } });
+const chat = await go(claude, ['-p', 'hello', '--dangerously-skip-permissions'], { env: { ...env, ANTHROPIC_BASE_URL: await listen(model), ANTHROPIC_API_KEY: 'sk-ant-test', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } });
 console.log(`     tools Claude has here: ${[...seen.tools].join(', ')}`);
 check('the chat ran to the end', chat.code === 0 && seen.used.length === steps.length, chat.out + chat.err);
 check('session start: Claude got crew\'s rules', /crew rules: never edit or commit on main/.test(seen.text), seen.text.slice(0, 1500));

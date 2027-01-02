@@ -39,20 +39,24 @@ jobs:
       - name: README line in PowerShell 7
         if: always() && runner.os == 'Windows'
         shell: pwsh
-        run: claude plugin marketplace add Musaburke/crew; claude plugin install crew@crew
+        run: |
+          claude plugin marketplace add Musaburke/crew
+          claude plugin install crew@crew
       - name: README line in Windows PowerShell 5
         if: always() && runner.os == 'Windows'
         shell: powershell
-        run: claude plugin marketplace add Musaburke/crew; claude plugin install crew@crew
+        run: |
+          claude plugin marketplace add Musaburke/crew
+          claude plugin install crew@crew
       - name: README line in cmd
         if: always() && runner.os == 'Windows'
-        continue-on-error: true
         shell: cmd
         run: |
           claude plugin uninstall crew@crew
           claude plugin marketplace remove crew
-          claude plugin marketplace add Musaburke/crew; claude plugin install crew@crew
-          claude plugin list
+          claude plugin marketplace add Musaburke/crew
+          claude plugin install crew@crew
+          claude plugin list | findstr crew@crew
       - name: No Node on the computer
         if: always()
         shell: bash

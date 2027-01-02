@@ -565,11 +565,23 @@ function worktreeOf(input, start, home) {
   return there && there !== home && commonDir(there) === commonDir(home) ? there : home;
 }
 
+/** A command from Claude Code's PowerShell tool (Windows), written the way the checks above read a shell: backslashes
+ * are folders there, a backtick is the escape, and the file cmdlets are the same acts as tee, rm, cp and mv. */
+export function fromPowerShell(cmd) {
+  const same = { 'set-content': 'tee', 'add-content': 'tee', 'out-file': 'tee', 'tee-object': 'tee', 'new-item': 'touch', ni: 'touch', 'remove-item': 'rm', del: 'rm', 'copy-item': 'cp', copy: 'cp', 'move-item': 'mv', move: 'mv' };
+  return String(cmd || '')
+    .replace(/`\r?\n/g, ' ').replace(/`/g, '').replace(/\\/g, '/')
+    .replace(/(\d|\*)?>>?\s*\$null\b/gi, '')
+    .replace(/(^|[\s;|&({])([a-z]+(?:-[a-z]+)?)(?=\s)/gi, (m, before, w) => (same[w.toLowerCase()] ? before + same[w.toLowerCase()] : m))
+    .replace(/\s-(Value|ItemType|Encoding|InputObject|Filter|ErrorAction|EA)\s+("[^"]*"|'[^']*'|[^\s;|&]+)/gi, '');
+}
+
 async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   let input;
   try { input = JSON.parse(raw); } catch { return; }
+  if (input.tool_name === 'PowerShell') input = { ...input, tool_name: 'Bash', tool_input: { ...input.tool_input, command: fromPowerShell(input.tool_input?.command) } };
   const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const home = repoRoot(start);
   let out = null;

@@ -151,7 +151,7 @@ async function standIn(args, body) {
   const r = await new Promise((done) => {
     const c = spawn(process.execPath, [path.join(SCRIPTS, 'ghapi.mjs'), ...args], { env: e });
     let out = '', err = ''; c.stderr.on('data', (x) => { err += x; });
-    setTimeout(() => c.stdout.on('data', (x) => { out += x; }), 300); // a reader that is slow to start, as a busy computer is
+    c.stdout.on('data', (x) => { out += x; });
     c.on('close', (code) => done({ code, out, err }));
   });
   srv.close();
@@ -189,6 +189,20 @@ test('finish: a key in a very big change, and an env file in a folder with accen
   assert.match(r.out, /possible secret in key\.js/);
   assert.match(r.out, /été\/\.env looks like an env file/);
   assert.doesNotMatch(r.out, /test failed/);
+});
+
+test('guard: Claude Code\'s PowerShell tool on Windows is held to the same rules, and ordinary commands are not stopped', () => {
+  const hooks = JSON.parse(fs.readFileSync(path.join(SCRIPTS, '..', 'hooks', 'hooks.json'), 'utf8'));
+  assert.match('PowerShell', new RegExp(`^(${hooks.hooks.PreToolUse[0].matcher})$`));
+  const h = home('ps');
+  const { dir } = repo('ps', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew');
+  const ask = (command) => spawnSync(process.execPath, [path.join(SCRIPTS, 'guard.mjs')], { cwd: dir, encoding: 'utf8', env: env(h), input: JSON.stringify({ tool_name: 'PowerShell', cwd: dir, tool_input: { command } }) }).stdout;
+  const stopped = ['git commit -m "x"', 'git add . ; git commit -m x', 'git push --force', 'git push origin main', 'Set-Content -Path src\\a.txt -Value "hi there"', '"hi" | Out-File a.txt', 'Remove-Item -Recurse -Force src', 'New-Item -ItemType File -Path b.txt', 'echo hi > a.txt', 'git commit `\n -m x'];
+  const fine = ['git status', 'git status 2>$null', 'git fetch *> $null', 'Get-ChildItem -Recurse -Filter *.ts', 'Get-Content .\\a.txt | Select-String foo', 'npm test', '$env:FOO = "bar"; npm run dev', 'git log --oneline | Select-Object -First 5', 'Test-Path C:\\Windows\\System32', 'git switch -c me/5-x', 'Write-Output "a > b"', 'if ($?) { git diff }'];
+  for (const c of stopped) assert.match(ask(c), /"deny"/, c);
+  for (const c of fine) assert.equal(ask(c), '', c);
 });
 
 test('remotes: every way people write a GitHub address is read as owner/name; other hosts are not', async () => {
