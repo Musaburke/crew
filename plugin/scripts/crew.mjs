@@ -1712,7 +1712,9 @@ function readPr(n, fields) {
 /** Why an issue or pull request could not be read, and what to do. */
 function cantRead(r, what) {
   const { login, why } = askLogin();
-  return `Could not read ${what}. ${!login ? why : noAccess(r, login) || `Check the number: it may not be in ${repoName(r) || 'this repo'}.`}`;
+  // GitHub counts issues and pull requests (GraphQL) apart from the rest, so "who am I" can still answer.
+  const busy = login && /rate limit/i.test(sh('gh', ['api', 'graphql', '-f', 'query={ viewer { login } }'], r, 15000).err);
+  return `Could not read ${what}. ${!login ? why : busy ? 'GitHub is refusing requests for now (too many this hour). It clears within the hour: try again then.' : noAccess(r, login) || `Check the number: it may not be in ${repoName(r) || 'this repo'}.`}`;
 }
 
 /** git refuses to commit without a name and email. What to run, with this person's own GitHub name filled in, or ''. */

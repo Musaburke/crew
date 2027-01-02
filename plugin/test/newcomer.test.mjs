@@ -634,3 +634,21 @@ test('pause and finish: a push GitHub did not take says what to do, and that the
   g(dir, h, 'remote', 'set-url', 'origin', 'https://github.com.invalid/acme/pushno.git');
   assert.match(crew(dir, h, ['pause']).out, /could not reach GitHub.*safe on this computer/is);
 });
+
+test('start: too many requests is said as that, not "check the number"', { skip }, () => {
+  const h = home('busy'), { dir } = repo('busy', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q');
+  // GitHub counts GraphQL (issues, pull requests) apart from the rest, so "who am I" still answers.
+  const err = 'GraphQL: API rate limit already exceeded for user ID 1.';
+  const busy = crew(dir, h, ['start', '5'], [{ match: 'issue view', code: 1, err }, { match: 'api graphql', code: 1, err }]);
+  assert.match(busy.out, /too many this hour/);
+  assert.doesNotMatch(busy.out, /Check the number/);
+  assert.match(crew(dir, h, ['start', '5'], [{ match: 'issue view', code: 1, err: 'Could not resolve to an issue' }]).out, /Check the number/);
+});
+
+test('without gh: a review that is only a comment works as gh writes it', async () => {
+  const r = await helper(['pr', 'review', '9', '--comment', '--body', 'Nice'], () => ({}));
+  assert.equal(r.error, '');
+  assert.deepEqual(r.sent.at(-1), { method: 'POST', url: 'repos/acme/w/pulls/9/reviews', body: { event: 'COMMENT', body: 'Nice' } });
+});

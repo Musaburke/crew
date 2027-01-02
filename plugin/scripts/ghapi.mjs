@@ -215,6 +215,8 @@ async function api(pos, o, gh) {
 }
 
 export async function ghapi(args, { token, f = fetch, cwd = process.cwd() } = {}) {
+  // --comment carries text for pr close, and none for pr review.
+  if (args[0] === 'pr' && args[1] === 'review') args = args.map((a) => (a === '--comment' ? '--comment-only' : a));
   const { pos, opts } = parseArgs(args);
   const o = pos[0] === 'api' ? opts : Object.fromEntries(Object.entries(opts).map(([k, v]) => [SHORT[k] || k, v]));
   if (o['body-file']) o.body = fs.readFileSync(o['body-file'] === '-' ? 0 : o['body-file'], 'utf8');
