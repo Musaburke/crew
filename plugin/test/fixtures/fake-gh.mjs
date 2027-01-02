@@ -9,7 +9,10 @@ const args = process.argv.slice(2);
 const line = args.join(' ');
 fs.appendFileSync(fx.log, `${JSON.stringify(args)}\n`);
 const i = (fx.routes || []).findIndex((r) => line.startsWith(r.match));
-if (i < 0) process.exit(0);
+if (i < 0) {
+  if (/^(pr|issue) list /.test(line) && !/ (-q|--jq) /.test(line)) process.stdout.write('[]'); // as gh does when there are none
+  process.exit(0);
+}
 const r = fx.routes[i];
 let out = r.out;
 if (r.outs) {

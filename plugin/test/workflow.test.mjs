@@ -527,7 +527,7 @@ test('plan: "after" links tasks on GitHub; a wrong title or a loop creates nothi
   g(r, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
   const file = path.join(tmp, 'plan-after.json');
   const plan = (tasks) => { fs.writeFileSync(file, JSON.stringify({ phases: [{ title: 'One', due: '2027-01-10', tasks }] })); return crew(r, ['plan', '--file', file], [
-    { match: 'api repos/o/r/milestones?', out: [{ title: 'One' }] }, { match: 'issue list', out: [{ number: 3, title: 'Design' }] },
+    { match: 'api repos/o/r/milestones?', out: [{ title: 'One' }] }, { match: 'api repos/o/r/issues?', out: [{ number: 3, title: 'Design', state: 'open' }] },
     { match: 'issue create --title Results', out: 'https://github.com/o/r/issues/11' }, { match: 'issue create --title Form', out: 'https://github.com/o/r/issues/12' },
     { match: 'api repos/o/r/issues/12 --jq', out: '9012' }, { match: 'api repos/o/r/issues/3 --jq', out: '9003' }]); };
   const ok = plan([{ title: 'Results', after: ['form', 'Design'] }, { title: 'Form' }]);

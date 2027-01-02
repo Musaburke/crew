@@ -493,3 +493,51 @@ test('merge and finish: GitHub refusing to answer is not "no pull request"', { s
   }
   assert.match(crew(dir, h, ['finish'], [{ match: 'pr view', code: 1, err: 'no pull requests found for branch "me/5-x"' }]).out, /crew gh pr create --base main --head me\/5-x/);
 });
+
+test('plan: a finished task is not made again, a closed phase opens, an impossible date or a refused read creates nothing', { skip }, () => {
+  const h = home('plan'), { dir } = repo('plan', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q');
+  const file = path.join(tmp, 'plan-new.json'), doc = path.join(tmp, 'plan-new.md');
+  fs.writeFileSync(doc, '# Plan');
+  const plan = (phases, routes) => { fs.writeFileSync(file, typeof phases === 'string' ? phases : JSON.stringify({ phases })); return crew(dir, h, ['plan', '--file', file, '--doc', doc], routes); };
+  const phase = { title: 'One', due: '2027-03-01', tasks: [{ title: 'Form' }, { title: 'Results', after: ['Form'] }, { title: 'Dropped' }] };
+  const closed = (number, title, more) => ({ number, title, state: 'closed', milestone: { title: 'One' }, ...more });
+  const there = [
+    { match: 'api repos/acme/plan/milestones?', out: [{ number: 4, title: 'One', state: 'closed' }] },
+    { match: 'api repos/acme/plan/issues?', out: [closed(3, 'Form', { state_reason: 'completed' }), closed(2, 'Dropped', { state_reason: 'not_planned' }), { number: 9, title: 'Results', state: 'open', pull_request: {} }] },
+    { match: 'issue create --title Results', out: 'https://github.com/acme/plan/issues/11' }, { match: 'issue create', out: 'https://github.com/acme/plan/issues/12' },
+    { match: 'api repos/acme/plan/issues/3 --jq', out: '9003' },
+  ];
+  const r = plan([phase], there);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /Form \(already done\)/);
+  assert.match(r.out, /#11 Results waits for #3 Form/);
+  assert.match(r.out, /was closed, open again/);
+  assert.doesNotMatch(r.calls, /"--title","Form"/);
+  assert.match(r.calls, /"--title","Dropped"/);
+  assert.match(r.calls, /"PATCH","repos\/acme\/plan\/milestones\/4","-f","state=open"/);
+  const nothing = (x, why) => { assert.notEqual(x.code, 0); assert.match(x.out, why); assert.doesNotMatch(x.calls, /"create"|"POST"|"PUT"|"PATCH"/); };
+  nothing(plan([{ ...phase, due: '2027-02-31' }], there), /real day/);
+  nothing(plan('{"phases":[', there), /not valid JSON/);
+  const busy = { code: 1, err: 'HTTP 403: API rate limit exceeded' };
+  nothing(plan([phase], [{ match: 'api repos/acme/plan/milestones?', ...busy }]), /Could not read the phases and tasks/);
+  nothing(plan([phase], [there[0], { match: 'api repos/acme/plan/issues?', ...busy }]), /Could not read the phases and tasks/);
+  nothing(crew(dir, h, ['plan', '--file', path.join(tmp, 'none.json')]), /There is no file/);
+});
+
+test('start and merge: pull requests that could not be read are not "none"', { skip }, () => {
+  const h = home('unread'), { dir } = repo('unread', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }, { name: 'Ann', github: 'ann' }], review: 'off' }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q');
+  const down = { match: 'pr list', code: 1, err: 'HTTP 502: Bad Gateway' };
+  const s = crew(dir, h, ['start', '5'], [{ match: 'issue view 5', out: { number: 5, title: 'X', body: '', assignees: [], labels: [], state: 'OPEN' } }, down]);
+  assert.notEqual(s.code, 0);
+  assert.match(s.out, /Could not read the open pull requests/);
+  assert.equal(g(dir, h, 'branch', '--show-current'), 'main');
+  g(dir, h, 'switch', '-qc', 'me/5-x');
+  const m = crew(dir, h, ['merge'], [{ match: 'pr view', out: { number: 6, title: 'X', url: 'u', author: { login: 'me' }, reviews: [], statusCheckRollup: [], state: 'OPEN', headRefName: 'me/5-x', body: 'Closes #5', mergeable: 'MERGEABLE' } }, down]);
+  assert.notEqual(m.code, 0);
+  assert.match(m.out, /Not merged: could not check/);
+  assert.doesNotMatch(m.calls, /"pr","merge"/);
+});

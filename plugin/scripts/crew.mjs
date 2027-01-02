@@ -134,7 +134,7 @@ const commands = {
       say(`- #${n} was an idea: it is a task now.`);
     }
     // Who holds it: the owner of its open PR (crew opens one at the start), else the assignees.
-    const openPrs = ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author', '--limit', '100'], root) || [];
+    const openPrs = ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author', '--limit', '100'], root) || fail(`Could not read the open pull requests, so crew can't tell whether someone has #${n} already. Nothing was changed. ${askLogin().why || 'Try again in a minute.'}`);
     // A stranger's pull request (public repos) never holds a task.
     const pr0 = openPrs.find((p) => issueOfPr(p) === n && (isTeam(cfg, ownerOf(cfg, p)) || ownerOf(cfg, p) === me));
     // With helpers, the owner is written in the issue (crew:with), the way the dashboard reads it; else the first assignee.
@@ -385,8 +385,8 @@ const commands = {
     if (pr.mergeable === 'CONFLICTING') fail(`PR #${pr.number} ${pr.title} conflicts with ${cfg.mainBranch}. Catch up with it first (the finish skill does this), then merge.`);
     // A teammate's PR built on this branch: deleting the branch would pull the ground from under it. Stop and say
     // whose; with --keep-branch it merges and leaves the branch, so their PR is untouched.
-    const dependents = (ghJson(['pr', 'list', '--state', 'open', '--base', pr.headRefName, '--json', 'number,title,author'], root) || []);
     const keepBranch = flag('keep-branch');
+    const dependents = ghJson(['pr', 'list', '--state', 'open', '--base', pr.headRefName, '--json', 'number,title,author'], root) || (keepBranch ? [] : fail(`Not merged: could not check whether someone's pull request builds on your branch, which the merge deletes. ${askLogin().why || 'Try again in a minute.'}`));
     if (dependents.length && !keepBranch) fail(dependentWarning(cfg, pr, dependents), 10);
     if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
     const unreviewed = approval !== 'APPROVED' && !solo;
@@ -766,23 +766,25 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const file = opt('file'), doc = opt('doc');
     if (!file && !doc) fail('Usage: crew plan --file plan.json [--doc plan.md]');
     if (!isLead(root)) fail('Only a lead can change the plan (phases and other people\'s tasks). Tell a lead what you would add, or write a note: crew note "<idea>" --to all.');
-    const docLine = doc ? savePlanDoc(root, cfg.mainBranch, fs.readFileSync(doc, 'utf8')) : '';
-    if (!file) return say(docLine);
+    for (const x of [file, doc]) if (x && !fs.existsSync(x)) fail(`There is no file ${x}. Nothing was created.`);
+    const saveDoc = () => savePlanDoc(root, cfg.mainBranch, fs.readFileSync(doc, 'utf8'));
+    if (!file) return say(saveDoc());
     const p = parseJson(fs.readFileSync(file, 'utf8'));
-    if (!p || !Array.isArray(p.phases) || !p.phases.length) fail('The plan file needs a "phases" list.');
+    if (!p) fail(`${file} is not valid JSON. Nothing was created.`);
+    if ( !Array.isArray(p.phases) || !p.phases.length) fail('The plan file needs a "phases" list.');
     const repo = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
-    const me = myLogin(root);
     const team = new Set(cfg.people.map((x) => String(x.github).toLowerCase()));
-    const date = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+    // A real day: GitHub turns 31 February into 3 March without a word.
+    const date = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d)) && new Date(d).toISOString().startsWith(d);
     const problems = [];
     p.phases.forEach((ph, i) => {
       if (!ph.title) problems.push(`Phase ${i + 1} has no title.`);
-      if (!date(ph.due)) problems.push(`Phase "${ph.title}" needs a deadline as YYYY-MM-DD.`);
+      if (!date(ph.due)) problems.push(`Phase "${ph.title}" needs a deadline that is a real day, as YYYY-MM-DD.`);
       for (const t of ph.tasks || []) {
         if (!t.title) problems.push(`A task in "${ph.title}" has no title.`);
         if (t.assignee && !team.has(String(t.assignee).toLowerCase())) problems.push(`"${t.title}": ${t.assignee} isn't in crew.json.`);
         if (t.after !== undefined && (!Array.isArray(t.after) || t.after.some((x) => typeof x !== 'string'))) problems.push(`"${t.title}": "after" must be a list of task titles.`);
-        if (t.due && !date(t.due)) problems.push(`"${t.title}": the date must be YYYY-MM-DD.`);
+        if (t.due && !date(t.due)) problems.push(`"${t.title}": the date must be a real day, as YYYY-MM-DD.`);
       }
     });
     // "after": the tasks this one waits for, by title. Each must be in this plan or already open.
@@ -793,9 +795,14 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const loops = (t, seen = []) => (seen.includes(t) ? t === seen[0] : [].concat(t.after || []).some((x) => inPlan.has(key(x)) && loops(inPlan.get(key(x)), [...seen, t])));
     for (const t of links) if (loops(t)) problems.push(`"${t.title}" waits for itself, through its "after" list.`);
     if (problems.length) fail(`Nothing was created. Fix these first:\n- ${problems.join('\n- ')}`);
-    const milestones = parseJson(run('gh', ['api', `repos/${repo}/milestones?state=all&per_page=100`], { cwd: root, timeout: 20000 })) || [];
-    const openIssues = parseJson(run('gh', ['issue', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title'], { cwd: root, timeout: 20000 })) || [];
-    const numberOf = new Map(openIssues.map((x) => [key(x.title), x.number]));
+    const milestones = parseJson(run('gh', ['api', `repos/${repo}/milestones?state=all&per_page=100`], { cwd: root, timeout: 20000 }));
+    const issues = milestones && allIssues(repo);
+    // Not knowing what is there is not the same as nothing there: going on would make everything twice.
+    if (!issues) fail(`Could not read the phases and tasks already on GitHub, so nothing was created. ${askLogin().why || 'Try again in a minute.'}`);
+    // A task counts as there when it is open, or was already finished in this same phase.
+    const there = (t, ph) => issues.find((x) => key(x.title) === key(t.title) && (x.state === 'open' || (x.state_reason !== 'not_planned' && key(x.milestone?.title) === key(ph.title))));
+    const numberOf = new Map(issues.filter((x) => x.state === 'open').map((x) => [key(x.title), x.number]));
+    for (const ph of p.phases) for (const t of ph.tasks || []) { const x = there(t, ph); if (x && !numberOf.has(key(t.title))) numberOf.set(key(t.title), x.number); }
     const lost = links.flatMap((t) => t.after.filter((x) => !inPlan.has(key(x)) && !numberOf.has(key(x))).map((x) => `"${t.title}" waits for "${x}", which is not in this plan or among the open issues.`));
     if (lost.length) fail(`Nothing was created. Fix these first:\n- ${lost.join('\n- ')}`);
     const made = { phases: 0, tasks: 0, reused: 0 };
@@ -807,10 +814,19 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
         m = parseJson(r.out);
         if (!r.ok || !m) fail(`Stopped: GitHub refused the phase "${ph.title}". ${r.err.split('\n')[0]}\n${lines.join('\n')}`);
         made.phases++;
+        milestones.push(m);
       } else made.reused++;
-      lines.push(`${ph.title} (deadline ${ph.due})`);
+      // A finished phase that gets a new task is open again: gh can't add to a closed one, and the board would hide it.
+      const reopen = m.state === 'closed' && (ph.tasks || []).some((t) => !there(t, ph));
+      if (reopen) {
+        const r = sh('gh', ['api', '-X', 'PATCH', `repos/${repo}/milestones/${m.number}`, '-f', 'state=open'], root);
+        if (!r.ok) fail(`Stopped: the phase "${ph.title}" is closed and could not be opened again. ${r.err.split('\n')[0]}\n${lines.join('\n')}`);
+        m.state = 'open';
+      }
+      lines.push(`${ph.title} (deadline ${ph.due})${reopen ? ' (was closed, open again)' : ''}`);
       for (const t of ph.tasks || []) {
-        if (openIssues.some((x) => x.title.toLowerCase() === String(t.title).toLowerCase())) { made.reused++; lines.push(`  - ${t.title} (already there)`); continue; }
+        const old = there(t, ph);
+        if (old) { made.reused++; lines.push(`  - ${t.title} (already ${old.state === 'open' ? 'there' : 'done'})`); continue; }
         const body = `${t.due ? `<!-- crew:due ${t.due} -->\n` : ''}${t.body || ''}`;
         const args = ['issue', 'create', '--title', t.title, '--body', body, '--milestone', m.title];
         if (t.assignee) args.push('--assignee', t.assignee);
@@ -821,7 +837,6 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
         lines.push(`  - #${r.out.split('/').pop()} ${t.title}${t.assignee ? ` (${nameOf(cfg, t.assignee)})` : ''}`);
       }
     }
-    void me;
     // GitHub's own "blocked by" links, once every task has its number. It wants the blocker's id, not its number.
     for (const t of links) for (const x of t.after) {
       const a = numberOf.get(key(t.title)), b = numberOf.get(key(x));
@@ -829,6 +844,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
       const r = /^\d+$/.test(id || '') ? sh('gh', ['api', '-X', 'POST', `repos/${repo}/issues/${a}/dependencies/blocked_by`, '-F', `issue_id=${id}`], root) : { ok: false, err: 'could not read the task it waits for' };
       lines.push(r.ok || /already/i.test(r.err) ? `  #${a} ${t.title} waits for #${b} ${x}` : `  "${t.title}" could not be linked to "${x}": ${r.err.split('\n')[0]}`);
     }
+    const docLine = doc ? saveDoc() : '';
     say(`Created ${made.phases} phase${made.phases === 1 ? '' : 's'} and ${made.tasks} task${made.tasks === 1 ? '' : 's'}${made.reused ? ` (${made.reused} already there, kept)` : ''}. They show in the dashboard within 30 seconds.\n${lines.join('\n')}${docLine ? `\n${docLine}` : ''}`);
   },
 
@@ -1333,6 +1349,18 @@ export function raceLoser(prs, n, me, cfg) {
   const first = forIssue[0];
   if (!first || same(ownerOf(cfg, first), me)) return null;
   return forIssue.some((p) => same(ownerOf(cfg, p), me)) ? { number: first.number, owner: ownerOf(cfg, first) } : null;
+}
+
+/** Every issue in the repo, open and closed (newest 2,000), or null when GitHub did not answer. */
+function allIssues(repo) {
+  const all = [];
+  for (let page = 1; page <= 20; page++) {
+    const l = parseJson(run('gh', ['api', `repos/${repo}/issues?state=all&per_page=100&page=${page}`], { cwd: root, timeout: 20000 }));
+    if (!Array.isArray(l)) return null;
+    all.push(...l.filter((x) => !x.pull_request));
+    if (l.length < 100) break;
+  }
+  return all;
 }
 
 /** The written plan (docs/plan.md) saved on main as one commit through GitHub, the same way the dashboard saves it.
