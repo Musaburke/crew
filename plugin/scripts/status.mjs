@@ -269,7 +269,7 @@ export async function collect(root, { fetch = true } = {}) {
   status.mainChecks = await mainChecksFor(root, status.repo, main);
   status.mainSha = git(['rev-parse', '--short', `origin/${main}`], { cwd: root }) || '';
   status.unread = (unread || []).map((u) => ({ ...u, from: nameOf(cfg, u.from) }));
-  if (!prs) status.problems.push('Could not read pull requests from GitHub (offline, or no access).');
+  if (!prs) status.problems.push('Could not read pull requests from GitHub (offline, or no access): crew doctor says which.');
   if ((prs || []).length >= LIMIT) status.problems.push(`Showing the ${LIMIT} most recent open pull requests only.`);
 
   const staleMs = cfg.staleDays * 86400000;

@@ -369,3 +369,33 @@ test('report: folder names with spaces, other drives and other repos do not get 
   const plain = 'crew status failed: see https://github.com/Musaburke/crew/issues/5, src/lib.mjs:10 and docs/notes.md, 50/50';
   assert.equal(scrub(plain, { home: '/Users/me' }), plain);
 });
+
+test('an account that cannot see the repo is told about the invite and the other account; doctor never prints a token', { skip }, () => {
+  const h = home('noaccess');
+  const { dir } = repo('noaccess', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q');
+  const gone = [{ match: 'issue view', code: 1, err: 'GraphQL: Could not resolve to a Repository' }, { match: 'api repos/acme/noaccess', code: 1, err: 'gh: Not Found (HTTP 404)' }];
+  for (const args of [['start', '5'], ['doctor']]) {
+    const r = crew(dir, h, args, gone);
+    assert.match(r.out, /me can't see acme\/noaccess on GitHub[\s\S]*noaccess\/invitations[\s\S]*gh auth switch/, args[0]);
+  }
+  const typo = crew(dir, h, ['start', '999'], [{ match: 'issue view', code: 1 }]);
+  assert.match(typo.out, /Could not read issue #999\. Check the number: it may not be in acme\/noaccess/);
+  g(dir, h, 'remote', 'set-url', 'origin', 'https://me:ghp_notarealtoken@github.com/acme/noaccess.git');
+  const d = crew(dir, h, ['doctor']);
+  assert.match(d.out, /GitHub remote: https:\/\/github\.com\/acme\/noaccess\.git/);
+  assert.doesNotMatch(d.out, /notarealtoken/);
+});
+
+test('push: git signed in as another account ("Repository not found") falls back to crew\'s sign-in', { skip }, async () => {
+  const h = home('otheracct');
+  const { dir } = repo('otheracct', h);
+  const srv = http.createServer((q, s) => { s.writeHead(404, { 'content-type': 'text/plain' }); s.end('Repository not found.'); }).listen(0, '127.0.0.1');
+  await new Promise((r) => srv.on('listening', r));
+  g(dir, h, 'remote', 'set-url', 'origin', `http://127.0.0.1:${srv.address().port}/acme/otheracct.git`);
+  const js = `import(${JSON.stringify(new URL('../scripts/crew.mjs', import.meta.url).href)}).then((m) => { m.pushReady(${JSON.stringify(dir)}); })`;
+  await new Promise((r) => spawn(process.execPath, ['--input-type=module', '-e', js], { cwd: dir, env: env(h), stdio: 'ignore' }).on('close', r));
+  srv.close();
+  assert.match(g(dir, h, 'config', '--local', '--get-all', 'credential.https://github.com.helper'), /crew\.mjs" credential/);
+});

@@ -67,7 +67,7 @@ const commands = {
     const n = Number(pos[0]);
     if (!n) fail('Usage: crew clash <issue number>');
     const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root);
-    if (!issue) fail(`Could not read issue #${n}.`);
+    if (!issue) fail(cantRead(root, `issue #${n}`));
     const s = await collect(root, { fetch: true });
     const planned = plannedFiles(issue.body);
     const areaLabel = issue.labels.map((l) => l.name).find((l) => l.startsWith('area:'))?.slice(5);
@@ -109,7 +109,7 @@ const commands = {
     const busy = !apart && !flag('same-folder') && chat ? chatsHere(root).find((c) => c.id !== chat && c.root === root && !c.tasks?.some((x) => x.number === n)) : null; // the same task: the claim below says so
     if (busy) fail(`Another of your chats is working in this folder on ${busy.branch || 'no branch'} (${Object.keys(busy.files).length ? `last edit ${relativeTime(busy.at)}: ${Object.keys(busy.files).slice(0, 3).join(', ')}` : `last active ${relativeTime(busy.at)}, task ${busy.tasks.map((x) => `#${x.number}`).join(', ')}`}). Starting #${n} here would switch the branch under it.\nRun start ${n} --worktree to give this task a folder of its own. If that chat is finished, run it again with --same-folder.`, 3);
     let carried = false;
-    const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root) || fail(`Could not read issue #${n}.`);
+    const issue = ghJson(['issue', 'view', String(n), '--json', 'number,title,body,assignees,labels,state'], root) || fail(cantRead(root, `issue #${n}`));
     if (issue.state !== 'OPEN') fail(`#${n} is ${issue.state.toLowerCase()}.`);
     // Solo: GitHub sees one person, so the claim between their chats is made here, before anything changes.
     // Without a chat id (a plain terminal) every start counts as someone else, so two of them never share a task.
@@ -668,7 +668,9 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     ok(Boolean(root), 'Inside a git repo', 'cd into your project folder');
     if (root) {
       const remote = git(['remote', 'get-url', 'origin'], { cwd: root });
-      ok(Boolean(remote), `GitHub remote${remote ? `: ${remote}` : ''}`, 'git remote add origin <url>');
+      ok(Boolean(remote), `GitHub remote${remote ? `: ${remote.replace(/\/\/[^@/]*@/, '//')}` : ''}`, 'git remote add origin <url>'); // an address can hold a token: never print it
+      const hidden = me && noAccess(root, me);
+      if (hidden) ok(false, hidden);
       const cfg = loadConfig(root);
       ok(cfg && !cfg.error, cfg?.error || (cfg ? 'crew.json found' : 'crew.json missing'), 'Run /crew:setup');
       if (cfg && !cfg.error) {
@@ -1001,7 +1003,7 @@ Every team's crew updates within the hour, and the hosted dashboard deploys from
     const event = parseJson(process.env.GITHUB_EVENT_PATH ? fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8') : null);
     const n = String(pos[0] || event?.pull_request?.number || '');
     if (!n) fail('No pull request number (run inside a pull_request workflow, or pass one).');
-    const pr = ghJson(['pr', 'view', n, '--json', 'body,labels,files,isDraft,headRefName,baseRefName'], root) || fail(`Could not read PR #${n}.`);
+    const pr = ghJson(['pr', 'view', n, '--json', 'body,labels,files,isDraft,headRefName,baseRefName'], root) || fail(cantRead(root, `PR #${n}`));
     const cfg = baseConfig(pr.baseRefName);
     if (flag('test-command')) return say(cfg.checks?.tests === false ? '' : cfg.commands?.test || '');
     const checks = { issue: true, area: Object.keys(cfg.areas).length > 0, shared: true, secrets: true, ...(cfg.checks || {}) };
@@ -1607,13 +1609,28 @@ function copyText(text) {
 export function pushReady(r = root) {
   const test = () => sh('git', ['push', '--dry-run', '--quiet', 'origin', 'HEAD:refs/heads/crew-push-check'], r, 30000);
   let t = test();
-  if (t.ok || !/auth|could not read username|403|denied|terminal prompts disabled|permission/i.test(t.err)) return t;
+  if (t.ok || !/auth|could not read username|403|denied|terminal prompts disabled|permission|repository.*not found/i.test(t.err)) return t;
   const bin = syncBin();
   const helper = `!"${process.execPath.replace(/\\/g, '/')}" "${path.join(bin, 'crew.mjs').replace(/\\/g, '/')}" credential`;
   git(['config', '--local', 'credential.https://github.com.helper', ''], { cwd: r }); // drop helpers above this one, for GitHub only
   git(['config', '--local', '--add', 'credential.https://github.com.helper', helper], { cwd: r });
   t = test();
   return t;
+}
+
+/** GitHub answers "not found" for a repo this account may not see (invite not accepted, or another account signed in).
+ * What to do about it, or '' when the repo can be read or GitHub gave no clear answer. */
+function noAccess(r, me) {
+  const repo = repoName(r);
+  const t = repo ? sh('gh', ['api', `repos/${repo}`, '--jq', '.id'], r, 15000) : { ok: true };
+  if (t.ok || !/404|not found/i.test(t.err)) return '';
+  const gh = ghBin().cmd === 'gh';
+  return `${me} can't see ${repo} on GitHub. Invited? Accept it at https://github.com/${repo}/invitations. Another account has access? Sign in with that one: ${gh ? 'the user types gh auth login (or gh auth switch) in a terminal' : 'crew login --out, then crew login'}.${gh ? '' : ` A private repo also needs the crew App: ask ${repo.split('/')[0]} to install it from https://github.com/apps/crew-dashboard.`}`;
+}
+/** Why an issue or pull request could not be read, and what to do. */
+function cantRead(r, what) {
+  const { login, why } = askLogin();
+  return `Could not read ${what}. ${!login ? why : noAccess(r, login) || `Check the number: it may not be in ${repoName(r) || 'this repo'}.`}`;
 }
 
 /** git refuses to commit without a name and email. What to run, with this person's own GitHub name filled in, or ''. */
