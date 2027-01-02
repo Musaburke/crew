@@ -1088,8 +1088,6 @@ function PlanStart({ c, onAdd }: { c: Ctx; onAdd: () => void }) {
   );
 }
 
-/** Where this browser keeps an unsaved plan. */
-
 /** The written project plan (docs/plan.md). Leads edit it here; saving commits it to main (a PR if main is locked). */
 function PlanDoc({ c }: { c: Ctx }) {
   const lead = c.actor.role === 'lead';

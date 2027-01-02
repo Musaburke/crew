@@ -34,7 +34,8 @@ export function decide(input, ctx) {
       if (!words) continue;
       const sub = subOf(words);
       // From a branch, making a new one (-b, -c) can't end on main, even when it fails: only a bare push still waits.
-      if (moved.test(sub || '') && !words.includes('--')) { switched = switched === true || onMain || !makesBranch(words, main) ? true : 'new'; continue; }
+      if (moved.test(sub || '') && !words.includes('--')) { switched = switched === true || onMain || !makesBranch(words.slice(words.indexOf(sub, words.findIndex(isGit) + 1)), main) ? true : 'new'; continue; }
+      if (switched && sub === 'branch' && words.some((w) => /^(-[a-zA-Z]*[mM]|--move)/.test(w))) switched = true; // the new branch can be renamed over main
       const at = words.indexOf(sub, words.findIndex(isGit) + 1);
       if (/^(--abort|--quit|--help)$/.test(words[at + 1] || '') && words.length === at + 2) continue; // backs out or explains: nothing lands
       // A plain "git pull" is fine on any branch, main included, so it is fine after a switch too.
@@ -102,7 +103,8 @@ export function decide(input, ctx) {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Allow this edit? ${tip}` } };
 }
 
-/** Does this checkout or switch make a new branch with a plain name that is not main? */
+/** Does this checkout or switch make a new branch with a plain name that is not main? `words` start at checkout or
+ * switch: before that, -c is one of git's own settings. */
 function makesBranch(words, main) {
   const i = words.findIndex((w) => /^-[bc]$/.test(w));
   return i > 0 && /^[\w./-]+$/.test(words[i + 1] || '') && words[i + 1] !== main;
@@ -307,7 +309,7 @@ function shellScript(words) {
   return null;
 }
 
-const isGit = (w) => w === 'git' || /[\\/]git(\.exe)?$/.test(w);
+const isGit = (w) => /^git(\.exe)?$/.test(w) || /[\\/]git(\.exe)?$/.test(w);
 /** git subcommands that change which branch HEAD is on. */
 const SWITCHED = /^(checkout|switch)$/;
 /** Does any part of this command switch branch (not "git checkout -- file", which only restores files)? */

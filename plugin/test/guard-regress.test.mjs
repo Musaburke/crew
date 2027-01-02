@@ -297,8 +297,12 @@ test('on main: ignored files, backing out, tags and other branches are left alon
 test('from a branch: updating main in one line is fine; landing something on it is not', () => {
   for (const c of ['git checkout main && git pull', 'git switch main; git pull --ff-only; git switch -', 'git checkout -b me/2-y && git add -A && git commit -m x && git push -u origin me/2-y'])
     assert.equal(stops(c), false, c);
-  for (const c of ['git checkout main && git pull && git commit -am x', 'git checkout main && git pull origin me/1-x', 'git checkout -b me/2-y && git push', 'git checkout -b x; git checkout main; git commit -am x', 'git checkout main && git checkout -b x; git commit -am x', 'git checkout -B main && git commit -am x', 'git switch -c main && git commit -am x', 'git checkout -b "$X" && git commit -am x'])
+  for (const c of ['git checkout main && git pull && git commit -am x', 'git checkout main && git pull origin me/1-x', 'git checkout -b me/2-y && git push', 'git checkout -b x; git checkout main; git commit -am x', 'git checkout main && git checkout -b x; git commit -am x', 'git checkout -B main && git commit -am x', 'git switch -c main && git commit -am x', 'git checkout -b "$X" && git commit -am x',
+    // -c before the word checkout is a git setting, not a new branch; and a new branch can be renamed over main
+    'git -c core.bare checkout main && git commit -am x', 'git -c core.pager switch main && git merge y', 'git checkout -b x && git branch -M main && git commit -am x', 'git switch -c x; git branch --move --force main; git commit -am x'])
     assert.equal(stops(c), true, c);
+  assert.equal(stops('git -c core.pager=cat checkout -b me/2-y && git commit -am x'), false);
+  assert.equal(stops('git.exe commit -am x', onMain), true);
   assert.equal(stops('git checkout -b x; git commit -am x', onMain), true);
   assert.equal(stops(`python3 - <<'E'\nt("git switch -c a && git commit -am x")\nE`), false);
 });
