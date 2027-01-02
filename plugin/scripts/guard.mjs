@@ -221,7 +221,8 @@ function substitutions(s) {
 /** The command without its heredoc bodies, which are text (cat <<EOF > file still writes the file). Two bodies stay: one
  * fed to a shell or saved as a .sh script, and the $( ) parts of an unquoted one, which the shell runs. A heredoc that never ends stays too. */
 function withoutDocs(cmd) {
-  return String(cmd).replace(/([^\n]*?)(?<!<)<<(?!<)-?[ \t]*(['"]?)([A-Za-z_]\w*)\2([^\n]*)\n(?:([\s\S]*?)\n)?[ \t]*\3[ \t]*(?=\n|\)|$)/g, (m, before, q, tag, rest, body = '') => {
+  // It starts at a line's start, or at the ")" right after another one's end: trying every letter took 30 s on a long line.
+  return String(cmd).replace(/(?:(?<![^\n])|(?=\))(?<=\n[ \t]*\w+[ \t]*))([^\n]*?)(?<!<)<<(?!<)-?[ \t]*(['"]?)([A-Za-z_]\w*)\2([^\n]*)\n(?:([\s\S]*?)\n)?[ \t]*\3[ \t]*(?=\n|\)|$)/g, (m, before, q, tag, rest, body = '') => {
     const shell = /(^|[\s;&|(/])(?:[bzdk]?a?sh|eval|source)\b[^|;&]*$/.test(before) || /\|\s*(?:sudo\s+)?(?:\S*\/)?[bzdk]?a?sh\b/.test(rest)
       || />\s*\S*\.(?:[bzdk]?a?sh|command)\b/.test(`${before} ${rest}`);
     const runs = shell ? body : q ? '' : substitutions(body.replace(/['"]/g, ' ')).join('\n');
@@ -606,6 +607,7 @@ async function main() {
   for await (const chunk of process.stdin) raw += chunk;
   let input;
   try { input = JSON.parse(raw); } catch { return; }
+  if (!input || typeof input !== 'object') return;
   if (input.tool_name === 'PowerShell') input = { ...input, tool_name: 'Bash', tool_input: { ...input.tool_input, command: fromPowerShell(input.tool_input?.command) } };
   const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const home = repoRoot(start);

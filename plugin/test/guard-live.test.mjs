@@ -168,3 +168,17 @@ test('a git command in another repo is judged in that repo (cd X && git, git -C 
   // Into a repo with no crew.json: crew leaves it alone.
   assert.equal(run(bash(onMain, `cd "${plain}" && git commit -am x`)), 'allow');
 });
+
+// Claude Code gives the guard 10 seconds and runs the command anyway when it takes longer.
+test('a very long command is still checked in time', () => {
+  const r = repo('long');
+  for (const long of ['x'.repeat(200000), 'echo a; '.repeat(25000), `echo "${'QUJD'.repeat(50000)}"`]) {
+    const t = Date.now();
+    assert.equal(run(bash(r, `${long}\ngit push --force origin main`)), 'deny');
+    assert.ok(Date.now() - t < 5000, `${Date.now() - t} ms`);
+  }
+});
+
+test('input that is not an object is ignored, not a crash', () => {
+  for (const x of [null, [], 'x', 5]) assert.equal(run(x), 'allow');
+});
