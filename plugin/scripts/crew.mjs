@@ -250,7 +250,7 @@ const commands = {
     for (const o of lead ? others : []) edit.push('--remove-assignee', o);
     // A lead taking over a task that has helpers becomes its owner in the issue too, so the dashboard agrees.
     if (lead && others.length && withOwner) edit.push('--body', (issue.body || '').replace(/(<!--\s*crew:with\s+owner=)[A-Za-z0-9-]+/, `$1${me}`));
-    sh('gh', edit, root);
+    const claimed = editIssue(cfg, edit.slice(2));
     const body = `Closes #${n}\n\nWork in progress. crew opened this draft when the task started, so the team can see it. Commits land here as the work goes.`;
     const prArgs = ['pr', 'create', '--draft', '--title', issue.title, '--body', body, '--base', main, '--head', branch];
     if (area) prArgs.push('--label', area);
@@ -270,6 +270,7 @@ const commands = {
     }
     settle(branch, dir);
     say(`Started #${n} ${issue.title}\n- Branch: ${branch}${exists ? ' (reused from an earlier try)' : ''}\n- ${plain ? 'Pull request (not a draft: GitHub\'s free plan has none in private repos)' : 'Draft PR'}: ${pr.ok ? pr.out : `not opened (${pr.err})`}${carried0 ? `\n- Your uncommitted changes from ${main} came along to this branch.` : ''}${apart ? `\n- Folder: ${dir}\n- Work only in that folder from now on (cd there, and use its paths for every edit). It is a fresh checkout: install packages first if the project needs them. After the merge: git worktree remove "${dir}"` : ''}`);
+    if (!claimed.ok) say(`- #${n} could not be assigned to you or marked "doing": ${claimed.err.split('\n')[0]}`);
     await refresh(root, { fetch: false });
   },
 
@@ -294,7 +295,7 @@ const commands = {
     const cfg = need(root);
     const branch = git(['branch', '--show-current'], { cwd: root });
     if (!branch || branch === cfg.mainBranch) fail('Nothing to pause: you are not on a task branch.');
-    if (git(['status', '--porcelain'], { cwd: root })) fail('Commit your changes first (a "WIP:" commit is fine), then pause.');
+    if (git(['status', '--porcelain'], { cwd: root })) fail(midMerge(root) || 'Commit your changes first (a "WIP:" commit is fine), then pause.');
     const n = Number((/(?:^|\/)(\d+)-/.exec(branch) || [])[1]);
     const note = opt('note-file') ? fs.readFileSync(opt('note-file'), 'utf8') : pos.join(' ');
     // Nothing secret leaves this computer: not in the commits being pushed, not in the handover note.
@@ -304,11 +305,14 @@ const commands = {
     if (noteHits.length) fail(`Not paused: possible secret in your handover note (${noteHits.map((h) => h.kind).join(', ')}). Take it out and try again.`, 8);
     pushReady();
     const r = sh('git', ['push', '-u', 'origin', branch], root); if (!r.ok) fail(r.err);
+    let marked = null, posted = null;
     if (n) {
-      sh('gh', ['issue', 'edit', String(n), '--remove-label', 'doing', '--add-label', 'paused'], root);
-      if (note) sh('gh', ['issue', 'comment', String(n), '--body', `Paused.\n\n${note}`], root);
+      marked = editIssue(cfg, [String(n), '--remove-label', 'doing', '--add-label', 'paused']);
+      if (note) posted = sh('gh', ['issue', 'comment', String(n), '--body', `Paused.\n\n${note}`], root);
     }
     if (n && isSolo(cfg)) releaseClaims(root, process.env.CLAUDE_CODE_SESSION_ID, n);
+    const broken = [marked && !marked.ok && `#${n} is not marked as paused (${marked.err.split('\n')[0]})`, note && (!posted ? 'the handover note was not posted, because this branch has no task number' : !posted.ok && `the handover note was NOT posted (${posted.err.split('\n')[0]})`)].filter(Boolean);
+    if (broken.length) fail(`Your work is pushed (${branch}), but ${broken.join(' and ')}.${n ? ' Keep the note and run pause again in a minute.' : ''}`);
     say(`Paused${n ? ` #${n}` : ''}. Pushed ${branch}.${note ? ' Handover note posted.' : ''} To carry on later, just ask to resume${n ? ` #${n}` : ' it'}.`);
   },
 
@@ -317,7 +321,7 @@ const commands = {
     const cfg = need(root);
     const branch = git(['branch', '--show-current'], { cwd: root });
     if (!branch || branch === cfg.mainBranch) fail('Not on a task branch.');
-    if (git(['status', '--porcelain'], { cwd: root })) fail('Commit your changes first.');
+    if (git(['status', '--porcelain'], { cwd: root })) fail(midMerge(root) || 'Commit your changes first.');
     sh('git', ['fetch', 'origin'], root);
     const m = sh('git', ['merge', '--no-edit', `origin/${cfg.mainBranch}`], root);
     if (!m.ok) fail(`Merging the latest ${cfg.mainBranch} hit conflicts. Resolve them (ask before touching someone else's files), commit, then finish again.\n${m.out}`, 4);
@@ -339,9 +343,11 @@ const commands = {
     if (leaks.length) fail(`Not pushed: ${leaks.join(' ')}`, 8);
     pushReady();
     const p = sh('git', ['push', '-u', 'origin', branch], root); if (!p.ok) fail(p.err);
-    const pr = readPr('', 'number,title,url,isDraft,body');
-    if (!pr) fail(`Pushed, but this branch has no pull request. Open one, then run finish again: crew gh pr create --base ${cfg.mainBranch} --head ${branch} --title "<what changed>" --body "Closes #${issueFromBranch(branch) || '<issue number>'}"`);
-    if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
+    const pr = readPr('', 'number,title,url,isDraft,body,state');
+    const over = pr && pr.state && pr.state !== 'OPEN' ? pr.state.toLowerCase() : '';
+    if (!pr || over) fail(`Pushed, but ${over ? `this branch's pull request (#${pr.number} ${pr.title}) is already ${over}, so this work is in none` : 'this branch has no pull request'}. Open one, then run finish again: crew gh pr create --base ${cfg.mainBranch} --head ${branch} --title "<what changed>" --body "Closes #${issueFromBranch(branch) || '<issue number>'}"`);
+    const ready = pr.isDraft ? sh('gh', ['pr', 'ready', String(pr.number)], root) : { ok: true };
+    if (!ready.ok) fail(`Pushed, but PR #${pr.number} ${pr.title} is still a draft: ${ready.err.split('\n')[0]} Run finish again.`);
     const me = (myLogin(root) || '').toLowerCase();
     const reviewers = cfg.review === 'off' ? [] : cfg.people.map((x) => x.github).filter((g) => g && g.toLowerCase() !== me);
     // Ask each reviewer on their own, so one bad login (typo, not a collaborator, or the author) never hides the rest.
@@ -1351,9 +1357,26 @@ export function raceLoser(prs, n, me, cfg) {
   return forIssue.some((p) => same(ownerOf(cfg, p), me)) ? { number: first.number, owner: ownerOf(cfg, first) } : null;
 }
 
+/** Changes an issue's labels or people. A label someone deleted makes GitHub refuse the whole change, so put crew's back and try once more. */
+function editIssue(cfg, args) {
+  const r = sh('gh', ['issue', 'edit', ...args], root);
+  if (r.ok || !/not found/i.test(r.err)) return r;
+  makeLabels(cfg);
+  return sh('gh', ['issue', 'edit', ...args], root);
+}
+
+/** In the middle of a merge with conflicts "commit first" would put the conflict markers in a commit. */
+function midMerge(r) {
+  const files = git(['diff', '--name-only', '--diff-filter=U'], { cwd: r });
+  return files ? `A merge is half done, with conflicts in:\n${files}\nResolve those (no <<<<<<< or >>>>>>> left) and commit, or undo the merge with git merge --abort. Then try again.` : '';
+}
+
 /** Every issue in the repo, open and closed (newest 2,000), or null when GitHub did not answer. */
 function allIssues(repo) {
-  const all = [];
+  // The full list runs a few seconds behind, so a plan run again at once would miss what it just made. This one doesn't.
+  const now = ghJson(['issue', 'list', '--state', 'open', '--limit', '100', '--json', 'number,title'], root);
+  if (!now) return null;
+  const all = now.map((x) => ({ ...x, state: 'open' }));
   for (let page = 1; page <= 20; page++) {
     const l = parseJson(run('gh', ['api', `repos/${repo}/issues?state=all&per_page=100&page=${page}`], { cwd: root, timeout: 20000 }));
     if (!Array.isArray(l)) return null;

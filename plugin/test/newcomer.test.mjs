@@ -541,3 +541,30 @@ test('start and merge: pull requests that could not be read are not "none"', { s
   assert.match(m.out, /Not merged: could not check/);
   assert.doesNotMatch(m.calls, /"pr","merge"/);
 });
+
+test('pause, start and finish: what GitHub did not take is said, not called done', { skip }, () => {
+  const h = home('silent'), { dir } = repo('silent', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }, { name: 'Ann', github: 'ann' }], review: 'off' }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q');
+  const task = [{ match: 'issue view 5', out: { number: 5, title: 'X', body: '', assignees: [], labels: [], state: 'OPEN' } }, { match: 'pr create', out: 'https://github.com/acme/silent/pull/6' }];
+  // Someone deleted the "doing" label: crew puts it back and claims the task.
+  const s = crew(dir, h, ['start', '5'], [{ match: 'issue edit 5', outs: [''], code: 1, err: "'doing' not found" }, ...task]);
+  assert.match(s.calls, /"label","create","doing"/);
+  assert.match(s.out, /Started #5[\s\S]*could not be assigned to you/);
+  const lost = crew(dir, h, ['pause', 'Next: the form'], [{ match: 'issue comment', code: 1, err: 'HTTP 502: Bad Gateway' }]);
+  assert.notEqual(lost.code, 0);
+  assert.match(lost.out, /pushed[\s\S]*note was NOT posted/);
+  assert.match(crew(dir, h, ['pause', 'Next: the form']).out, /Paused #5\.[\s\S]*Handover note posted/);
+  const pr = { number: 6, title: 'X', url: 'u', body: 'Closes #5' };
+  const over = crew(dir, h, ['finish'], [{ match: 'pr view', out: { ...pr, isDraft: false, state: 'MERGED' } }]);
+  assert.notEqual(over.code, 0);
+  assert.match(over.out, /already merged[\s\S]*crew gh pr create/);
+  const draft = crew(dir, h, ['finish'], [{ match: 'pr view', out: { ...pr, isDraft: true, state: 'OPEN' } }, { match: 'pr ready', code: 1, err: 'HTTP 502' }]);
+  assert.match(draft.out, /still a draft/);
+  // A half-done merge: "commit first" would commit the conflict markers.
+  const b = g(dir, h, 'branch', '--show-current');
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'mine'); g(dir, h, 'commit', '-qam', 'mine');
+  g(dir, h, 'switch', '-q', 'main'); fs.writeFileSync(path.join(dir, 'a.txt'), 'theirs'); g(dir, h, 'commit', '-qam', 'theirs'); g(dir, h, 'push', '-q'); g(dir, h, 'switch', '-q', b);
+  assert.match(crew(dir, h, ['finish']).out, /hit conflicts/);
+  for (const cmd of ['finish', 'pause']) assert.match(crew(dir, h, [cmd]).out, /half done, with conflicts in:\na\.txt/);
+});
