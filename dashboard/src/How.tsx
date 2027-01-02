@@ -82,7 +82,7 @@ export function How(c: Ctx & { startTour: () => void; copied: (text: string) => 
         <button type="button" className="btn-quiet" onClick={() => c.go('overview')}>Go to Overview</button>
         {hidden && <button type="button" className="btn-quiet" onClick={() => { showSetup(repoKey); c.go('overview'); }}>Show Get set up again</button>}
       </div>
-      <p className="how-keys">On a keyboard, press <kbd>?</kbd> for shortcuts.</p>
+      <p className="how-keys">On a keyboard, press <kbd>?</kbd> for shortcuts. Something broken? <a href="https://github.com/Musaburke/crew/issues/new" target="_blank" rel="noreferrer">Report a problem</a>.</p>
     </>
   );
 }
