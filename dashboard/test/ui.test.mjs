@@ -1038,7 +1038,7 @@ for (const w of [1440, 390, 700]) {
 // --- long titles ---
 for (const w of [1440, 390]) {
   const { page, ctx } = await fresh('#tasks', '', w);
-  const b = page.locator('#task-12 .row-main b');
+  const b = page.locator('#task-12 .row-main b i');
   await b.evaluate((el) => { el.firstChild.textContent = `#12 ${'A very long task name that keeps going '.repeat(5)}${'unbroken'.repeat(20)}`; });
   const cut = () => b.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
   check(`long title ${w}: one line when closed`, await cut());
@@ -1076,6 +1076,47 @@ for (const w of [1440, 390]) {
   await page.locator('.log-task').first().evaluate((b) => { b.textContent = `#12 ${'Long'.repeat(40)}`; });
   check('history 390: long task name stays inside its row', await page.locator('.log-task').first().evaluate((b) => b.getBoundingClientRect().right <= b.closest('li').getBoundingClientRect().right + 1));
   check('history 390: no sideways scroll', !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)));
+  await ctx.close();
+}
+
+// --- long phase names, the phone menu, Back, skipped transitions ---
+for (const w of [901, 961, 1016, 1101, 1280]) {
+  const { page, ctx } = await fresh('#tasks', '', w);
+  await page.click('.sidebar .view-as .field-btn');
+  await page.click('.listbox li:has-text("Jon")'); // a lead: every control on every row
+  await page.waitForTimeout(300);
+  await page.locator('.phase-field .field-value').evaluateAll((all) => all.forEach((el) => { el.textContent = 'Everything the first paying customers need before we can launch properly'; }));
+  check(`long phase names ${w}: no sideways scroll`, !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)));
+  check(`long phase names ${w}: the title keeps its room`, (await page.locator('#task-12 .row-main').evaluate((el) => el.clientWidth)) > 180);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await fresh('#tasks', '', 390);
+  await page.evaluate(() => scrollTo(0, 600));
+  await page.click('.tabbar button');
+  check('phone menu: has every page the tab bar lacks', (await page.locator('.sheet .nav-item').evaluateAll((l) => l.map((a) => a.getAttribute('href')).join())) === '#plan,#ideas,#members,#notes,#history,#settings,#how');
+  await page.click('.sheet a[href="#notes"]');
+  await page.waitForTimeout(600);
+  check('phone menu: the new page opens at its top', (await page.evaluate(() => scrollY)) === 0);
+  await page.click('.tabbar button');
+  await page.goBack();
+  await page.waitForTimeout(500);
+  check('phone menu: Back closes it', (await page.locator('.sheet').count()) === 0 && page.url().endsWith('#tasks'));
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await fresh('#overview');
+  await page.evaluate(() => { const real = document.startViewTransition.bind(document); document.startViewTransition = (f) => { const t = real(f); t.skipTransition(); return t; }; });
+  await page.click('.sidebar a[href="#tasks"]');
+  await page.waitForTimeout(500);
+  check('a skipped page transition is not an error', errors.length === 0 && (await page.locator('h1').first().textContent()) === 'Tasks', errors.join(' | '));
+  await ctx.close();
+}
+{
+  const { page, ctx } = await fresh('#tasks', '?repo=sample-team/flight-finder');
+  await page.fill('#task-search', 'api');
+  const at = await page.evaluate(() => location.search);
+  check('task search keeps the repo in the address', at.includes('repo=sample-team') && at.includes('q=api'), at);
   await ctx.close();
 }
 

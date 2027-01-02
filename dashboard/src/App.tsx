@@ -176,6 +176,9 @@ export function App() {
     history.replaceState(history.state, '', `${location.pathname}${q.toString() ? `?${q}` : ''}${location.hash}`);
     say({ text: 'Sign-in comes soon. This is a sample team to try in the meantime.' });
   }, [say]);
+  // Closing the More menu puts the page behind back where it was scrolled, after the new page is in: go to the top after that.
+  const toTop = useRef(false);
+  useEffect(() => { if (toTop.current) { toTop.current = false; scrollTo({ top: 0 }); } }, [route]);
   const go = useCallback((to: string, opts: { replace?: boolean } = {}) => {
     const next = { page: (to.split('/')[0] || 'overview') as Page, sub: to.split('/')[1] };
     smooth(() => {
@@ -183,7 +186,7 @@ export function App() {
       history[opts.replace ? 'replaceState' : 'pushState'](null, '', `#${to}`);
       setRoute(next);
       setMore(false);
-      if (!samePage) scrollTo({ top: 0 });
+      if (!samePage) { toTop.current = true; scrollTo({ top: 0 }); }
     });
   }, []);
 
@@ -381,7 +384,7 @@ export function App() {
   const writeNote = (to: string, about: string, ask = false) => { setSheet(null); setCompose({ to, about, key: Date.now(), ...(ask ? { ask } : {}) }); };
 
   useEffect(() => {
-    const onPop = () => smooth(() => setRoute(readRoute()));
+    const onPop = () => smooth(() => { setRoute(readRoute()); setMore(false); setSheet(null); setPicker(null); }); // Back leaves no menu over the page it goes to
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || tour) return;
       if (confirm) setConfirm(null);
@@ -589,7 +592,7 @@ export function App() {
                 <span className="repo-change">Switch</span>
               </a>
             )}
-            <div>{(['plan', 'members', 'notes', 'history', 'settings', 'how'] as Page[]).map(navItem)}</div>
+            <div>{(['plan', 'ideas', 'members', 'notes', 'history', 'settings', 'how'] as Page[]).map(navItem)}</div>
             <div className="sheet-foot">{!live && <><span className="me-label">Viewing as</span>{viewAsSelect}</>}{live && <button type="button" className="tour-again" onClick={() => { setMore(false); setProfile(true); }}>Your profile</button>}</div>
           </div>
         </>

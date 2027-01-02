@@ -375,7 +375,7 @@ function TaskItem({ t, c, showWho = true, controls = true, extra }: { t: Task; c
           <svg className="task-chev" width="14" height="14" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6 4.5 9" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
           {showWho && <Avatar login={t.assignee} main={c.main} size={28} />}
           <span className="row-main">
-            <b>{taskNo(t)} {t.title}{!controls || !can(c.actor, 'setLevel', t, c.lctx).ok || t.state === 'done' ? <> <LevelTag level={t.level} /></> : null}</b>
+            <b className="with-tag"><i>{taskNo(t)} {t.title}</i>{!controls || !can(c.actor, 'setLevel', t, c.lctx).ok || t.state === 'done' ? <LevelTag level={t.level} /> : null}</b>
             <span>
               {[
                 showWho ? withWords(t, c.data) : t.assignee && t.assignee !== ME && t.helpers?.includes(ME) ? `Helping ${firstName(t.assignee)}` : !!t.helpers?.length && `with ${andList(t.helpers.map((h) => (h === ME ? 'you' : firstName(h))))}`,
@@ -677,7 +677,8 @@ function useFilter() {
   const set = (next: Partial<typeof f>) => {
     const v = { ...f, ...next };
     setF(v);
-    const p = new URLSearchParams();
+    const p = read(); // keeps ?repo=, so a shared link opens the same repo
+    for (const k of ['q', 'phase', 'late']) p.delete(k);
     if (v.q) p.set('q', v.q);
     if (v.phase) p.set('phase', String(v.phase));
     if (v.late) p.set('late', '1');
@@ -1137,7 +1138,7 @@ function MiniCard({ c, t }: { c: Ctx; t: Task }) {
   return (
     <button type="button" draggable={drag || undefined} onDragStart={drag ? (e) => { e.dataTransfer.setData('text/x-crew-task', String(t.number)); e.dataTransfer.effectAllowed = 'move'; } : undefined} className={`mini-card ${t.state}${t.due && open(t) && daysUntil(t.due) < 0 ? ' late' : ''}`} style={{ ['--c' as string]: colourOf(t.assignee, c.main) }} disabled={isNew(t)} onClick={() => c.openTask(t.number)}>
       <span className="mini-state" aria-hidden="true">{stateIcon(t)}</span>
-      <span className="mini-words"><b>{taskNo(t)} {t.title} <LevelTag level={t.level} /></b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
+      <span className="mini-words"><b className="with-tag"><i>{taskNo(t)} {t.title}</i><LevelTag level={t.level} /></b><span>{withWords(t, c.data)} · {t.state === 'done' ? 'Done' : dueWord(t.due)}</span></span>
       <span className="sr-only">. Open details.</span>
     </button>
   );
