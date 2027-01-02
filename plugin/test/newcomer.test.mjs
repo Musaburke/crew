@@ -568,3 +568,26 @@ test('pause, start and finish: what GitHub did not take is said, not called done
   assert.match(crew(dir, h, ['finish']).out, /hit conflicts/);
   for (const cmd of ['finish', 'pause']) assert.match(crew(dir, h, [cmd]).out, /half done, with conflicts in:\na\.txt/);
 });
+
+test('handoff: teammates\' commits that came in with main are not this chat\'s work; an expired sign-in keeps the note', async () => {
+  const h = home('handoff'), { dir, bare } = repo('handoff', h);
+  const { sessionWork, queue, flush, readOutbox } = await import('../scripts/notes.mjs');
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q');
+  const head = g(dir, h, 'rev-parse', 'HEAD');
+  const other = path.join(tmp, 'handoff-jon');
+  const theirs = (name) => { fs.writeFileSync(path.join(other, name), 'x'); g(other, h, 'add', '-A'); g(other, h, 'commit', '-qm', `Jon ${name}`); g(other, h, 'push', '-q'); };
+  g(tmp, h, 'clone', '-q', bare, other); theirs('one.txt');
+  g(dir, h, 'pull', '-q'); g(dir, h, 'switch', '-qc', 'me/5-x');
+  fs.writeFileSync(path.join(dir, 'mine.txt'), 'x'); g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'Mine');
+  theirs('two.txt'); g(dir, h, 'fetch', '-q'); g(dir, h, 'merge', '-q', '--no-edit', 'origin/main');
+  const w = sessionWork(dir, { head });
+  assert.deepEqual([w.commits, w.changed], [['Mine'], ['mine.txt']]);
+  queue(dir, { cid: 'c1', kind: 'note', to: 'all', text: 'hi' });
+  // In a process of its own, so crew picks up this sign-in.
+  const script = `const { flush } = await import(${JSON.stringify(new URL('../scripts/notes.mjs', import.meta.url).href)});
+    await flush(${JSON.stringify(dir)}, { github: () => ({}), postOnce: async () => { throw Object.assign(new Error('GitHub sign-in has expired.'), { status: 401 }); } });`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: dir, encoding: 'utf8', env: env(h, { CREW_GH: 'api', GH_TOKEN: 'x' }) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readOutbox(dir)[0]?.error || 'dropped', /expired/);
+});
