@@ -69,9 +69,17 @@ var GitHubError = class extends Error {
 		this.status = status;
 	}
 };
+/** Refusals that have nothing to do with the person's own access: saying "no write access" would send them the wrong way. */
+function refused(text) {
+	if (/SAML/i.test(text)) return "This organisation uses single sign-on (SAML SSO). Sign in to it on GitHub, then sign in to crew again.";
+	if (/archived/i.test(text)) return "This repo is archived on GitHub, so nothing in it can change.";
+	return null;
+}
 function friendly(status, text) {
 	if (status === 401) return "GitHub sign-in has expired. Ask Claude to sign you in to GitHub again.";
 	if (status === 403 && /rate limit/i.test(text)) return "GitHub says too many requests for now. Try again in a few minutes.";
+	if (status === 410) return "Issues are turned off in this repo, and crew keeps its tasks there. A repo admin can turn them on in the repo’s settings on GitHub.";
+	if (status === 403 && refused(text)) return refused(text);
 	if (status === 403 || status === 404) return "GitHub refused this: your account may not have write access to this repo.";
 	if (status === 422 && /"field":\s*"assignees?"/.test(text)) return "GitHub can only assign people who have access to this repo. Check their GitHub login in crew.json, or invite them to the repo.";
 	if (status === 422) return `GitHub could not save that: ${(/"message":\s*"([^"]+)"/.exec(text)?.[1] || "it did not accept the change").slice(0, 160)}.`;
@@ -116,6 +124,8 @@ function github(token, repo, f = fetch, api = "https://api.github.com") {
 				query,
 				variables
 			});
+			const hidden = out?.data?.repository === null && out.errors?.find((e) => e?.path?.length === 1 && e.path[0] === "repository");
+			if (hidden) throw new GitHubError(...hidden.type === "NOT_FOUND" ? ["You can’t see that repo: it was renamed, deleted or is private, or crew isn’t installed on it.", 404] : [refused(String(hidden.message)) || `GitHub: ${String(hidden.message).slice(0, 160)}`, 403]);
 			if (out?.errors?.length && !out.data) throw new GitHubError(`GitHub: ${String(out.errors[0].message).slice(0, 160)}`);
 			return out.data;
 		},
@@ -1870,7 +1880,7 @@ var QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = fa
     viewerPermission
     deleteBranchOnMerge
     collaborators(first: 50) { edges { permission node { login } } }
-    board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } } }
+    board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } early: comments(first: 100) { nodes { databaseId body author { login } } } } }
     defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
     crew: object(expression: "HEAD:crew.json") { ... on Blob { text } }
     plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
@@ -1880,7 +1890,7 @@ var QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = fa
       target { ... on Commit { committedDate } ... on Tag { target { ... on Commit { committedDate } } } }
     } }
     refs(refPrefix: "refs/heads/", first: 100) { nodes { name } }
-    milestones(first: 50, states: [OPEN, CLOSED]) { nodes { number title description dueOn state createdAt } }
+    milestones(first: 100, states: [OPEN, CLOSED]) { nodes { number title description dueOn state createdAt } }
     issues(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
       number title body state createdAt updatedAt closedAt
       author { login }
@@ -2017,6 +2027,13 @@ function adminsOf(r, me) {
 	if (["ADMIN", "MAINTAIN"].includes(r?.viewerPermission)) out.add(lower(me));
 	return out;
 }
+/** GitHub puts null in a list for anything it can't show this person (a deleted or hidden item). Taken out everywhere
+* at once: one null in one old issue's history used to stop the whole board from opening. */
+function withoutHoles(x) {
+	if (Array.isArray(x)) return x.filter((v) => v !== null).map(withoutHoles);
+	if (x && typeof x === "object") return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, withoutHoles(v)]));
+	return x;
+}
 async function readSnapshot(gh, repo, now = Date.now()) {
 	return buildSnapshot(await gh.graphql(QUERY, {
 		owner: repo.owner,
@@ -2024,7 +2041,8 @@ async function readSnapshot(gh, repo, now = Date.now()) {
 		crew: isCrewRepo(repo.owner, repo.name)
 	}), repo, now);
 }
-function buildSnapshot(data, repo, now = Date.now()) {
+function buildSnapshot(given, repo, now = Date.now()) {
+	const data = withoutHoles(given);
 	const r = data.repository;
 	const me = data.viewer.login;
 	const today = (/* @__PURE__ */ new Date(now - new Date(now).getTimezoneOffset() * 6e4)).toISOString().slice(0, 10);
@@ -2035,8 +2053,9 @@ function buildSnapshot(data, repo, now = Date.now()) {
 	const inCfg = (l) => Boolean(l && cfg?.people.some((p) => lower(p.github) === lower(l)));
 	const boardIssue = (r.board?.nodes || []).find((i) => inCfg(i.author?.login)) || null;
 	const boardComments = boardIssue?.comments?.nodes || [];
+	const standing = [...boardIssue?.early?.nodes || [], ...boardComments];
 	const profileOf = /* @__PURE__ */ new Map();
-	for (const c of boardComments) {
+	for (const c of standing) {
 		const m = readMarker(c.body);
 		if (m?.kind !== "profile" || !inCfg(c.author?.login)) continue;
 		const name = String(m.attrs.name || "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 40);
@@ -2047,7 +2066,7 @@ function buildSnapshot(data, repo, now = Date.now()) {
 		});
 	}
 	const versionOf = /* @__PURE__ */ new Map();
-	for (const c of boardComments) {
+	for (const c of standing) {
 		const m = readMarker(c.body);
 		if (m?.kind === "version" && inCfg(c.author?.login) && parseVersion(m.attrs.v || "")) versionOf.set(lower(c.author.login), {
 			id: String(c.databaseId),

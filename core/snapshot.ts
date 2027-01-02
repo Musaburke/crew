@@ -43,7 +43,7 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boo
     viewerPermission
     deleteBranchOnMerge
     collaborators(first: 50) { edges { permission node { login } } }
-    board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } } }
+    board: issues(first: 1, labels: ["crew:board"], states: OPEN) { nodes { number author { login } comments(last: 100) { nodes { ${COMMENT} } } early: comments(first: 100) { nodes { databaseId body author { login } } } } }
     defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } history(first: 20) { nodes { messageHeadline committedDate author { user { login } } } } } } }
     crew: object(expression: "HEAD:crew.json") { ... on Blob { text } }
     plan: object(expression: "HEAD:docs/plan.md") { ... on Blob { text } }
@@ -53,7 +53,7 @@ export const QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boo
       target { ... on Commit { committedDate } ... on Tag { target { ... on Commit { committedDate } } } }
     } }
     refs(refPrefix: "refs/heads/", first: 100) { nodes { name } }
-    milestones(first: 50, states: [OPEN, CLOSED]) { nodes { number title description dueOn state createdAt } }
+    milestones(first: 100, states: [OPEN, CLOSED]) { nodes { number title description dueOn state createdAt } }
     issues(first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
       number title body state createdAt updatedAt closedAt
       author { login }
@@ -162,13 +162,21 @@ export function adminsOf(r: any, me: string): Set<string> {
 }
 
 // ---------- the snapshot ----------
+/** GitHub puts null in a list for anything it can't show this person (a deleted or hidden item). Taken out everywhere
+ * at once: one null in one old issue's history used to stop the whole board from opening. */
+function withoutHoles(x: any): any {
+  if (Array.isArray(x)) return x.filter((v) => v !== null).map(withoutHoles);
+  if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, withoutHoles(v)]));
+  return x;
+}
 export async function readSnapshot(gh: GitHub, repo: Repo, now = Date.now()): Promise<{ snap: Snapshot; raw: Raw }> {
   // crew's own repo also reads what Go live needs (its version and last release); every other repo skips it.
   const data = await gh.graphql(QUERY, { owner: repo.owner, name: repo.name, crew: isCrewRepo(repo.owner, repo.name) });
   return buildSnapshot(data, repo, now);
 }
 
-export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: Snapshot; raw: Raw } {
+export function buildSnapshot(given: any, repo: Repo, now = Date.now()): { snap: Snapshot; raw: Raw } {
+  const data = withoutHoles(given);
   const r = data.repository;
   const me: string = data.viewer.login;
   const today = new Date(now - new Date(now).getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -180,9 +188,12 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   // The crew board: the open issue labelled crew:board that a teammate opened. Notes and profiles live in its comments.
   const boardIssue = (r.board?.nodes || []).find((i: any) => inCfg(i.author?.login)) || null;
   const boardComments: any[] = boardIssue?.comments?.nodes || [];
+  // Names, colours and versions are often set in a team's first days: the board's first 100 comments are looked through
+  // for those as well, so they don't vanish once 100 notes have come after them. Older first: the latest one wins.
+  const standing: any[] = [...(boardIssue?.early?.nodes || []), ...boardComments];
   // Profiles: each person's latest crew:profile comment (written by them) sets their name and colour.
   const profileOf = new Map<string, { id: string; name: string; colour: string }>();
-  for (const c of boardComments) {
+  for (const c of standing) {
     const m = readMarker(c.body);
     if (m?.kind !== 'profile' || !inCfg(c.author?.login)) continue;
     const name = String(m.attrs.name || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 40);
@@ -190,7 +201,7 @@ export function buildSnapshot(data: any, repo: Repo, now = Date.now()): { snap: 
   }
   // Versions: each person's latest crew:version comment, written by their own crew.
   const versionOf = new Map<string, { id: string; v: string }>();
-  for (const c of boardComments) {
+  for (const c of standing) {
     const m = readMarker(c.body);
     if (m?.kind === 'version' && inCfg(c.author?.login) && parseVersion(m.attrs.v || '')) versionOf.set(lower(c.author.login), { id: String(c.databaseId), v: m.attrs.v });
   }
