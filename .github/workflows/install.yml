@@ -1,0 +1,66 @@
+name: install
+# crew as a newcomer gets it, on each system: real Claude Code, fresh home folder, the README's commands, one real chat
+# against a pretend model and GitHub (.github/e2e/install.mjs).
+on:
+  push:
+    branches: [audit/cli]
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Claude Code (Windows, its own installer)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://claude.ai/install.ps1 | iex
+          "$env:USERPROFILE\.local\bin" >> $env:GITHUB_PATH
+      - name: Claude Code (Mac and Linux, its own installer)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: A newcomer's first chat
+        run: node .github/e2e/install.mjs "Musaburke/crew#audit/cli"
+      - name: The same, started from Git Bash
+        if: always() && runner.os == 'Windows'
+        shell: bash
+        run: node .github/e2e/install.mjs "Musaburke/crew#audit/cli" "Ana Maria"
+      - name: README line in PowerShell 7
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: claude plugin marketplace add Musaburke/crew; claude plugin install crew@crew
+      - name: README line in Windows PowerShell 5
+        if: always() && runner.os == 'Windows'
+        shell: powershell
+        run: claude plugin marketplace add Musaburke/crew; claude plugin install crew@crew
+      - name: README line in cmd
+        if: always() && runner.os == 'Windows'
+        continue-on-error: true
+        shell: cmd
+        run: |
+          claude plugin uninstall crew@crew
+          claude plugin marketplace remove crew
+          claude plugin marketplace add Musaburke/crew; claude plugin install crew@crew
+          claude plugin list
+      - name: No Node on the computer
+        if: always()
+        shell: bash
+        run: |
+          export PATH="/usr/bin:/bin:/c/Windows/System32:/c/Windows/System32/WindowsPowerShell/v1.0" CREW_NODE_DIR="$RUNNER_TEMP/no de/node" HOME="$RUNNER_TEMP/ho me"
+          mkdir -p "$HOME"; command -v node || echo "no node, good"
+          echo '{}' | bash plugin/scripts/run.sh plugin/scripts/session-start.mjs
+          bash plugin/scripts/node-install.sh
+          cat "$HOME/.profile"
+          bash -lc 'command -v node; node --version'
+          bash plugin/scripts/run.sh plugin/scripts/crew.mjs version

@@ -328,8 +328,9 @@ const commands = {
     }
     for (const [name, c] of cmds) {
       say(`Running ${name}: ${c}`);
-      const r = spawnSync(c, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000 });
-      if (r.status !== 0) fail(`${name} failed:\n${(r.stdout + r.stderr).trim().split('\n').slice(-30).join('\n') || '(no output)'}`, 5);
+      const r = spawnSync(c, { cwd: root, shell: true, encoding: 'utf8', timeout: 600000, maxBuffer: 256 * 1024 * 1024 }); // Node's own 1 MB limit would stop a chatty test run and call it failed
+      if (r.error?.code === 'ETIMEDOUT') fail(`${name} was stopped after 10 minutes: ${c}. Does it wait for input or keep watching files? Put a command that ends by itself in crew.json.`, 5);
+      if (r.status !== 0) fail(`${name} failed:\n${((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-30).join('\n') || '(no output)'}`, 5);
     }
     const leaks = branchLeaks(root, cfg.mainBranch);
     if (leaks.length) fail(`Not pushed: ${leaks.join(' ')}`, 8);
@@ -996,8 +997,9 @@ Every team's crew updates within the hour, and the hosted dashboard deploys from
       }
     }
     if (checks.secrets) {
-      const diff = run('gh', ['pr', 'diff', n], { cwd: root, timeout: 30000 }) || '';
-      for (const hit of findSecrets(diff)) problems.push(`Possible secret in ${hit.file}: ${hit.kind}. Remove it, rotate it, and keep it in an env var.`);
+      const diff = run('gh', ['pr', 'diff', n], { cwd: root, timeout: 60000 });
+      if (diff == null) say('crew check: could not read this PR\'s changes (GitHub gives no diff for very big ones), so it was not checked for secrets. Look for keys and passwords yourself.');
+      for (const hit of findSecrets(diff || '')) problems.push(`Possible secret in ${hit.file}: ${hit.kind}. Remove it, rotate it, and keep it in an env var.`);
       for (const f of files) if (/(^|\/)\.env(\..+)?$/.test(f) && !/\.example$|\.sample$/.test(f)) problems.push(`${f} looks like an env file with real values. Do not commit it; add it to .gitignore.`);
     }
     if (problems.length) fail(`crew check: ${problems.length} thing${problems.length > 1 ? 's' : ''} to fix\n${problems.map((p) => `- ${p}`).join('\n')}`);

@@ -68,7 +68,8 @@ async function firstTimes(root, cfg, s, seen) {
   if (!done.offer && seen) {
     const crew = await import('./crew.mjs');
     const repo = crew.repoName(root);
-    const phases = repo ? Number(run('gh', ['api', `repos/${repo}/milestones?state=all&per_page=1`, '--jq', 'length'], { cwd: root, timeout: 8000 })) : NaN;
+    const count = repo ? run('gh', ['api', `repos/${repo}/milestones?state=all&per_page=1`, '--jq', 'length'], { cwd: root, timeout: 8000 }) : null;
+    const phases = count ? Number(count) : NaN; // no answer is not "no plan"
     const mine = (s.people || []).some((p) => p.login === s.me && p.issue);
     if (phases === 0 && crew.isLead(root, { login: s.me })) {
       add += '\nOnce, in a natural moment: this team has no plan yet. Offer in one line: "Want me to set up the plan? Tell me roughly what you\'re building and by when." On yes, use the crew plan skill. Never ask again.';

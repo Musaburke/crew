@@ -156,12 +156,18 @@ async function milestoneNumber(title, gh, repo) {
   return m.number;
 }
 
-/** A tiny jq: just the shapes crew uses (".login", ".a.b", "[.[].login]"). */
+/** A tiny jq: just the shapes crew uses (".login", ".a.b", "[.[].login]", "length", "[.a[] | {b, c: .d}]"). */
 export function jq(data, expr) {
   const e = String(expr).trim();
   const path = (v, p) => p.split('.').filter(Boolean).reduce((x, k) => (x == null ? x : x[k]), v);
   const many = /^\[\.\[\]((?:\.[\w-]+)*)\]$/.exec(e);
   if (many) return JSON.stringify((Array.isArray(data) ? data : []).map((x) => path(x, many[1])));
+  const pick = /^\[((?:\.[\w-]+)*)\.?\[\] \| \{([^{}]+)\}\]$/.exec(e);
+  if (pick) {
+    const keys = pick[2].split(',').map((k) => k.split(':').map((x) => x.trim()));
+    return JSON.stringify((path(data, pick[1]) || []).map((x) => Object.fromEntries(keys.map(([k, from]) => [k, path(x, from || k) ?? null]))));
+  }
+  if (e === 'length') return String(data?.length ?? 0);
   if (/^(\.[\w-]+)+$/.test(e) || e === '.') { const v = e === '.' ? data : path(data, e); return typeof v === 'string' ? v : JSON.stringify(v ?? null); }
   throw new Fail(`crew's GitHub helper cannot run the jq "${e}".`);
 }
@@ -289,6 +295,7 @@ export async function standInToken() {
 if (process.argv[1]?.endsWith('ghapi.mjs')) {
   standInToken()
     .then((token) => ghapi(process.argv.slice(2), { token }))
-    .then((out) => { if (out) process.stdout.write(out); process.exit(0); })
+    // Exit only once everything is written: leaving at once cuts an answer over 64 KB short.
+    .then((out) => process.stdout.write(out || '', () => process.exit(0)))
     .catch((e) => { process.stderr.write(`${e.message}\n`); process.exit(1); });
 }

@@ -143,6 +143,54 @@ test('start: with no git name it stops before claiming, instead of a claim with 
   assert.equal(g(dir, h, 'branch', '--show-current'), 'main');
 });
 
+/** crew's stand-in for gh, run as crew runs it, against a small GitHub. */
+async function standIn(args, body) {
+  const srv = http.createServer((q, s) => { q.resume(); s.end(JSON.stringify(body)); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const e = { ...process.env, CREW_CONFIG_DIR: path.join(tmp, 'nobody'), GH_TOKEN: 't', CREW_GITHUB_API: `http://127.0.0.1:${srv.address().port}` };
+  const r = await new Promise((done) => {
+    const c = spawn(process.execPath, [path.join(SCRIPTS, 'ghapi.mjs'), ...args], { env: e });
+    let out = '', err = ''; c.stderr.on('data', (x) => { err += x; });
+    setTimeout(() => c.stdout.on('data', (x) => { out += x; }), 300); // a reader that is slow to start, as a busy computer is
+    c.on('close', (code) => done({ code, out, err }));
+  });
+  srv.close();
+  return r;
+}
+
+test('without gh: an answer over 64 KB comes through whole', async () => {
+  const body = { text: 'x'.repeat(1500000) };
+  const r = await standIn(['api', 'big'], body);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out.length, JSON.stringify(body).length);
+});
+
+test('without gh: every jq expression in crew\'s scripts works', async () => {
+  const { jq } = await import('../scripts/ghapi.mjs');
+  const used = fs.readdirSync(SCRIPTS).filter((f) => f.endsWith('.mjs')).flatMap((f) => [...fs.readFileSync(path.join(SCRIPTS, f), 'utf8').matchAll(/'(?:--jq|-q)', *'([^'-][^']*)'/g)].map((m) => m[1]));
+  assert.ok(used.length > 8);
+  for (const e of used) assert.doesNotThrow(() => jq(e.startsWith('[.[]') ? [] : { check_runs: [] }, e), e);
+  assert.equal(jq([{ login: 'a', role_name: 'write', id: 1 }], '[.[] | {login, role: .role_name}]'), '[{"login":"a","role":"write"}]');
+  assert.equal(jq({ check_runs: [{ status: 'completed', conclusion: 'failure', id: 1 }] }, '[.check_runs[] | {status, conclusion}]'), '[{"status":"completed","conclusion":"failure"}]');
+  assert.equal(jq([{}, {}], 'length'), '2');
+});
+
+test('finish: a key in a very big change, and an env file in a folder with accents, are still caught; a chatty test run passes', { skip }, () => {
+  const h = home('leak');
+  const { dir } = repo('leak', h);
+  const chatty = `"${process.execPath}" -e "process.stdout.write('x'.repeat(3000000))"`;
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', review: 'off', people: [{ name: 'Me', github: 'me' }], commands: { test: chatty } }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q'); g(dir, h, 'switch', '-qc', 'me/5-x');
+  fs.writeFileSync(path.join(dir, 'data.txt'), 'some ordinary line\n'.repeat(100000));
+  fs.writeFileSync(path.join(dir, 'key.js'), `const k = "ghp_${'a1B2'.repeat(9)}";\n`);
+  fs.mkdirSync(path.join(dir, 'été')); fs.writeFileSync(path.join(dir, 'été', '.env'), 'A=b\n');
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'work');
+  const r = crew(dir, h, ['finish', '--trust-commands']);
+  assert.match(r.out, /possible secret in key\.js/);
+  assert.match(r.out, /été\/\.env looks like an env file/);
+  assert.doesNotMatch(r.out, /test failed/);
+});
+
 test('remotes: every way people write a GitHub address is read as owner/name; other hosts are not', async () => {
   const { githubSlug } = await import('../scripts/lib.mjs');
   for (const u of ['https://github.com/o/r', 'https://github.com/o/r/', 'https://github.com/o/r.git/', 'https://GitHub.com/o/r.git', 'https://www.github.com/o/r', 'https://me@github.com/o/r.git', 'git@github.com:o/r.git', 'git@github.com:/o/r.git', 'git@github.com-work:o/r.git', 'ssh://git@github.com/o/r.git', 'ssh://git@github.com:22/o/r.git', 'ssh://git@ssh.github.com:443/o/r.git', 'git://github.com/o/r']) assert.equal(githubSlug(u), 'o/r', u);

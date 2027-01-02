@@ -9,9 +9,12 @@ import { authFile } from './auth.mjs';
 
 const ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GH_NO_UPDATE_NOTIFIER: '1' };
 
+/** Node's own limit is 1 MB, and going over it reads as "no answer": a big diff would skip the secrets check. */
+const MAX_OUTPUT = 256 * 1024 * 1024;
+
 function exec(cmd, args, { cwd, timeout = 8000, trim = true } = {}) {
   try {
-    const out = execFileSync(cmd, args, { cwd, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: ENV, windowsHide: true });
+    const out = execFileSync(cmd, args, { cwd, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: ENV, windowsHide: true, maxBuffer: MAX_OUTPUT });
     return trim ? out.trim() : out;
   } catch {
     return null;
@@ -52,13 +55,14 @@ export function run(cmd, args, opts) {
 export function runAsync(cmd, args, { cwd, timeout = 10000 } = {}) {
   const [c, a] = resolveCmd(cmd, args);
   return new Promise((resolve) => {
-    execFile(c, a, { cwd, timeout, encoding: 'utf8', env: ENV, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) =>
+    execFile(c, a, { cwd, timeout, encoding: 'utf8', env: ENV, windowsHide: true, maxBuffer: MAX_OUTPUT }, (err, stdout) =>
       resolve(err ? null : stdout.trim()),
     );
   });
 }
 
-export const git = (args, o) => run('git', args, o);
+/** File names come back as they are: git's default writes an accented name as "\303\251", which matches nothing. */
+export const git = (args, o) => run('git', ['-c', 'core.quotePath=false', ...args], o);
 
 export function parseJson(text) {
   if (text == null) return null;
