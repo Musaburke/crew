@@ -165,6 +165,16 @@ test('[live x T1,T2,T3,T4,T5,T9] WebSocket: GET + upgrade only, Origin must matc
   assert.equal((await worker.fetch(get('/api/live?repo=a/b', { ...up, origin: H }), env())).status, 404); // no LIVE binding
 });
 
+test('[live] after a rename, an old link and the webhook still meet in the same room', async () => {
+  const rooms: string[] = [];
+  const e = env({ WEBHOOK_SECRET: WH, LIVE: { idFromName: (n: string) => { rooms.push(n); return n; }, get: () => ({ fetch: async () => new Response(null, { status: 200 }), changed: async () => 1 }) } });
+  const m = mockGitHub(() => Response.json({ id: 7, full_name: 'o/new-name' })); // GitHub answers the old name with the renamed repo
+  try { await worker.fetch(get('/api/live?repo=o/old-name', { upgrade: 'websocket', origin: H, cookie: await cookieFor() }), e); } finally { m.restore(); }
+  const b = '{"repository":{"id":7,"full_name":"o/new-name"}}';
+  await hook(b, { 'x-github-event': 'push', 'x-hub-signature-256': sig(b) }, e);
+  assert.deepEqual(rooms, ['7', '7']);
+});
+
 test('[live x T9] the room only ever sends the word "changed" (no data to leak)', async () => {
   const src = (await import('node:fs')).readFileSync(new URL('../src/live.ts', import.meta.url), 'utf8');
   assert.deepEqual([...src.matchAll(/ws\.send\(([^)]*)\)/g)].map((x) => x[1]), ["'changed'"]);
@@ -264,7 +274,7 @@ const woken: string[] = [];
 
 test('[webhook x T7,T1] forged, missing, replayed-with-other-body and malformed signatures are 401 and wake no room', async () => {
   woken.length = 0;
-  const b = '{"repository":{"full_name":"o/r"}}';
+  const b = '{"repository":{"id":7,"full_name":"o/r"}}';
   const ev = { 'x-github-event': 'push' };
   assert.equal((await hook(b, ev)).status, 401);
   assert.equal((await hook(b, { ...ev, 'x-hub-signature-256': sig(b, 'other') })).status, 401);
@@ -274,14 +284,14 @@ test('[webhook x T7,T1] forged, missing, replayed-with-other-body and malformed 
   assert.equal((await hook(b, { ...ev, 'x-hub-signature-256': 'sha256=' + '0'.repeat(64) })).status, 401);
   assert.equal(woken.length, 0);
   assert.equal((await hook(b, { ...ev, 'x-hub-signature-256': sig(b) })).status, 204);
-  assert.deepEqual(woken, ['o/r']);
+  assert.deepEqual(woken, ['7']);
 });
 
 test('[webhook x T6,T4,T5] signed but odd: not JSON 400, unknown event or no repo 204 without waking, oversize 413, GET is not a webhook, off without secret', async () => {
   woken.length = 0;
   const s = (b: string) => ({ 'x-hub-signature-256': sig(b), 'x-github-event': 'push' });
   assert.equal((await hook('nope', s('nope'))).status, 400);
-  const nb = '{"repository":{"full_name":"o/r"}}';
+  const nb = '{"repository":{"id":7,"full_name":"o/r"}}';
   assert.equal((await hook(nb, { 'x-hub-signature-256': sig(nb), 'x-github-event': 'ping' })).status, 204);
   assert.equal((await hook('{}', s('{}'))).status, 204);
   assert.equal(woken.length, 0);

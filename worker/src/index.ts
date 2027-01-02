@@ -12,7 +12,7 @@ import { Live, Refresher } from './live';
 import { MAX_SESSION, UA, endSession, refreshSession, tokenFrom } from './auth';
 import { addState, readState, readStates, tokenKey } from './refresh';
 import { signed, repoOf, readCapped } from './webhook';
-import { IMAGE_ID_RE, IMAGE_MAX_BYTES, IMAGE_OWNER_BYTES, imageKey, ownerBytes, sniff } from './images';
+import { IMAGE_ID_RE, IMAGE_MAX_BYTES, IMAGE_OWNER_BYTES, imageIdKey, imageKey, ownerBytes, sniff } from './images';
 import { parseReport, fileReport, ReportError, REPORT_MAX_BYTES } from './report';
 
 export { Live, Refresher };
@@ -249,7 +249,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
 const ACTION_MAX_BYTES = 512 * 1024;
 
 // A yes to "can this person see the repo?", kept for a minute so a thread of pictures is one GitHub call, not ten.
-const seen = new Map<string, { at: number }>();
+const seen = new Map<string, { at: number; id: number; owner: string }>();
 
 /** One image. Signed in, and able to see the repo on GitHub right now (within a minute). Never usable as a page. */
 async function showImage(req: Request, env: Env, url: URL, site: string | null): Promise<Response> {
@@ -262,12 +262,14 @@ async function showImage(req: Request, env: Env, url: URL, site: string | null):
   const id = url.searchParams.get('id') || '';
   if (!repo || !IMAGE_ID_RE.test(id)) return json({ error: 'No such image.' }, 404, extra);
   const k = `${await hash(got.s.a)}:${repo.owner}/${repo.name}`.toLowerCase();
-  if (!(Date.now() - (seen.get(k)?.at || 0) < 60000)) {
-    try { await ghUser(got.s.a, `/repos/${repo.owner}/${repo.name}`); }
+  let on = seen.get(k);
+  if (!on || Date.now() - on.at >= 60000) {
+    try { const r: any = await ghUser(got.s.a, `/repos/${repo.owner}/${repo.name}`); on = { at: Date.now(), id: r.id, owner: r.owner?.login || repo.owner }; }
     catch { return json({ error: 'You can’t see that repo.' }, 403, extra); }
-    remember(seen, k, { at: Date.now() }, MAX_INSTALLS);
+    remember(seen, k, on, MAX_INSTALLS);
   }
-  const hit = await env.IMAGES?.getWithMetadata<{ type: string }>(imageKey(repo, id), 'arrayBuffer');
+  let hit = await env.IMAGES?.getWithMetadata<{ type: string }>(imageIdKey(on.owner, on.id, id), 'arrayBuffer');
+  if (!hit?.value) hit = await env.IMAGES?.getWithMetadata<{ type: string }>(imageKey(repo, id), 'arrayBuffer');
   if (!hit?.value) return json({ error: 'No such image.' }, 404, extra);
   return new Response(hit.value, { headers: { ...SECURITY, 'content-type': sniff(new Uint8Array(hit.value)) || 'application/octet-stream', 'content-security-policy': "default-src 'none'; sandbox", 'cross-origin-resource-policy': 'same-origin', 'cache-control': 'private, max-age=300', ...extra } });
 }
@@ -289,8 +291,9 @@ async function upload(req: Request, env: Env, s: Session, repo: { owner: string;
   const id = randomHex(16);
   const size = raw.byteLength;
   try {
-    if (await ownerBytes(env.IMAGES, repo.owner) + size > IMAGE_OWNER_BYTES) return no(`${repo.owner} has used all its image space (100 MB).`, 403);
-    await env.IMAGES.put(imageKey(repo, id), raw, { metadata: { type, by: s.l, size } });
+    const owner: string = on.owner?.login || repo.owner; // GitHub's own answer: an old link can still say the old name
+    if (await ownerBytes(env.IMAGES, owner) + size > IMAGE_OWNER_BYTES) return no(`${owner} has used all its image space (100 MB).`, 403);
+    await env.IMAGES.put(imageIdKey(owner, on.id, id), raw, { metadata: { type, by: s.l, size } });
   } catch { return no('Could not upload the image. Crew’s free image storage is full, or has had all the uploads it takes today.', 503); }
   return json({ ok: true, id }, 201, extra);
 }
@@ -362,8 +365,9 @@ async function live(req: Request, env: Env, url: URL, origin: string | null): Pr
   const got = await session(req, env);
   if (!got) return json({ error: 'Sign in with GitHub to see your team.' }, 401);
   // Can this person see the repo? One small REST call, as them.
-  try { await github(got.s.a, repo, (u, i) => fetch(u, i)).changed!(null); } catch { return json({ error: 'You can’t see that repo, or crew isn’t installed on it.' }, 403); }
-  const res = await env.LIVE.get(env.LIVE.idFromName(`${repo.owner}/${repo.name}`.toLowerCase())).fetch(req);
+  let id: unknown;
+  try { id = (await ghUser(got.s.a, `/repos/${repo.owner}/${repo.name}`)).id; } catch { return json({ error: 'You can’t see that repo, or crew isn’t installed on it.' }, 403); }
+  const res = await env.LIVE.get(env.LIVE.idFromName(String(id))).fetch(req);
   // A sign-in refreshed just now must reach the browser: GitHub's refresh token is single use.
   if (!got.set || res.status !== 101) return res;
   return new Response(null, { status: 101, webSocket: res.webSocket, headers: { 'set-cookie': got.set } });

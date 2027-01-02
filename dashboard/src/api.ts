@@ -111,12 +111,15 @@ const OUT = 'crew:signed-out';
 // Signed out in another tab: leave this one too. Otherwise its next question to the server would send it to GitHub,
 // which signs the person straight back in.
 if (HOSTED) addEventListener('storage', (e) => { if (e.key === OUT && e.newValue) location.href = '/'; });
-export async function signOut() {
-  await fetch('/auth/logout', { method: 'POST', headers: { 'x-crew': '1' }, credentials: 'same-origin' }).catch(() => {});
+/** False when crew couldn't be reached: the sign-in cookie is still there, so the page must not look signed out. */
+export async function signOut(): Promise<boolean> {
+  const r = await fetch('/auth/logout', { method: 'POST', headers: { 'x-crew': '1' }, credentials: 'same-origin' }).catch(() => null);
+  if (!r?.ok) return false;
   sessionStorage.removeItem('crew:repo');
   localStorage.removeItem('crew:repo');
   localStorage.setItem(OUT, String(Date.now()));
   location.href = '/';
+  return true;
 }
 
 /** Calls `tick` every 15 s while the page is in view, and when it comes back into view. Returns a stop function.
