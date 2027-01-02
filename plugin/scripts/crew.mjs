@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
-import { run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, isTeam, clean } from './lib.mjs';
+import { githubSlug, run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, isTeam, clean } from './lib.mjs';
 import { commonDir, claimTask, releaseClaims, terminalId } from './chats.mjs';
 import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf, chatsHere, readWaits, waitWords } from './status.mjs';
 
@@ -96,6 +96,8 @@ const commands = {
     const n = Number(pos[0]);
     if (!n) fail('Usage: crew start <issue number> [--worktree] [--ok-clash] [--ok-blocked]');
     const me = myLogin(root) || fail("Not signed in to GitHub. Run: crew login (it prints a code to paste in the browser)");
+    const noName = gitNameFix(root);
+    if (noName) fail(noName);
     const dirty = git(['status', '--porcelain'], { cwd: root });
     // Changes made on main before the task existed come along to the new branch; work on another task never does.
     const onMainNow = git(['branch', '--show-current'], { cwd: root }) === cfg.mainBranch;
@@ -420,7 +422,7 @@ const commands = {
       counts[key] = (counts[key] || 0) + 1;
     }
     const pkg = parseJson(fs.existsSync(path.join(root, 'package.json')) ? fs.readFileSync(path.join(root, 'package.json'), 'utf8') : null);
-    const remote = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+    const remote = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
     const collaborators = remote ? parseJson(run('gh', ['api', `repos/${remote}/collaborators`, '--jq', '[.[].login]'])) : null;
     const main = git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: root })?.replace('origin/', '') || git(['branch', '--show-current'], { cwd: root }) || 'main';
     say(JSON.stringify({ repo: remote, mainBranch: main, me: myLogin(root), collaborators, folders: counts, scripts: pkg?.scripts || {}, hasCrewJson: fs.existsSync(path.join(root, 'crew.json')), existing: loadConfig(root) }, null, 2));
@@ -496,7 +498,7 @@ const commands = {
     }
 
     // A typo in a GitHub login only shows up much later (no reviews, missing from status), so check now.
-    const remote = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+    const remote = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
     const collab = remote ? parseJson(run('gh', ['api', `repos/${remote}/collaborators`, '--paginate', '--jq', '[.[].login]'], { timeout: 15000 })) : null;
     if (Array.isArray(collab)) {
       const known = new Set(collab.map((l) => l.toLowerCase()));
@@ -517,28 +519,43 @@ const commands = {
   async 'auto-setup'() {
     if (!root) fail('Not inside a git repo.');
     const repo = repoName(root);
+    const origin = git(['remote', 'get-url', 'origin'], { cwd: root });
+    if (!repo && origin) fail(`crew only works with GitHub, and this repo's origin is somewhere else: ${origin.replace(/\/\/[^@/]*@/, '//')}`);
     if (!repo) fail('This repo has no GitHub remote yet. Put it on GitHub first (git remote add origin <url> and push), then set up crew.');
     const r = readiness();
     if (!r.ok) fail(`First:\n${r.problems.map((p) => `- ${p.text}${p.run ? ` run: ${p.run}` : ''}${p.manual ? ` the user types: ${p.manual}` : ''}`).join('\n')}\nThen run auto-setup again.`, 2);
     const solo = flag('solo');
     undecline(repo);
     const info = parseJson(run('gh', ['api', `repos/${repo}`], { cwd: root, timeout: 15000 }));
-    if (fs.existsSync(path.join(root, 'crew.json'))) {
+    // On means committed. A crew.json only on disk is left from a setup that stopped half way (or written by hand): finish it.
+    const isOn = () => fs.existsSync(path.join(root, 'crew.json')) && Boolean(git(['ls-tree', '--name-only', 'HEAD', '--', 'crew.json'], { cwd: root }));
+    const already = async () => {
       say(`crew is on in ${repo} (the team already set it up). To change the team, areas or commands, ask for crew setup.`);
       // Set up before the App was offered, or nobody clicked Install: offer it now, as setup would have.
       if ((await appOn(repo)) === false) askInstall(repo, info, false);
-      return;
-    }
+    };
+    if (isOn()) return already();
+    const noName = gitNameFix(root);
+    if (noName) fail(noName);
     // Without gh, crew talks to GitHub through the crew App, so the App has to be on the repo before anything else.
     const viaApp = ghBin().cmd !== 'gh';
     const installed = Boolean(await hostedFor(repo));
     if (viaApp && (!info || !installed)) return askInstall(repo, info, true);
-    const main = info?.default_branch || git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: root })?.replace('origin/', '') || 'main';
     const branch = git(['branch', '--show-current'], { cwd: root });
+    // Nothing on GitHub yet: the first branch pushed becomes the repo's main one, whatever GitHub calls it until then.
+    const empty = branch && git(['ls-remote', '--heads', 'origin'], { cwd: root }) === '';
+    const main = (empty && branch) || info?.default_branch || git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: root })?.replace('origin/', '') || 'main';
     if (branch !== main) fail(`Switch to ${main} first (you are on ${branch || 'no branch'}), then run auto-setup again.`);
-    if (git(['status', '--porcelain', '--untracked-files=no'], { cwd: root })) fail(`You have uncommitted changes on ${main}. Commit or stash them, then run auto-setup again.`);
+    const half = fs.existsSync(path.join(root, 'crew.json')); // setup's own files from the earlier try don't count as the user's changes
+    if (git(['status', '--porcelain', '--untracked-files=no', '--', '.', ...(half ? SETUP_FILES.map((f) => `:(exclude)${f}`) : [])], { cwd: root })) fail(`You have uncommitted changes on ${main}. Commit or stash them, then run auto-setup again.`);
     sh('git', ['pull', '--ff-only', 'origin', main], root);
+    if (isOn()) return already(); // a teammate set it up since this clone last caught up
+    if (git(['cat-file', '-e', `origin/${main}:crew.json`], { cwd: root }) !== null) fail(`crew is already set up on GitHub's ${main}, but this copy could not catch up with it. Run git pull, sort out what it says, and crew is on.`);
+    const crewJson = path.join(root, 'crew.json');
+    const before = half ? fs.readFileSync(crewJson, 'utf8') : null;
     const result = await commands.setup(solo ? soloAnswers(defaultAnswers(root, repo, main), myLogin(root)) : defaultAnswers(root, repo, main));
+    // A crew.json someone wrote or edited before it was ever committed keeps their choices.
+    if (before && parseJson(before) && isSolo(parseJson(before)) === solo) fs.writeFileSync(crewJson, before);
     // The status line lives in the user's own settings: solo setup offers it instead of adding it.
     if (!solo) try { if (!statuslineConf().installed) installStatusline(); } catch {}
     // Commit only what setup wrote, never anything else lying around.
@@ -550,17 +567,17 @@ const commands = {
     let how;
     const p = sh('git', ['push', 'origin', `HEAD:${main}`], root, 60000);
     if (p.ok) how = `Committed "Set up crew" to ${main} and pushed it.`;
-    else if (!/protected|GH006|GH013|rule violations|required status|review/i.test(p.err)) {
+    else if (!/protected|GH006|GH013|rule violations|required status|review/i.test(p.err.replaceAll(repo, '').replaceAll(origin, ''))) { // a repo called code-review is not a protected one
       if (c.ok) sh('git', ['reset', '--soft', 'HEAD~1'], root); // keep the files, undo the commit, so a retry starts clean
       fail(`Setup wrote the files, but GitHub refused the push: ${p.err.split('\n').find((l) => /denied|not granted|403|error/i.test(l)) || p.err}\n${viaApp ? 'If the crew App was installed before, its new permissions need accepting: open https://github.com/settings/installations, click Configure next to crew dashboard, then Review request and Accept. ' : ''}Then run auto-setup again.`);
     } else {
       // main is protected: the same change goes through a pull request instead.
       sh('git', ['branch', '-f', 'crew-setup', 'HEAD'], root);
       sh('git', ['reset', '--hard', `origin/${main}`], root);
-      const issue = sh('gh', ['issue', 'create', '--title', 'Set up crew', '--body', "Add crew so our Claude Code sessions don't clash."], root);
-      const n = /\/issues\/(\d+)/.exec(issue.out)?.[1];
       const pushed = sh('git', ['push', '-u', 'origin', 'crew-setup'], root, 60000);
       if (!pushed.ok) fail(`${main} is protected and pushing the crew-setup branch failed too: ${pushed.err}`);
+      const issue = sh('gh', ['issue', 'create', '--title', 'Set up crew', '--body', "Add crew so our Claude Code sessions don't clash."], root);
+      const n = /\/issues\/(\d+)/.exec(issue.out)?.[1];
       sh('git', ['switch', 'crew-setup'], root);
       const pr = sh('gh', ['pr', 'create', '--title', 'Set up crew', '--body', `${n ? `Closes #${n}\n\n` : ''}Adds crew.json, team docs, PR and issue templates and the crew PR check.`, '--base', main, '--head', 'crew-setup', '--label', 'area:shared'], root);
       how = `${main} is protected, so the setup is a pull request: ${pr.ok ? pr.out : `(could not open it: ${pr.err})`}. ${solo ? 'Merge it once its checks pass.' : 'It needs one approval and a merge.'}`;
@@ -627,6 +644,8 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     if (process.platform === 'win32') ok(Boolean(run('bash', ['--version'])), 'Git Bash found (crew\'s hooks run in it)', 'Install Git for Windows (it brings Git Bash): winget install -e --id Git.Git, then restart Claude Code. No WSL needed');
     const me = run('gh', ['api', 'user', '-q', '.login'], { timeout: 8000 });
     ok(Boolean(me), `Signed in to GitHub${me ? ` as ${me} (${ghBin().cmd === 'gh' ? 'through gh' : "crew's own sign-in"})` : ''}`, 'Run: crew login (prints a code to paste in the browser)');
+    const noName = gitNameFix(root || process.cwd());
+    ok(!noName, noName ? 'git has no name and email to commit with' : 'git knows your name and email', noName.split('\n').slice(1).join('\n     -> '));
     ok(Boolean(root), 'Inside a git repo', 'cd into your project folder');
     if (root) {
       const remote = git(['remote', 'get-url', 'origin'], { cwd: root });
@@ -671,7 +690,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const cfg = need(root);
     const r = readiness();
     if (!r.ok) fail(`The dashboard needs this first:\n${r.problems.map((p) => `- ${p.text}${p.run ? `\n  run: ${p.run}` : ''}${p.manual ? `\n  the user types: ${p.manual}` : ''}`).join('\n')}`);
-    const repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+    const repo = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) fail('This repo has no GitHub remote, so there is nothing to show yet.');
     void cfg;
     // The hosted page when the crew App is installed on this repo (works on a phone too); else the local one.
@@ -713,7 +732,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     if (!file) return say(docLine);
     const p = parseJson(fs.readFileSync(file, 'utf8'));
     if (!p || !Array.isArray(p.phases) || !p.phases.length) fail('The plan file needs a "phases" list.');
-    const repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+    const repo = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
     const me = myLogin(root);
     const team = new Set(cfg.people.map((x) => String(x.github).toLowerCase()));
     const date = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
@@ -783,7 +802,7 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     const rep = await import('./report.mjs');
     // Words that could say who or where: this repo, its owner, the people on the team, and you.
     const cfg = root ? loadConfig(root) : null;
-    const slug = root ? (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '') : '';
+    const slug = root ? githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root })) : '';
     const known = [slug, ...slug.split('/'), root ? path.basename(root) : '', myLogin(root) || '', git(['config', 'user.name']) || '', ...(git(['config', 'user.name']) || '').split(/\s+/), (git(['config', 'user.email']) || '').split('@')[0], ...((cfg && !cfg.error && cfg.people) || []).flatMap((p) => [p.github, p.name]), os.userInfo().username].filter((w) => w && w.toLowerCase() !== 'crew');
     const what = rep.scrub(what0, { known }).slice(0, 2000);
     const error = opt('error') ? rep.scrub(String(opt('error')), { known }).slice(0, 1500) : '';
@@ -1056,7 +1075,7 @@ export const SECRET_PATTERNS = [
 
 /** crew.json as it is on the base branch, so a pull request cannot loosen the rules it is checked by. */
 function baseConfig(base) {
-  const repo = process.env.GITHUB_REPOSITORY || (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+  const repo = process.env.GITHUB_REPOSITORY || githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
   const text = repo && base ? run('gh', ['api', `repos/${repo}/contents/crew.json?ref=${encodeURIComponent(base)}`, '-H', 'Accept: application/vnd.github.raw'], { timeout: 15000 }) : null;
   const cfg = parseJson(text);
   if (!cfg) return loadConfig(root); // no crew.json on the base yet (the setup PR itself)
@@ -1474,9 +1493,7 @@ export function openDashboardLater(r = root) {
 /** owner/name of a repo's GitHub origin, or null. */
 export function repoName(r) {
   const url = git(['remote', 'get-url', 'origin'], { cwd: r }) || '';
-  if (!/github\.com[:/]/.test(url)) return null;
-  const full = url.replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
-  return /^[\w.-]+\/[\w.-]+$/.test(full) ? full : null;
+  return githubSlug(url) || null;
 }
 
 // ---------- consent: crew only ever runs in repos someone said yes to ----------
@@ -1574,6 +1591,14 @@ export function pushReady(r = root) {
   git(['config', '--local', '--add', 'credential.https://github.com.helper', helper], { cwd: r });
   t = test();
   return t;
+}
+
+/** git refuses to commit without a name and email. What to run, with this person's own GitHub name filled in, or ''. */
+function gitNameFix(r) {
+  if (git(['var', 'GIT_COMMITTER_IDENT'], { cwd: r }) && git(['var', 'GIT_AUTHOR_IDENT'], { cwd: r })) return '';
+  const login = myLogin(r) || 'your-github-name';
+  const id = parseJson(run('gh', ['api', `users/${login}`], { cwd: r, timeout: 8000 }))?.id;
+  return `git doesn't know who you are on this computer, so it can't commit. Nothing was changed. Run these (they use GitHub's private address; use another name or email if the user prefers), then try again:\ngit config --global user.name "${login}"\ngit config --global user.email "${id ? `${id}+` : ''}${login}@users.noreply.github.com"`;
 }
 
 /** What this computer still needs for crew, with the exact fix for its system. Claude runs "run"; "manual"

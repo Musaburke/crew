@@ -65,6 +65,14 @@ export function parseJson(text) {
   try { return JSON.parse(text); } catch { return null; }
 }
 
+/** owner/name from a GitHub remote address, or '' for any other host. Covers what people really have: https with or
+ * without .git or a trailing slash, git@, ssh:// with a port, ssh.github.com, and the "github.com-work" host names
+ * people with two accounts put in their ssh config. */
+export function githubSlug(url) {
+  const m = /^(?:.*[@/])?(?:(?:www|ssh)\.)?github\.com(?:-[\w.-]+)?(?::\d+(?=\/))?[:/]\/*([\w.-]+)\/([\w.-]+?)(?:\.git)?\/*$/i.exec(String(url || '').trim());
+  return m ? `${m[1]}/${m[2]}` : '';
+}
+
 /** The repo root for a starting folder, or null when not in a git repo. */
 export function repoRoot(start = process.cwd()) {
   return git(['rev-parse', '--show-toplevel'], { cwd: start });
@@ -83,7 +91,7 @@ export function cacheDir(root) {
  * repo's .git (another worktree or a lost cache would forget it), and made with an atomic create, so two chats starting
  * at once can't both get true. */
 export function onceEver(root, name) {
-  const remote = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '').toLowerCase();
+  const remote = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root })).toLowerCase();
   const key = crypto.createHash('sha256').update(remote || fs.realpathSync.native(root)).digest('hex').slice(0, 16);
   const dir = path.join(os.homedir(), '.claude', 'crew', 'once');
   try {
@@ -113,7 +121,7 @@ export function declinedHere(root) {
   const f = path.join(os.homedir(), '.claude', 'crew', 'declined.json');
   if (!fs.existsSync(f)) return false;
   const d = parseJson(fs.readFileSync(f, 'utf8')) || {};
-  const remote = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+  const remote = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
   return Boolean(d[remote]?.declined || d[root]?.declined);
 }
 

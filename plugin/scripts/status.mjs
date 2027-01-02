@@ -1,7 +1,7 @@
 // Collects what everyone is doing from GitHub and git, finds clashes, and renders it as text.
 // Used by the session-start hook, the status line (through the cache), /crew:status and the CLI.
 import { spawnSync } from 'node:child_process';
-import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, addCollaborators, isSolo, FENCE_START, FENCE_END } from './lib.mjs';
+import { run, runAsync, git, parseJson, loadConfig, myLogin, nameOf, personByLogin, areaOf, issueFromBranch, relativeTime, readCache, writeCache, guardMode, testAs, clean, isTeam, addCollaborators, isSolo, FENCE_START, FENCE_END, githubSlug } from './lib.mjs';
 import { readUnread } from './notes.mjs';
 import { chatMap } from './chats.mjs';
 
@@ -247,7 +247,7 @@ export async function collect(root, { fetch = true } = {}) {
   status.behind = Number(git(['rev-list', '--count', `HEAD..origin/${main}`], { cwd: root }) || 0);
   status.guard = guardMode(root);
   status.main = main;
-  status.repo = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+  status.repo = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
   if (!status.me) return status;
   if (isSolo(cfg)) status.mode = 'solo'; else await refreshCollaborators(root, status.repo, cfg);
 

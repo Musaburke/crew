@@ -326,6 +326,7 @@ function validate(schema, value, at = 'crew.json') {
 
 test('setup: appends to AGENTS.md and CLAUDE.md once, pins the PR check, narrow permissions, flags unknown logins', { skip }, () => {
   const r = repo('setup');
+  g(r, 'remote', 'set-url', 'origin', 'https://github.com/o/setup.git'); // the login check only runs for a GitHub repo
   fs.writeFileSync(path.join(r, 'AGENTS.md'), '# Ours\n');
   fs.writeFileSync(path.join(r, 'CLAUDE.md'), '# Ours\n');
   fs.mkdirSync(path.join(r, '.claude'));

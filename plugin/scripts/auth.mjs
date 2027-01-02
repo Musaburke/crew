@@ -71,16 +71,34 @@ export async function pollDevice(dev, { f = fetch, sleep = (ms) => new Promise((
 }
 
 /** A working token from crew's own sign-in, refreshed when under 10 minutes are left; null when there is none. */
-export async function crewToken({ f = fetch, now = Date.now } = {}) {
+export async function crewToken({ f = fetch, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const a = readAuth();
   if (!a) return null;
   if (!a.expires || a.expires - now() > 600000) return a.token;
   if (!a.refresh || (a.refreshExpires && a.refreshExpires < now())) return null;
-  const r = await post(`${GITHUB}/login/oauth/access_token`, { client_id: CLIENT_ID, grant_type: 'refresh_token', refresh_token: a.refresh }, f).catch(() => ({}));
-  if (!r.access_token) return a.expires > now() ? a.token : null; // offline: use what is left
-  const next = fromGrant(r, now());
-  saveAuth(next);
-  return next.token;
+  // GitHub takes each refresh token once, and several crew processes wake up together (a hook, the status line, a
+  // command). One refreshes; the rest wait for the token it saves, or they would look signed out.
+  const lock = `${authFile()}.lock`;
+  const grab = () => { try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); return true; } catch { return false; } };
+  let mine = grab();
+  for (let i = 0; !mine && i < 50; i++) {
+    await sleep(100);
+    const b = readAuth();
+    if (b && b.token !== a.token) return b.token;
+    try { if (Date.now() - fs.statSync(lock).mtimeMs > 15000) fs.rmSync(lock, { force: true }); } catch {} // left by a process that died
+    mine = grab();
+  }
+  const left = () => (a.expires > now() ? a.token : null); // offline: use what is left
+  if (!mine) return left();
+  try {
+    const b = readAuth(); // someone may have refreshed just before this process got the lock
+    if (b && b.token !== a.token) return b.token;
+    const r = await post(`${GITHUB}/login/oauth/access_token`, { client_id: CLIENT_ID, grant_type: 'refresh_token', refresh_token: a.refresh }, f).catch(() => ({}));
+    if (!r.access_token) return left();
+    const next = fromGrant(r, now());
+    saveAuth(next);
+    return next.token;
+  } finally { fs.rmSync(lock, { force: true }); }
 }
 
 // `node auth.mjs poll <device_code> <interval> <expires_in>`: crew login starts this in the background.

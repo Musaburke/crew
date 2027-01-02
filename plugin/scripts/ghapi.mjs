@@ -5,6 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { crewToken } from './auth.mjs';
+import { githubSlug } from './lib.mjs';
 
 const API = process.env.CREW_GITHUB_API || 'https://api.github.com';
 
@@ -51,8 +52,7 @@ export function client(token, f = fetch) {
 export function repoHere(cwd = process.cwd()) {
   let url = '';
   try { url = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch {}
-  const full = url.replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
-  const [owner, name] = full.split('/');
+  const [owner, name] = githubSlug(url).split('/');
   return owner && name ? { owner, name, full: `${owner}/${name}` } : null;
 }
 function branchHere(cwd = process.cwd()) {

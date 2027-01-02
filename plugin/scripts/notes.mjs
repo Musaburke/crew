@@ -6,14 +6,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { git, run, readCache, writeCache, cacheDir, issueFromBranch, loadConfig, toPosix, testAs } from './lib.mjs';
+import { git, run, readCache, writeCache, cacheDir, issueFromBranch, loadConfig, toPosix, testAs, githubSlug } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEEK = 7 * 86400000;
 
 export const newCid = () => crypto.randomBytes(9).toString('hex');
 export function repoOf(root) {
-  const full = (git(['remote', 'get-url', 'origin'], { cwd: root }) || '').replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
+  const full = githubSlug(git(['remote', 'get-url', 'origin'], { cwd: root }));
   const [owner, name] = full.split('/');
   return owner && name && /^[\w.-]+$/.test(owner) && /^[\w.-]+$/.test(name) ? { owner, name } : null;
 }
