@@ -33,9 +33,12 @@ export function decide(input, ctx) {
       const words = gitWords(part, env, piped);
       if (!words) continue;
       const sub = subOf(words);
-      if (moved.test(sub || '') && !words.includes('--')) { switched = true; continue; }
-      if (switched && ['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am', 'pull'].includes(sub)) return deny(`This command switches branch and then runs git ${sub}. ${later}`);
+      // From a branch, making a new one (-b, -c) can't end on main, even when it fails: only a bare push still waits.
+      if (moved.test(sub || '') && !words.includes('--')) { switched = switched === true || onMain || !makesBranch(words, main) ? true : 'new'; continue; }
       const at = words.indexOf(sub, words.findIndex(isGit) + 1);
+      if (/^(--abort|--quit|--help)$/.test(words[at + 1] || '') && words.length === at + 2) continue; // backs out or explains: nothing lands
+      // A plain "git pull" is fine on any branch, main included, so it is fine after a switch too.
+      if (switched === true && (['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am'].includes(sub) || (sub === 'pull' && pushArgs(words.slice(at + 1)).targets.length))) return deny(`This command switches branch and then runs git ${sub}. ${later}`);
       // Settings given on the command line can rename a push or choose what it sends: then the words below mean nothing.
       if (words.slice(0, Math.max(at, 0)).some((w) => /^(alias\.|push\.default=(matching|upstream|tracking)|remote\.[^=]*\.(push|mirror)=)/i.test(w)))
         return deny('Run git without alias, push.default or remote push settings on the command line, so crew can see what it does.');
@@ -49,12 +52,16 @@ export function decide(input, ctx) {
         if (targets.some((w) => landsOn(w, main)) || workedOut(targets, main))
           return deny(`Never push to ${main}. Open a pull request instead (the crew finish skill does it).`);
         if (/^(\S*\/)?xargs$/.test(words[0])) return deny('Name the branch in the push itself, not through xargs, so crew can check where it goes.');
+        // Tags alone: git then pushes no branch at all.
+        if (flags.includes('--tags') && targets.length <= 1) continue;
         // No refspec given: git pushes to @{push}, which can be main (push.default=upstream with main as upstream).
         if (targets.length <= 1 && ctx.pushDest && ctx.pushDest.replace(/^[^/]+\//, '') === main)
           return deny(`This branch pushes to ${main} by default. Push to your own branch: git push -u origin HEAD:<your-branch>.`);
         // No refspec, or a bare HEAD, pushes whatever branch the switch landed on: main, maybe.
         if (switched && (targets.length <= 1 || targets.slice(1).some((w) => /^(HEAD|@)$/.test(w)))) return deny(`This command switches branch and then pushes without naming the branch. ${later}`);
-        if (onMain) return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
+        // Every target named, and none of them main (checked above): a tag, another branch, an old branch to delete.
+        const named = targets.length > 1 && targets.slice(1).every((w) => /^[\w./:-]+$/.test(w) && !/^(HEAD|@)$/.test(w));
+        if (onMain && !named) return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
       }
       if (onMain && ['commit', 'merge', 'rebase', 'cherry-pick', 'revert', 'am'].includes(sub) && !(sub === 'merge' && words.includes('--ff-only')))
         return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
@@ -63,7 +70,7 @@ export function decide(input, ctx) {
   }
 
   // File edits.
-  if (rel == null) return null; // outside this repo
+  if (rel == null || (onMain && ctx.root && neverCommitted(ctx.root, rel))) return null; // outside this repo, or git ignores it (.env)
   if (onMain) return deny(`You are on ${main}. Set the work up as a task yourself, without asking: crew start <n> for the matching open issue (write one first with crew gh issue create if none fits), tell the user in one line, then carry on on that branch. Ask only if start reports a clash.`);
   if (mode === 'off') return null;
   // Another chat of the same person changed this file a moment ago: ask once, before one undoes the other.
@@ -93,6 +100,22 @@ export function decide(input, ctx) {
   const tip = 'To stop these questions, tell Claude "just warn me about other areas" or "turn the area check off".';
   if (mode === 'warn') return { warn: `${why} (guard: warn)` };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `crew: ${why} Allow this edit? ${tip}` } };
+}
+
+/** Does this checkout or switch make a new branch with a plain name that is not main? */
+function makesBranch(words, main) {
+  const i = words.findIndex((w) => /^-[bc]$/.test(w));
+  return i > 0 && /^[\w./-]+$/.test(words[i + 1] || '') && words[i + 1] !== main;
+}
+
+/** A file that can't end up on main: git ignores it (.env, node_modules, dist), or it is a stale .git lock. git does not
+ * call a folder ignored while a tracked file is in it. */
+function neverCommitted(root, rel) {
+  const p = toPosix(rel);
+  if (/^\.git\/([\w.-]+\/)*[\w.-]+\.lock$/.test(p)) return true;
+  if (!p) return false;
+  // "dist/" in .gitignore only matches a folder, and one that is not there yet needs the slash to read as one.
+  return git(['check-ignore', '--', p, ...(fs.existsSync(path.join(root, p)) ? [] : [`${p}/`])], { cwd: root }) !== null;
 }
 
 /** Commands whose arguments are only text or a search: a git command quoted inside them is not run. */
@@ -441,7 +464,7 @@ function partWrite(part, root, cwd, env) {
     if (/\$/.test(x)) return false;
     const abs = realish(path.resolve(cwd, x.replace(/^~(?=[\\/])/, os.homedir())));
     const rel = path.relative(root, abs);
-    return !rel.startsWith('..') && !path.isAbsolute(rel);
+    return !rel.startsWith('..') && !path.isAbsolute(rel) && !neverCommitted(root, rel);
   };
   const toks = lexWords(part);
   if (toks[0]?.v === '{') toks.shift();
