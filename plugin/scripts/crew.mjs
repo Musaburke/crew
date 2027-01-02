@@ -463,7 +463,9 @@ const commands = {
     put('docs/contract.md', tpl('docs/contract.md'));
     put('docs/decisions.md', tpl('docs/decisions.md'));
     put('docs/notes.md', tpl('docs/notes.md'));
-    put('.github/pull_request_template.md', tpl('github/pull_request_template.md'));
+    // GitHub also reads one from the top folder or docs/, and ours in .github would quietly win over the team's own.
+    const hasTemplate = ['', 'docs', '.github'].some((d) => { try { return fs.readdirSync(path.join(root, d)).some((f) => /^pull_request_template(\.(md|txt))?$/i.test(f)); } catch { return false; } });
+    if (!hasTemplate) put('.github/pull_request_template.md', tpl('github/pull_request_template.md'));
     put('.github/ISSUE_TEMPLATE/task.md', tpl('github/ISSUE_TEMPLATE/task.md'));
     // Pinned to this version, so a later change to crew never reaches the team's CI until they choose it.
     put('.github/workflows/crew-check.yml', pinTo(tpl('github/workflows/crew-check.yml'), VERSION));
@@ -471,13 +473,15 @@ const commands = {
     // AGENTS.md: the same rules for teammates who use another AI tool, or none.
     const solo = a.mode === 'solo';
     const rules = tpl(solo ? 'AGENTS.solo.md' : 'AGENTS.md');
+    // Mac and Windows open Agents.md when asked for AGENTS.md, but git only takes the name the file really has.
+    const real = (name) => fs.readdirSync(root).find((f) => f === name) || fs.readdirSync(root).find((f) => f.toLowerCase() === name.toLowerCase()) || name;
     const agents = path.join(root, 'AGENTS.md');
     if (!fs.existsSync(agents)) put('AGENTS.md', rules);
-    else if (!fs.readFileSync(agents, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(agents, `\n${rules}`); written.push('AGENTS.md (crew section added)'); }
+    else if (!fs.readFileSync(agents, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(agents, `\n${rules}`); written.push(`${real('AGENTS.md')} (crew section added)`); }
     const claudeMd = path.join(root, 'CLAUDE.md');
     const pointer = solo ? '\n<!-- crew -->\nThis repo uses crew in solo mode: read AGENTS.md before changing files. Use crew\'s skills yourself; the user never needs to type a crew command.\n' : '\n<!-- crew -->\nThis repo uses crew: read AGENTS.md (team rules) and docs/ before starting. Use crew\'s skills yourself to start, pause and finish work; the user never needs to type a crew command.\n';
     if (!fs.existsSync(claudeMd)) put('CLAUDE.md', `# CLAUDE.md\n${pointer}`);
-    else if (!fs.readFileSync(claudeMd, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(claudeMd, pointer); written.push('CLAUDE.md (crew line added)'); }
+    else if (!fs.readFileSync(claudeMd, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(claudeMd, pointer); written.push(`${real('CLAUDE.md')} (crew line added)`); }
 
     // Project settings: teammates who open the repo in Claude Code get asked to install crew. Solo has no teammates, so
     // setup leaves every settings file alone.
@@ -538,6 +542,8 @@ const commands = {
     if (isOn()) return already();
     const noName = gitNameFix(root);
     if (noName) fail(noName);
+    // Without write access nothing below can work: say so before writing ten files into their folder.
+    if (info?.permissions && info.permissions.push === false) fail(`You can read ${repo} but not change it, so you can't set crew up there. Nothing was changed. Ask ${repo.split('/')[0]} to give you write access, or to set crew up themselves.`);
     // Without gh, crew talks to GitHub through the crew App, so the App has to be on the repo before anything else.
     const viaApp = ghBin().cmd !== 'gh';
     const installed = Boolean(await hostedFor(repo));
@@ -552,6 +558,11 @@ const commands = {
     sh('git', ['pull', '--ff-only', 'origin', main], root);
     if (isOn()) return already(); // a teammate set it up since this clone last caught up
     if (git(['cat-file', '-e', `origin/${main}:crew.json`], { cwd: root }) !== null) fail(`crew is already set up on GitHub's ${main}, but this copy could not catch up with it. Run git pull, sort out what it says, and crew is on.`);
+    // Setup pushes ${main}, and that would publish commits the user has not pushed yet.
+    const mine = git(['log', '--format=%s', empty ? 'HEAD' : `origin/${main}..HEAD`, '--'], { cwd: root })?.split('\n').filter(Boolean) || [];
+    const behind = !empty && Number(git(['rev-list', '--count', `HEAD..origin/${main}`], { cwd: root })) > 0;
+    if (mine.length && behind) fail(`Your ${main} and GitHub's have both moved on: you have ${mine.length} commit${mine.length === 1 ? '' : 's'} GitHub does not, and it has some you don't. Nothing was changed. Run git pull --no-rebase origin ${main}, sort out what it says, git push, then run auto-setup again.`);
+    if (mine.length) fail(`${main} has ${mine.length} commit${mine.length === 1 ? '' : 's'} not on GitHub yet (${mine.slice(0, 3).map((m) => `"${clean(m)}"`).join(', ')}${mine.length > 3 ? ', ...' : ''}), and setting up crew would push ${mine.length === 1 ? 'it' : 'them'} too. Nothing was changed. Ask the user if that is fine. If so, run git push origin ${main}, then auto-setup again.`);
     const crewJson = path.join(root, 'crew.json');
     const before = half ? fs.readFileSync(crewJson, 'utf8') : null;
     const result = await commands.setup(solo ? soloAnswers(defaultAnswers(root, repo, main), myLogin(root)) : defaultAnswers(root, repo, main));
@@ -562,6 +573,8 @@ const commands = {
     // Commit only what setup wrote, never anything else lying around.
     const files = [...new Set([...result.written.map((f) => f.replace(/ \(.*\)$/, '')), ...SETUP_FILES])].filter((f) => !(solo && f.startsWith('.claude/')) && fs.existsSync(path.join(root, f)));
     sh('git', ['add', '--', ...files], root);
+    const ignored = files.filter((f) => git(['check-ignore', '-q', '--', f], { cwd: root }) !== null);
+    if (ignored.length) result.warnings.push(`.gitignore leaves out ${ignored.join(', ')}, so ${ignored.length === 1 ? 'it stays' : 'they stay'} on this computer only.${ignored.includes('.claude/settings.json') ? ' Teammates will not be asked to install crew: send them the two install lines from https://github.com/Musaburke/crew.' : ''}`);
     const c = sh('git', ['commit', '-m', 'Set up crew', '-m', 'Adds crew.json, team docs, PR and issue templates and the crew PR check.'], root);
     if (!c.ok && !/nothing to commit/.test(c.out + c.err)) fail(`Setup wrote the files, but the commit failed: ${c.err || c.out}`);
     pushReady();
@@ -573,9 +586,14 @@ const commands = {
       fail(`Setup wrote the files, but GitHub refused the push: ${p.err.split('\n').find((l) => /denied|not granted|403|error/i.test(l)) || p.err}\n${viaApp ? 'If the crew App was installed before, its new permissions need accepting: open https://github.com/settings/installations, click Configure next to crew dashboard, then Review request and Accept. ' : ''}Then run auto-setup again.`);
     } else {
       // main is protected: the same change goes through a pull request instead.
-      sh('git', ['branch', '-f', 'crew-setup', 'HEAD'], root);
+      // Someone may have asked already: their pull request is the one to merge, and never pushed over.
+      const waiting = Boolean(git(['ls-remote', '--heads', 'origin', 'crew-setup'], { cwd: root }));
+      const open = waiting ? parseJson(run('gh', ['pr', 'list', '--head', 'crew-setup', '--state', 'open', '--json', 'url'], { cwd: root, timeout: 15000 }))?.[0] : null;
+      if (waiting) sh('git', ['fetch', 'origin', '+refs/heads/crew-setup:refs/remotes/origin/crew-setup'], root);
+      sh('git', ['branch', '-f', 'crew-setup', waiting ? 'origin/crew-setup' : 'HEAD'], root);
       sh('git', ['reset', '--hard', `origin/${main}`], root);
-      const pushed = sh('git', ['push', '-u', 'origin', 'crew-setup'], root, 60000);
+      if (open) return say(`crew's setup for ${repo} is already waiting in a pull request: ${open.url}. ${main} is protected, so crew turns on once that is merged. Nothing else was changed.`);
+      const pushed = waiting ? { ok: true } : sh('git', ['push', '-u', 'origin', 'crew-setup'], root, 60000);
       if (!pushed.ok) fail(`${main} is protected and pushing the crew-setup branch failed too: ${pushed.err}`);
       const issue = sh('gh', ['issue', 'create', '--title', 'Set up crew', '--body', "Add crew so our Claude Code sessions don't clash."], root);
       const n = /\/issues\/(\d+)/.exec(issue.out)?.[1];

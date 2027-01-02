@@ -292,3 +292,80 @@ test('a dropped connection while waiting for Authorize does not end the sign-in'
     assert.equal(a.token, 't1');
   } finally { if (old === undefined) delete process.env.CREW_CONFIG_DIR; else process.env.CREW_CONFIG_DIR = old; }
 });
+
+const addAll = (dir, h, files, push = true) => {
+  for (const [f, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), text); }
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'my own work');
+  if (push) g(dir, h, 'push', '-q');
+};
+
+test('setup: commits not on GitHub yet are never published without asking', { skip }, () => {
+  const h = home('unpushed');
+  const { dir, bare } = repo('unpushed', h);
+  addAll(dir, h, { 'wip.txt': 'not ready' }, false);
+  const r = crew(dir, h, ['auto-setup', '--no-open']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /1 commit not on GitHub yet \("my own work"\)[\s\S]*Ask the user/);
+  assert.equal(onMain(dir, h, 'wip.txt'), '');
+  assert.equal(g(dir, h, 'status', '--porcelain'), '');
+  const other = `${dir}-other`;
+  g(tmp, h, 'clone', '-q', bare, other);
+  addAll(other, h, { 'theirs.txt': '1' });
+  const both = crew(dir, h, ['auto-setup', '--no-open']);
+  assert.match(both.out, /both moved on[\s\S]*git pull --no-rebase origin main/);
+  assert.equal(g(dir, h, 'status', '--porcelain'), '');
+});
+
+test('setup: someone who can only read the repo is told so, with nothing written', { skip }, () => {
+  const h = home('reader');
+  const { dir } = repo('reader', h);
+  const r = crew(dir, h, ['auto-setup', '--no-open'], [{ match: 'api repos/acme/reader/collaborators', code: 1 }, { match: 'api repos/acme/reader', out: { id: 1, default_branch: 'main', permissions: { admin: false, push: false, pull: true }, owner: { id: 2 } } }]);
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /can read acme\/reader but not change it[\s\S]*Ask acme/);
+  assert.equal(g(dir, h, 'status', '--porcelain'), '');
+});
+
+test('setup: keeps the team\'s own pull request template and oddly cased files, and says what .gitignore leaves out', { skip }, () => {
+  const h = home('theirs');
+  const { dir } = repo('theirs', h);
+  addAll(dir, h, { 'PULL_REQUEST_TEMPLATE.md': 'ours\n', 'Agents.md': 'Our rules\n', '.gitignore': '.claude/\n' });
+  const r = crew(dir, h, ['auto-setup', '--no-open']);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /\.gitignore leaves out \.claude\/settings\.json[\s\S]*will not be asked to install crew/);
+  assert.equal(onMain(dir, h, '.github/pull_request_template.md'), '');
+  assert.match(onMain(dir, h, 'Agents.md'), /^Our rules\n/);
+  assert.equal(g(dir, h, 'status', '--porcelain'), ''); // on a Mac the crew section used to stay behind, uncommitted
+});
+
+test('setup: protected main and a setup pull request already open points at it and pushes over nothing', { skip }, () => {
+  const h = home('prot2');
+  const { dir, bare } = repo('prot2', h);
+  fs.writeFileSync(path.join(bare, 'hooks', 'update'), '#!/bin/sh\n[ "$1" = refs/heads/main ] && { echo "error: GH006: Protected branch update failed for refs/heads/main."; exit 1; }\nexit 0\n', { mode: 0o755 });
+  const pr = 'https://github.com/acme/prot2/pull/2';
+  const first = crew(dir, h, ['auto-setup', '--no-open'], [{ match: 'issue create', out: 'https://github.com/acme/prot2/issues/1' }, { match: 'pr create', out: pr }]);
+  assert.equal(first.code, 0, first.out);
+  const tip = g(bare, h, 'rev-parse', 'crew-setup');
+  fs.mkdirSync(path.join(tmp, 'second'));
+  const two = path.join(tmp, 'second', 'prot2');
+  g(tmp, h, 'clone', '-q', bare, two);
+  const second = crew(two, h, ['auto-setup', '--no-open'], [{ match: 'pr list', out: [{ url: pr }] }]);
+  assert.equal(second.code, 0, second.out);
+  assert.match(second.out, /already waiting in a pull request: https:\/\/github\.com\/acme\/prot2\/pull\/2/);
+  assert.doesNotMatch(second.calls, /"create","--title"/);
+  assert.equal(g(bare, h, 'rev-parse', 'crew-setup'), tip);
+  assert.equal(g(two, h, 'branch', '--show-current'), 'main');
+  assert.equal(g(two, h, 'status', '--porcelain'), '');
+  // The branch is there but its pull request never opened: open it now.
+  const third = crew(two, h, ['auto-setup', '--no-open'], [{ match: 'pr list', out: [] }, { match: 'pr create', out: pr }]);
+  assert.match(third.out, /the setup is a pull request: https/);
+  assert.equal(g(bare, h, 'rev-parse', 'crew-setup'), tip);
+});
+
+test('report: folder names with spaces, other drives and other repos do not get through', async () => {
+  const { scrub } = await import('../scripts/report.mjs');
+  for (const t of ["open 'C:\\Users\\Zoë O'Brien\\OneDrive - Bigcorp\\a b\\x.js'", 'at file:///C:/Users/Zoe Smith/Bigcorp/a.mjs:10:3', 'D:\\Work\\Bigcorp\\x.js failed', '/c/Users/Ana/Bigcorp/a.js', '/Volumes/Bigcorp Disk/a b/c.js not found', '\\\\server\\Bigcorp\\a.js', '{"cwd":"C:\\\\Users\\\\Ana\\\\Bigcorp"}', 'see https://github.com/Bigcorp/app/pull/3', 'git@github.com:Bigcorp/app.git']) {
+    assert.doesNotMatch(scrub(t, { home: '/Users/me' }), /Bigcorp|Zo|Ana|Brien|Smith/, t);
+  }
+  const plain = 'crew status failed: see https://github.com/Musaburke/crew/issues/5, src/lib.mjs:10 and docs/notes.md, 50/50';
+  assert.equal(scrub(plain, { home: '/Users/me' }), plain);
+});
