@@ -6,6 +6,9 @@ import { HOSTED, imageSrc, uploadImage } from './api';
 const TOKEN = /\[image:([0-9a-f]{32})\]/g;
 const MAX_BYTES = 5 * 1024 * 1024;
 
+/** A sent message back into its two parts, to put it in a message box again. */
+export const unpack = (s: string) => ({ text: s.replace(TOKEN, '').trim(), ids: [...s.matchAll(TOKEN)].map((m) => m[1]) });
+
 /** For one-line places (headings, previews): the token as a word. Also a token cut short by a title's length limit. */
 export const plain = (s: string) => s.replace(TOKEN, '[image]').replace(/\[image:[0-9a-f]*…/g, '[image]…');
 
@@ -42,9 +45,9 @@ export function Rich({ text }: { text: string }) {
 
 /** Paste and "Add image" for a message box. Attached pictures sit beside the text, never in it: `compose` adds their
  * tokens to the message as it is sent. */
-export function useAttach(setError: (e: string) => void, on: boolean) {
+export function useAttach(setError: (e: string) => void, on: boolean, first: string[] = []) {
   const [busy, setBusy] = useState(false);
-  const [ids, setIds] = useState<string[]>([]);
+  const [ids, setIds] = useState<string[]>(first);
   const input = useRef<HTMLInputElement>(null);
   const enabled = on && HOSTED;
   const send = async (file: File) => {
@@ -89,5 +92,5 @@ export function useAttach(setError: (e: string) => void, on: boolean) {
     </div>
   ) : null;
   const compose = (text: string) => [text.trim(), ...ids.map((id) => `[image:${id}]`)].filter(Boolean).join('\n');
-  return { onPaste, onDragOver, onDrop, button, previews, busy, any: ids.length > 0, compose, clear: () => setIds([]) };
+  return { onPaste, onDragOver, onDrop, button, previews, busy, any: ids.length > 0, compose, clear: () => setIds([]), put: setIds };
 }

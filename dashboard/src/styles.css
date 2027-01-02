@@ -1154,6 +1154,9 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
   .step::before { top: 34px; bottom: 0; left: 15px; right: auto; width: 2px; height: auto; }
 }
 .confirm.task-card p { margin: 0; }
+.confirm .form-error { color: var(--bad); } /* .confirm p above would paint it like plain text */
+.task-card .form-actions .count { align-self: center; color: var(--muted); font-size: 0.8125rem; }
+.task-card .form-actions .count.over { color: var(--bad); }
 .confirm.task-card .task-card-note { color: var(--muted); }
 @media (min-width: 901px) {
   /* Beside the dot, on the line, so every phase's title starts at the same height. */

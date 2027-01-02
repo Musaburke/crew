@@ -7,7 +7,7 @@ import { Icon } from './Icons';
 import { justUpdated, watchUpdates } from './update';
 import { Members } from './Members';
 import { Settings } from './Settings';
-import { History, Ideas, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, Plan, PRs, TaskControls, TaskDetail, Tasks, type Ctx } from './pages';
+import { History, Ideas, Mine, needsYou, NewTask, NoteWriter, Notes, Overview, Plan, planDraftKey, PRs, canResend, Resend, TaskControls, TaskDetail, Tasks, type Ctx, type Lost, type Unsent } from './pages';
 import { Tour } from './Tour';
 import { How } from './How';
 import { Setup, setupHidden, showSetup } from './Setup';
@@ -16,7 +16,7 @@ import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
-import { applied, boardChanged, currentRepo, goLive, HOSTED, loadSnapshot, readSince, sendAction, subscribe } from './api';
+import { applied, boardChanged, currentRepo, goLive, HOSTED, loadSnapshot, readSince, sendAction, SignedOut, subscribe } from './api';
 import { Avatar, Backdrop, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, repoUrl, savedLook, setMe, smooth, wearLook, type Look } from './shared';
 import { Profile } from './Profile';
 
@@ -52,7 +52,7 @@ type Toast = { id: number; text: string; tone?: 'error' | 'warn'; undo?: () => v
 type Confirm = { title: string; message: string; yes: string; onYes: () => void; danger?: boolean };
 /** quiet: errors show by the field, not in a toast. confirmed: the person already said yes. base: the version an
  * undo is checked against. undo: this is an undo, so it doesn't offer another. */
-type ActOpts = { quiet?: boolean; confirmed?: boolean; base?: string; undo?: boolean };
+type ActOpts = { quiet?: boolean; confirmed?: boolean; base?: string; undo?: boolean; lost?: Lost };
 
 /** The real dashboard: load GitHub's data first, then show the same App on it. */
 export function Live() {
@@ -122,6 +122,28 @@ export function App() {
   const [flash, setFlash] = useState<number | null>(null);
   const [compose, setCompose] = useState<Ctx['compose']>(null);
   const [newTask, setNewTask] = useState(false);
+  // Typed text GitHub didn't take. Kept for this tab too, so it is still here after signing in again or a reload.
+  const unsentKey = `crew:unsent:${snap.repo.owner}/${snap.repo.name}`;
+  const [unsent, setUnsentState] = useState<Unsent[]>(() => { try { return live ? JSON.parse(sessionStorage.getItem(unsentKey) || '[]') : []; } catch { return []; } });
+  const unsentRef = useRef(unsent);
+  const setUnsent = (next: Unsent[]) => {
+    unsentRef.current = next; setUnsentState(next);
+    try { if (next.length) sessionStorage.setItem(unsentKey, JSON.stringify(next)); else sessionStorage.removeItem(unsentKey); } catch { /* storage full or off: it is still on screen */ }
+  };
+  const [resend, setResend] = useState<Unsent | null>(null);
+  // Its card opens by itself, but never on top of another one or in the middle of typing something else.
+  useEffect(() => {
+    if (!unsent.length || resend) return undefined;
+    const look = () => {
+      const el = document.activeElement as HTMLInputElement | null;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="listbox"]') || (el && /^(INPUT|TEXTAREA)$/.test(el.tagName) && el.value)) return;
+      setToast(null); // the card says it, and on a phone the message would sit on its buttons
+      setResend(unsentRef.current[0] || null);
+    };
+    const t = setInterval(look, 400);
+    look();
+    return () => clearInterval(t);
+  }, [unsent, resend]);
   const [sheet, setSheet] = useState<number | null>(null);
   const [picker, setPicker] = useState<'side' | 'top' | null>(null);
   const [more, setMore] = useState(false);
@@ -216,7 +238,7 @@ export function App() {
       flashTask(n ?? after[after.length - 1]?.number ?? null);
       if (live && wire) {
         const board = (ts: Task[]): Board => ({ tasks: ts, notes: notesRef.current, phases: phasesRef.current, planDoc: planRef.current });
-        save(wire, confirmed || Boolean(opts.confirmed), opts.base ?? (n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined), r, opts.undo ? undefined : { before: board(before), after: board(after) }, false, pending);
+        save(wire, confirmed || Boolean(opts.confirmed), opts.base ?? (n !== undefined ? before.find((t) => t.number === n)?.updatedAt : undefined), r, opts.undo ? undefined : { before: board(before), after: board(after) }, false, pending, opts.lost);
         return null;
       }
       // The sample team offers Undo only where the real dashboard can (reverseOf), so both behave the same.
@@ -250,14 +272,34 @@ export function App() {
   };
   // Undo here is the opposite change, sent through the same rules on GitHub's current copy (reverseOf), so it is
   // refused with a reason if the task moved on. Changes with no safe opposite simply don't offer Undo.
-  const save = (a: ActionInput, confirmed: boolean, base: string | undefined, r: { activity: string; warning?: string }, sides?: { before: Board; after: Board }, quiet = false, pending?: number) => {
+  const save = (a: ActionInput, confirmed: boolean, base: string | undefined, r: { activity: string; warning?: string }, sides?: { before: Board; after: Board }, quiet = false, pending?: number, lost?: Lost) => {
     saving.current++;
     if (!quiet) say({ text: pending ? 'Saving: adding the task on GitHub…' : `Saving: you ${r.activity}…` });
     // A new task that GitHub didn't make leaves the screen; one it made takes GitHub's number straight away.
     const unmade = () => { if (pending) setTasks(tasksRef.current.filter((t) => t.number !== pending)); };
+    // Not saved: take the change off the screen (unless something newer is already there) and keep what was typed.
+    const failed = (why: string, leaving = false) => {
+      unmade();
+      if (sides) {
+        const { before: b, after: f } = sides;
+        if (tasksRef.current === f.tasks) setTasks(b.tasks);
+        if (notesRef.current === f.notes) setNotes(b.notes);
+        if (phasesRef.current === f.phases) setPhases(b.phases);
+        if (f.ideas && b.ideas && ideasRef.current === f.ideas) setIdeas(b.ideas);
+        if (b.planDoc !== undefined && planRef.current === f.planDoc) setPlanDoc(b.planDoc);
+        if (b.settings && settingsRef.current === f.settings) setSettings(b.settings);
+      }
+      if (sides && a.name === 'setPlan') {
+        try { localStorage.setItem(planDraftKey(), a.text); why += ' Your text is kept: press Edit to carry on.'; } catch { /* storage full or off */ }
+      } else if (sides && canResend(a)) {
+        if (!leaving && a.name === 'postNote' && lost?.(a.text, why)) return;
+        setUnsent([...unsentRef.current, { a, why, key: Date.now() + Math.random() }]);
+      }
+      say({ text: why, tone: 'error' });
+    };
     sendAction(a, confirmed, base).then((out) => {
       if (out.snapshot) applySnap(out.snapshot);
-      if (!out.ok) { unmade(); say({ text: out.error || 'GitHub didn’t take that change.', tone: 'error' }); return; }
+      if (!out.ok) { failed(out.error || 'GitHub didn’t take that change.'); return; }
       if (pending) {
         const real = out.number;
         if (real) { setTasks(tasksRef.current.map((t) => (t.number === pending ? { ...t, number: real } : t))); flashTask(real); } else unmade();
@@ -269,7 +311,7 @@ export function App() {
         text: `Saved: you ${out.activity || r.activity}.${out.warning ? ' ' + out.warning : ''}`, tone: out.warning ? 'warn' : undefined,
         ...(back ? { undo: () => { act(back, taskOf(back) ?? undefined, { confirmed: true, base: out.updatedAt, undo: true }); } } : {}),
       });
-    }).catch((e: Error) => { unmade(); say({ text: e.message, tone: 'error' }); }).finally(() => { saving.current--; refresh(true); }); // fresh: GitHub's copy after the save, never a kept read from before it
+    }).catch((e: Error) => failed(e.message, e instanceof SignedOut)).finally(() => { saving.current--; refresh(true); }); // fresh: GitHub's copy after the save, never a kept read from before it
   };
   const refresh = useCallback((fresh = false) => {
     if (!live || saving.current) return;
@@ -355,7 +397,7 @@ export function App() {
     if (r.value.tasks !== before.tasks) { setTasks(r.value.tasks); flashTask(a.name === 'makeTask' ? a.n : null); }
     const quiet = a.name === 'backIdea';
     if (!quiet) log('task', r.activity);
-    if (live) { save(a, true, a.name === 'makeTask' || a.name === 'dropIdea' ? before.ideas!.find((x) => x.number === a.n)?.updatedAt : undefined, r, opts.undo ? undefined : { before, after: r.value }, quiet); return null; }
+    if (live) { save(a, true, a.name === 'makeTask' || a.name === 'dropIdea' ? before.ideas!.find((x) => x.number === a.n)?.updatedAt : undefined, r, opts.undo ? undefined : { before, after: { ...r.value, ideas: next } }, quiet); return null; }
     if (quiet) return null;
     say({ text: a.name === 'makeTask' ? `#${a.n} is a task now. It shows on Tasks and the Plan.` : `You ${r.activity}.${r.warning ? ' ' + r.warning : ''}`, tone: r.warning ? 'warn' : undefined });
     return null;
@@ -372,7 +414,7 @@ export function App() {
     // A 👍 is yours alone too, and taking it back is one more tap: no toast, no Undo, nothing in the activity list.
     const quiet = a.name === 'markRead' || a.name === 'react' || (a.name === 'postNote' && Boolean(a.replyTo) && Boolean(opts.quiet));
     if (a.name !== 'markRead' && a.name !== 'react') log('note', r.activity);
-    if (live) { save(a, true, undefined, r, opts.undo ? undefined : { before, after: r.value }, quiet); return null; }
+    if (live) { save(a, true, undefined, r, opts.undo ? undefined : { before, after: r.value }, quiet, undefined, opts.lost); return null; }
     if (quiet) return null;
     if (a.name === 'postNote') {
       // Undo takes back only this note, never anything posted since.
@@ -660,6 +702,7 @@ export function App() {
 
       {newTask && <NewTask c={ctx} onDone={() => setNewTask(false)} />}
       {compose && <NoteWriter c={ctx} start={compose} key={compose.key} onClose={() => setCompose(null)} />}
+      {resend && <Resend c={ctx} ideas={ideas} u={resend} key={resend.key} onDone={() => { setUnsent(unsentRef.current.filter((x) => x.key !== resend.key)); setResend(null); }} />}
       {tour && settled && <Tour go={go} onClose={() => setTour(false)} />}
     </>
   );

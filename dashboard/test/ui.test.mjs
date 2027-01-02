@@ -1120,6 +1120,105 @@ for (const w of [901, 961, 1016, 1101, 1280]) {
   await ctx.close();
 }
 
+// --- the real dashboard with a made-up GitHub: when a save fails, nothing typed is lost ---
+{
+  const person = (login, name, role) => ({ login, name, role, colour: '#9fd0b4', state: 'idle', lastPush: '', issue: null, area: '', files: [], pr: null, lastCommit: null });
+  const note = { id: 'n1', kind: 'note', who: 'jon', to: 'all', title: 'Hello team', text: '', ago: 60, readBy: [], likes: [] };
+  const task = { number: 7, title: 'Old title', body: '', assignee: 'amira', state: 'todo', due: null, phase: 1, area: '', files: [], checklist: [], updatedAt: '2026-12-01T00:00:00Z' };
+  const snap = { repo: { owner: 'test-owner', name: 'test-repo' }, me: 'amira', today: '2026-12-08', team: [person('amira', 'Amira', 'lead'), person('jon', 'Jon', 'member')], tasks: [task], ideas: [], notes: [note], phases: [{ number: 1, title: 'First', due: '2026-12-20', goal: '' }], prs: [], donePrs: [], oldTasks: [], clashes: [], detail: {}, activity: [], planDoc: 'The plan', branches: [], board: null, problems: [], settings: { staleDays: 2, review: 'teammate', checks: { issue: true, area: false, shared: true, secrets: true, tests: true } } };
+  const open = async (hash, answer) => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await ctx.addInitScript(() => { localStorage.setItem('crew:how', 'seen'); sessionStorage.setItem('crew:intro', '1'); });
+    const page = await ctx.newPage();
+    const sent = [];
+    const state = { answer };
+    await page.routeWebSocket(/\/api\/live/, () => {});
+    await page.route(/\/(api|auth)\//, (r) => {
+      const p = new globalThis.URL(r.request().url()).pathname;
+      const j = (o, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(o) });
+      if (p === '/api/snapshot') return j(snap);
+      if (p === '/api/changed') return j({ changed: false, etag: 'e1' });
+      if (p === '/auth/login') return r.fulfill({ status: 200, contentType: 'text/html', body: '<h1>GitHub sign-in</h1>' });
+      if (p === '/api/action') { sent.push(JSON.parse(r.request().postData()).action); return state.answer === 'offline' ? r.abort() : j(...state.answer); }
+      return j({ error: 'not here' }, 404);
+    });
+    const at = `http://127.0.0.1:${PORT}/app?repo=test-owner/test-repo${hash}`;
+    await page.goto(at);
+    await page.waitForTimeout(400);
+    return { ctx, page, sent, state, at };
+  };
+  const down = [{ error: 'GitHub is having trouble.' }, 502];
+  const card = (page) => page.locator('.task-card');
+  const kept = async (page) => (await card(page).locator('.form-error').first().textContent({ timeout: 3000 }).catch(() => '')) || '';
+
+  { // a note: the card opens again with the text, the reason, and sends on the second try
+    const { ctx, page, sent, state } = await open('#notes', down);
+    await page.click('button:has-text("Write a note")');
+    await page.fill('.note-box textarea', 'My long careful note');
+    await page.click('.note-box button[type=submit]');
+    check('failed note: the card says why', (await kept(page)).includes('GitHub is having trouble.'), await kept(page));
+    check('failed note: the text is still there', (await page.locator('.note-box textarea').inputValue()) === 'My long careful note');
+    state.answer = [{ ok: true, snapshot: snap }];
+    await page.click('.note-box button[type=submit]');
+    await page.waitForTimeout(900);
+    check('failed note: sending again works once', sent.length === 2 && sent[1].text === 'My long careful note' && (await card(page).count()) === 0);
+    await ctx.close();
+  }
+  { // a new task, offline
+    const { ctx, page } = await open('#tasks', 'offline');
+    await page.click('button:has-text("New task")');
+    await page.fill('.task-card input.text-field', 'My new task');
+    await page.fill('.task-card textarea >> nth=0', 'Long description');
+    await page.fill('.task-card textarea >> nth=1', 'one\ntwo');
+    await page.click('.task-card button[type=submit]');
+    check('offline task: the card says why', (await kept(page)).includes('Check your connection'), await kept(page));
+    check('offline task: title, description and steps are still there', (await page.locator('.task-card input.text-field').first().inputValue()) === 'My new task' && (await page.locator('.task-card textarea').nth(0).inputValue()) === 'Long description' && (await page.locator('.task-card textarea').nth(1).inputValue()) === 'one\ntwo');
+    check('offline task: it does not stay on the list as if saved', !(await page.locator('.main').textContent()).includes('My new task'));
+    await ctx.close();
+  }
+  { // a reply goes back into the box it came from
+    const { ctx, page } = await open('#notes/all', down);
+    await page.locator('button:has-text("Reply")').first().click();
+    await page.fill('.thread-reply textarea', 'My reply');
+    await page.click('.thread-reply button[type=submit]');
+    await page.waitForTimeout(600);
+    check('failed reply: back in its box with the reason', (await page.locator('.thread-reply textarea').inputValue()) === 'My reply' && (await page.locator('.thread-reply .form-error').textContent()).includes('Not sent.'));
+    await ctx.close();
+  }
+  { // an idea and the written plan
+    const { ctx, page } = await open('#ideas', down);
+    await page.click('button:has-text("New idea")');
+    await page.fill('.task-card input.text-field', 'My idea');
+    await page.click('.task-card button[type=submit]');
+    await kept(page);
+    check('failed idea: still there', (await page.locator('.task-card input.text-field').inputValue()) === 'My idea');
+    await page.click('.task-card button:has-text("Cancel")');
+    await page.click('.sidebar a[href="#plan"]');
+    await page.waitForTimeout(500);
+    await page.click('.plan-doc-links button:has-text("Edit")');
+    await page.fill('#plan-text', 'A much better plan');
+    await page.click('.task-card button[type=submit]');
+    await page.waitForTimeout(600);
+    await page.click('.plan-doc-links button:has-text("Edit")');
+    check('failed plan: the draft is back on Edit', (await page.locator('#plan-text').inputValue()) === 'A much better plan');
+    await ctx.close();
+  }
+  { // signed out while writing: the text survives the trip to GitHub's sign-in
+    const { ctx, page, at } = await open('#notes', [{ error: 'Sign in first.' }, 401]);
+    await page.click('button:has-text("Write a note")');
+    await page.fill('.note-box textarea', 'Half typed note');
+    await page.click('.note-box button[type=submit]');
+    await page.waitForURL(/auth\/login/);
+    await page.goto(at);
+    check('signed out: the note is back after signing in', (await kept(page)).includes('signed out') && (await page.locator('.note-box textarea').inputValue()) === 'Half typed note');
+    await page.click('.note-box button:has-text("Cancel")');
+    await page.reload();
+    await page.waitForTimeout(900);
+    check('signed out: closing the card forgets it', (await card(page).count()) === 0);
+    await ctx.close();
+  }
+}
+
 await browser.close();
 server.kill();
 console.log(`\n${pass} passed, ${fail} failed`);
