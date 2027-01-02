@@ -11,7 +11,7 @@ The clash check is the point. Never skip it.
 1. **Status.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" status`. Note anything under Needs you.
 2. **Pick the issue.**
    - The user named an issue: use it.
-   - The user described the work ("fix the header", "build login"): pick the open issue that matches. None does? Write one yourself with `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" gh issue create` (fill What, Done when, and the files it will likely touch in backticks). Don't ask which issue, and don't ask before writing one.
+   - The user described the work ("fix the header", "build login"): pick the open issue that matches. None does? Write one yourself with `node "${CLAUDE_PLUGIN_ROOT}/scripts/crew.mjs" gh issue create` (fill What, Done when, and the files it will likely touch in backticks; if `crew.json` has areas, add `--label area:<name>` for the one it belongs to, or the PR check fails). Don't ask which issue, and don't ask before writing one.
    - The user has paused work (their own entry says paused) and asked for nothing specific: offer to resume it first.
    - The user asked what to work on: offer up to 3 from **Up next**, the user's own area first, and let them pick.
 3. **Read the notes:** AGENTS.md, docs/contract.md, docs/decisions.md, docs/notes.md (skim; they are short).

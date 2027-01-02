@@ -399,3 +399,97 @@ test('push: git signed in as another account ("Repository not found") falls back
   srv.close();
   assert.match(g(dir, h, 'config', '--local', '--get-all', 'credential.https://github.com.helper'), /crew\.mjs" credential/);
 });
+
+// ---------- the daily loop ----------
+test('start: where GitHub has no draft pull requests (free plan, private repo) it opens an ordinary one', { skip }, () => {
+  const h = home('nodraft'), { dir } = repo('nodraft', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q');
+  const r = crew(dir, h, ['start', '5'], [
+    { match: 'issue view 5', out: { number: 5, title: 'Header', body: '', assignees: [], labels: [], state: 'OPEN' } },
+    { match: 'pr list', out: [] }, { match: 'issue list', out: [] },
+    { match: 'pr create --draft', code: 1, err: 'pull request create failed: GraphQL: Draft pull requests are not supported in this repository. (createPullRequest)' },
+    { match: 'pr create --title', out: 'https://github.com/acme/nodraft/pull/6' },
+  ]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /Pull request \(not a draft[^\n]*pull\/6/);
+});
+
+/** crew's stand-in for gh against a small GitHub that remembers what it was sent. */
+async function helper(args, answer) {
+  const sent = [];
+  const { ghapi } = await import('../scripts/ghapi.mjs');
+  const dir = path.join(tmp, 'helper');
+  if (!fs.existsSync(dir)) { execFileSync('git', ['init', '-q', '-b', 'me/5-x', dir]); execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/w.git'], { cwd: dir }); }
+  const f = async (url, o) => {
+    const call = { method: o.method, url: url.replace(/^https?:\/\/[^/]+\//, ''), body: o.body ? JSON.parse(o.body) : null };
+    sent.push(call);
+    return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(answer(call)) };
+  };
+  let out = null, error = '';
+  try { out = await ghapi(args, { token: 't', f, cwd: dir }); } catch (e) { error = e.message; }
+  return { out, error, sent };
+}
+
+test('without gh: pr list keeps to the base and head it was asked for, so merge does not see every PR as built on yours', async () => {
+  const nodes = (c) => ({ data: { repository: { pullRequests: { nodes: /baseRefName: "me\/5-x"|headRefName: "crew-setup"/.test(c.body.query) ? [] : [{ number: 9 }] } } } });
+  assert.equal((await helper(['pr', 'list', '--state', 'open', '--base', 'me/5-x', '--json', 'number'], nodes)).out, '[]');
+  assert.equal((await helper(['pr', 'list', '--state', 'open', '--head', 'crew-setup', '--json', 'number'], nodes)).out, '[]');
+});
+
+test('without gh: pr edit changes the text of the PR of this branch; an option it does not know is an error, not silence', async () => {
+  const answer = (c) => (c.url === 'graphql' ? { data: { repository: { pullRequests: { nodes: [{ number: 9 }] }, pullRequest: { author: { login: 'me' } }, issue: { number: 5, title: 'T', body: 'the text', state: 'OPEN' } } } } : {});
+  const file = path.join(tmp, 'body.md'); fs.writeFileSync(file, 'New text');
+  const r = await helper(['pr', 'edit', '--body-file', file], answer);
+  assert.deepEqual(r.sent.at(-1), { method: 'PATCH', url: 'repos/acme/w/issues/9', body: { body: 'New text' } });
+  const odd = await helper(['issue', 'list', '--author', 'x'], answer);
+  assert.match(odd.error, /does not know "--author"/);
+  assert.equal(odd.sent.length, 0);
+  assert.equal((await helper(['pr', 'view', '9', '--json', 'author', '-q', '.author.login'], answer)).out, 'me');
+  assert.match((await helper(['issue', 'view', '5'], answer)).out, /the text/);
+  const made = await helper(['issue', 'create', '-t', 'A', '--body=B', '--label', 'doing,area:site'], answer);
+  assert.deepEqual(made.sent.at(-1).body, { title: 'A', body: 'B', labels: ['doing', 'area:site'] });
+});
+
+test('finish: says a review was requested only from people GitHub really asked', { skip }, () => {
+  const h = home('asked'), { dir } = repo('asked', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }, { name: 'Ann', github: 'ann' }, { name: 'Jon', github: 'jon' }] }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q');
+  g(dir, h, 'switch', '-qc', 'me/5-x'); g(dir, h, 'commit', '-q', '--allow-empty', '-m', 'work');
+  const r = crew(dir, h, ['finish'], [
+    { match: 'pr view 6 --json reviewRequests', out: { reviewRequests: [{ __typename: 'User', login: 'Ann' }] } },
+    { match: 'pr view', out: { number: 6, title: 'X', url: 'https://github.com/acme/asked/pull/6', isDraft: false, body: 'Closes #5' } },
+  ]);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /requested from Ann: /);
+  assert.match(r.out, /Could not request a review from Jon \(jon\)/);
+});
+
+test('merge: says where you really are: in a task folder of its own, over unsaved changes, or back on main', { skip }, () => {
+  const h = home('where'), { dir } = repo('where', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q');
+  const routes = [{ match: 'pr view', out: { number: 6, title: 'X', url: 'https://github.com/acme/where/pull/6', author: { login: 'me' }, reviews: [], statusCheckRollup: [], state: 'OPEN', headRefName: 'me/5-x', body: 'Closes #5', mergeable: 'MERGEABLE' } }, { match: 'pr list', out: [] }];
+  const task = path.join(tmp, 'task', 'where'); // same last name, so the fake gh answers for it
+  g(dir, h, 'worktree', 'add', '-q', '-b', 'me/5-x', task);
+  const apart = crew(task, h, ['merge'], routes);
+  assert.equal(apart.code, 0, apart.out);
+  assert.match(apart.out, /still on me\/5-x: main is open in the project's other folder/);
+  assert.doesNotMatch(apart.out, /You are back on main/);
+  g(dir, h, 'switch', '-qc', 'me/7-y'); fs.writeFileSync(path.join(dir, 'a.txt'), 'theirs'); g(dir, h, 'commit', '-qam', 'y'); fs.writeFileSync(path.join(dir, 'a.txt'), 'unsaved');
+  assert.match(crew(dir, h, ['merge'], routes).out, /still on me\/7-y, because git could not switch to main/);
+  g(dir, h, 'checkout', '-q', 'a.txt');
+  assert.match(crew(dir, h, ['merge'], routes).out, /You are back on main, up to date/);
+});
+
+test('merge and finish: GitHub refusing to answer is not "no pull request"', { skip }, () => {
+  const h = home('limit'), { dir } = repo('limit', h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] }));
+  g(dir, h, 'add', '-A'); g(dir, h, 'commit', '-qm', 'crew'); g(dir, h, 'push', '-q'); g(dir, h, 'switch', '-qc', 'me/5-x');
+  for (const cmd of ['merge', 'finish']) {
+    const busy = crew(dir, h, [cmd], [{ match: 'pr view', code: 1, err: 'GraphQL: API rate limit already exceeded for user ID 1.' }]);
+    assert.match(busy.out, /too many this hour/); assert.notEqual(busy.code, 0);
+    assert.doesNotMatch(busy.out, /No PR found|has no pull request/);
+  }
+  assert.match(crew(dir, h, ['finish'], [{ match: 'pr view', code: 1, err: 'no pull requests found for branch "me/5-x"' }]).out, /crew gh pr create --base main --head me\/5-x/);
+});

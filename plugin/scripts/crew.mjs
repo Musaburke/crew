@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
-import { githubSlug, run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, askLogin, whyNoLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, isTeam, clean } from './lib.mjs';
+import { githubSlug, run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, askLogin, whyNoLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, isTeam, clean, issueFromBranch } from './lib.mjs';
 import { commonDir, claimTask, releaseClaims, terminalId } from './chats.mjs';
 import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf, chatsHere, readWaits, waitWords } from './status.mjs';
 
@@ -254,7 +254,10 @@ const commands = {
     const body = `Closes #${n}\n\nWork in progress. crew opened this draft when the task started, so the team can see it. Commits land here as the work goes.`;
     const prArgs = ['pr', 'create', '--draft', '--title', issue.title, '--body', body, '--base', main, '--head', branch];
     if (area) prArgs.push('--label', area);
-    const pr = sh('gh', prArgs, dir);
+    let pr = sh('gh', prArgs, dir);
+    // GitHub's free plan has no drafts in private repos. An ordinary pull request claims the task just as well.
+    const plain = !pr.ok && /draft pull requests are not supported/i.test(pr.err);
+    if (plain) pr = sh('gh', prArgs.filter((a) => a !== '--draft').map((a) => (a === body ? body.replace('this draft', 'this') : a)), dir);
     // Two people starting at the same moment both pass the check above. Whoever opened their PR first keeps it.
     if (pr.ok && !lead) {
       const lost = raceLoser(ghJson(['pr', 'list', '--state', 'open', '--json', 'number,headRefName,body,author,createdAt', '--limit', '100'], root) || [], n, me, cfg);
@@ -266,7 +269,7 @@ const commands = {
       }
     }
     settle(branch, dir);
-    say(`Started #${n} ${issue.title}\n- Branch: ${branch}${exists ? ' (reused from an earlier try)' : ''}\n- Draft PR: ${pr.ok ? pr.out : `not opened (${pr.err})`}${carried0 ? `\n- Your uncommitted changes from ${main} came along to this branch.` : ''}${apart ? `\n- Folder: ${dir}\n- Work only in that folder from now on (cd there, and use its paths for every edit). It is a fresh checkout: install packages first if the project needs them. After the merge: git worktree remove "${dir}"` : ''}`);
+    say(`Started #${n} ${issue.title}\n- Branch: ${branch}${exists ? ' (reused from an earlier try)' : ''}\n- ${plain ? 'Pull request (not a draft: GitHub\'s free plan has none in private repos)' : 'Draft PR'}: ${pr.ok ? pr.out : `not opened (${pr.err})`}${carried0 ? `\n- Your uncommitted changes from ${main} came along to this branch.` : ''}${apart ? `\n- Folder: ${dir}\n- Work only in that folder from now on (cd there, and use its paths for every edit). It is a fresh checkout: install packages first if the project needs them. After the merge: git worktree remove "${dir}"` : ''}`);
     await refresh(root, { fetch: false });
   },
 
@@ -336,14 +339,21 @@ const commands = {
     if (leaks.length) fail(`Not pushed: ${leaks.join(' ')}`, 8);
     pushReady();
     const p = sh('git', ['push', '-u', 'origin', branch], root); if (!p.ok) fail(p.err);
-    const pr = ghJson(['pr', 'view', '--json', 'number,title,url,isDraft,body'], root);
-    if (!pr) fail(`Pushed, but this branch has no PR. Open one: crew pr-create`);
+    const pr = readPr('', 'number,title,url,isDraft,body');
+    if (!pr) fail(`Pushed, but this branch has no pull request. Open one, then run finish again: crew gh pr create --base ${cfg.mainBranch} --head ${branch} --title "<what changed>" --body "Closes #${issueFromBranch(branch) || '<issue number>'}"`);
     if (pr.isDraft) sh('gh', ['pr', 'ready', String(pr.number)], root);
     const me = (myLogin(root) || '').toLowerCase();
     const reviewers = cfg.review === 'off' ? [] : cfg.people.map((x) => x.github).filter((g) => g && g.toLowerCase() !== me);
     // Ask each reviewer on their own, so one bad login (typo, not a collaborator, or the author) never hides the rest.
-    const asked = [], missed = [];
+    let asked = [], missed = [];
     for (const r of reviewers) (sh('gh', ['pr', 'edit', String(pr.number), '--add-reviewer', r], root).ok ? asked : missed).push(r);
+    // gh says yes even when GitHub quietly leaves out someone who cannot open the repo, so look at who was really asked.
+    const now = asked.length ? ghJson(['pr', 'view', String(pr.number), '--json', 'reviewRequests'], root)?.reviewRequests : null;
+    if (now) {
+      const got = (g) => now.some((x) => String(x.login || '').toLowerCase() === g.toLowerCase());
+      missed = [...missed, ...asked.filter((g) => !got(g))];
+      asked = asked.filter(got);
+    }
     const n = issueOfPr({ headRefName: branch, body: pr.body });
     if (n) sh('gh', ['issue', 'edit', String(n), '--remove-label', 'paused', '--add-label', 'doing'], root);
     say(`PR #${pr.number}${pr.title ? ` ${pr.title}` : ''} is ready for review${asked.length ? `, requested from ${asked.map((g) => nameOf(cfg, g)).join(', ')}` : ''}: ${pr.url}`);
@@ -356,7 +366,7 @@ const commands = {
   async merge() {
     const cfg = need(root);
     const n = pos[0] ? String(Number(pos[0])) : '';
-    const pr = ghJson(['pr', 'view', ...(n ? [n] : []), '--json', 'number,title,url,author,reviewDecision,reviews,statusCheckRollup,isDraft,headRefName,state,body,mergeable'], root) || fail('No PR found for this branch.');
+    const pr = readPr(n, 'number,title,url,author,reviewDecision,reviews,statusCheckRollup,isDraft,headRefName,state,body,mergeable') || fail('No PR found for this branch.');
     if (pr.state !== 'OPEN') fail(`PR #${pr.number} is ${pr.state.toLowerCase()}.`);
     const me = myLogin(root);
     const owner = ownerOf(cfg, pr);
@@ -398,8 +408,14 @@ const commands = {
     if (issue) sh('gh', ['issue', 'edit', String(issue), '--remove-label', 'doing', '--remove-label', 'paused'], root);
     if (issue && isSolo(cfg)) releaseClaims(root, process.env.CLAUDE_CODE_SESSION_ID, issue);
     const stay = flag('no-switch'); // Go live merges its version PR without moving the person off their own branch
-    if (!stay) { sh('git', ['switch', cfg.mainBranch], root); sh('git', ['pull', '--ff-only'], root); }
-    say(`Merged PR #${pr.number} ${pr.title}${unreviewed ? ' without review (flagged for everyone until reviewed)' : ''}. ${stay ? 'You stayed on your branch.' : `You are back on ${cfg.mainBranch}, up to date.`}\n${keepBranch ? `The branch ${pr.headRefName} was kept${dependents.length ? `, because ${dependents.map((d) => `PR #${d.number} ${d.title}`).join(' and ')} builds on it. Once ${dependents.length > 1 ? 'they move' : 'it moves'} onto ${cfg.mainBranch}, the branch can go` : ''}.` : `The branch ${pr.headRefName} was deleted on GitHub. Need it back? Open ${pr.url} and press Restore branch.`}`);
+    // The switch fails in a task's own folder (main is open in the other one) or over unsaved changes: say where they really are.
+    const back = stay ? null : sh('git', ['switch', cfg.mainBranch], root);
+    const fresh = back?.ok && sh('git', ['pull', '--ff-only'], root).ok;
+    const here = git(['branch', '--show-current'], { cwd: root });
+    const where = stay ? 'You stayed on your branch.' : fresh ? `You are back on ${cfg.mainBranch}, up to date.` : back.ok ? `You are back on ${cfg.mainBranch}, but it could not be updated: run git pull.`
+      : /already (used|checked out)/i.test(back.err) ? `This folder is still on ${here}: ${cfg.mainBranch} is open in the project's other folder. Carry on there (git pull first); this folder can go.`
+        : `This folder is still on ${here}, because git could not switch to ${cfg.mainBranch}: ${back.err.split('\n')[0]} Commit or set those changes aside, then: git switch ${cfg.mainBranch} && git pull`;
+    say(`Merged PR #${pr.number} ${pr.title}${unreviewed ? ' without review (flagged for everyone until reviewed)' : ''}. ${where}\n${keepBranch ? `The branch ${pr.headRefName} was kept${dependents.length ? `, because ${dependents.map((d) => `PR #${d.number} ${d.title}`).join(' and ')} builds on it. Once ${dependents.length > 1 ? 'they move' : 'it moves'} onto ${cfg.mainBranch}, the branch can go` : ''}.` : `The branch ${pr.headRefName} was deleted on GitHub. Need it back? Open ${pr.url} and press Restore branch.`}`);
     await refresh(root, { fetch: false });
   },
 
@@ -1626,6 +1642,14 @@ function noAccess(r, me) {
   if (t.ok || !/404|not found/i.test(t.err)) return '';
   const gh = ghBin().cmd === 'gh';
   return `${me} can't see ${repo} on GitHub. Invited? Accept it at https://github.com/${repo}/invitations. Another account has access? Sign in with that one: ${gh ? 'the user types gh auth login (or gh auth switch) in a terminal' : 'crew login --out, then crew login'}.${gh ? '' : ` A private repo also needs the crew App: ask ${repo.split('/')[0]} to install it from https://github.com/apps/crew-dashboard.`}`;
+}
+/** A pull request (this branch's without a number). Null only when GitHub says there is none; when it could not answer, stop and say so. */
+function readPr(n, fields) {
+  const r = sh('gh', ['pr', 'view', ...(n ? [n] : []), '--json', fields], root);
+  const pr = r.ok ? parseJson(r.out) : null;
+  if (r.ok || /no pull requests found/i.test(r.err)) return pr;
+  if (/rate limit/i.test(r.err)) fail('GitHub is refusing requests for now (too many this hour). It clears within the hour: try again then.');
+  fail(n ? cantRead(root, `PR #${n}`) : `Could not read this branch's pull request: ${askLogin().why || r.err.split('\n')[0] || 'GitHub did not answer'} Then try again.`);
 }
 /** Why an issue or pull request could not be read, and what to do. */
 function cantRead(r, what) {
