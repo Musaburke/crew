@@ -217,7 +217,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     if (url.pathname === '/api/plan/version' && req.method === 'GET') return json({ text: await planAt(gh, url.searchParams.get('sha') || '') }, 200, extra);
     if (url.pathname === '/api/image' && req.method === 'POST') return await upload(req, env, got.s, repo, extra);
     if (url.pathname === '/api/action' && req.method === 'POST') {
-      const raw = await readCapped(req.body, 64 * 1024);
+      const raw = await readCapped(req.body, ACTION_MAX_BYTES);
       if (!raw) return json({ ok: false, error: 'That change is too big.' }, 413, extra);
       let body: any = null;
       try { body = JSON.parse(new TextDecoder().decode(raw)); } catch { /* not understood, below */ }
@@ -244,6 +244,9 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
     return json({ ok: false, error: msg }, 502, extra);
   }
 }
+
+// A plan is up to 40,000 characters and is sent twice (the new one, and the one it was made from), in any language.
+const ACTION_MAX_BYTES = 512 * 1024;
 
 // A yes to "can this person see the repo?", kept for a minute so a thread of pictures is one GitHub call, not ten.
 const seen = new Map<string, { at: number }>();

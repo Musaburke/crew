@@ -151,7 +151,7 @@ export function parseAction(x: unknown): ActionInput | null {
       const text = str(o.text, 40000);
       if (text === null) return null;
       if (o.base === undefined) return { name: 'setPlan', text };
-      const base = str(o.base, 40000);
+      const base = str(o.base, 200000); // a plan that grew too long on GitHub can still be cut down here
       return base !== null ? { name: 'setPlan', text, base } : null;
     }
     case 'addIdea': {

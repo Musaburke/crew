@@ -1874,6 +1874,7 @@ var STATE_LABELS = [
 	"crew:review"
 ];
 var COMMENT = `databaseId body createdAt author { login } editor { login } reactions(content: EYES, first: 20) { nodes { databaseId user { login } } } thumbs: reactions(content: THUMBS_UP, first: 30) { nodes { databaseId user { login } } }`;
+var BROKEN = "This repo’s crew.json can’t be read: it isn’t valid JSON, or its people list is missing.";
 var QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = false) {
   viewer { login }
   repository(owner: $owner, name: $name) {
@@ -2049,7 +2050,10 @@ function buildSnapshot(given, repo, now = Date.now()) {
 	const problems = [];
 	const parsed = parseConfig(r.crew?.text);
 	const cfg = parsed && withCollaborators(parsed, r.collaborators);
-	if (!cfg) problems.push("This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.");
+	if (cfg && typeof jsonOf(r.crew?.text)?.mainBranch !== "string" && r.defaultBranchRef?.name) cfg.mainBranch = r.defaultBranchRef.name;
+	const noConfig = cfg ? void 0 : r.crew?.text?.trim() ? BROKEN : "This repo has no crew.json yet, so crew can’t check who may do what.";
+	const readOnly = r.viewerPermission === "READ";
+	if (!cfg) problems.push(noConfig === BROKEN ? `${BROKEN} Nobody shows as a teammate until it is fixed. Ask Claude to fix crew.json.` : "This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.");
 	const inCfg = (l) => Boolean(l && cfg?.people.some((p) => lower(p.github) === lower(l)));
 	const boardIssue = (r.board?.nodes || []).find((i) => inCfg(i.author?.login)) || null;
 	const boardComments = boardIssue?.comments?.nodes || [];
@@ -2080,6 +2084,7 @@ function buildSnapshot(given, repo, now = Date.now()) {
 	const isTeam = (l) => Boolean(l && team.has(lower(l)));
 	const isLead = (l) => Boolean(l && team.get(lower(l))?.role === "lead");
 	if (cfg && !isTeam(me)) problems.push(`You (${me}) aren't in this repo's crew.json, so you can look but not change anything. Ask a lead to add you.`);
+	else if (cfg && readOnly) problems.push("You can only read this repo on GitHub, so you can look but not change anything. Ask its owner for write access.");
 	const phases = (r.milestones?.nodes || []).map((m) => {
 		const due = m.dueOn ? String(m.dueOn).slice(0, 10) : "";
 		const made = String(m.createdAt || "").slice(0, 10);
@@ -2099,7 +2104,9 @@ function buildSnapshot(given, repo, now = Date.now()) {
 		ideaThumbs: /* @__PURE__ */ new Map(),
 		profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])),
 		versions: versionOf,
-		admins
+		admins,
+		readOnly,
+		...noConfig ? { noConfig } : {}
 	};
 	const prsRaw = r.pullRequests?.nodes || [];
 	const issues = r.issues?.nodes || [];
@@ -2862,7 +2869,7 @@ function parseAction(x) {
 				name: "setPlan",
 				text
 			};
-			const base = str(o.base, 4e4);
+			const base = str(o.base, 2e5);
 			return base !== null ? {
 				name: "setPlan",
 				text,
@@ -3148,6 +3155,7 @@ function reverseOf(a, before, after, madeId) {
 	}
 }
 // ../core/write.ts
+var READ_ONLY = "You can only read this repo on GitHub, so crew can’t save changes for you. Ask its owner for write access.";
 var STATE_LABEL = {
 	doing: "doing",
 	paused: "paused",
@@ -3417,13 +3425,17 @@ async function perform(gh, repo, a, opts = {}) {
 	}
 	if (!raw.config) return {
 		ok: false,
-		error: "This repo has no crew.json yet, so crew can’t check who may do what."
+		error: raw.noConfig
 	};
 	const members = membersOf(raw.config, raw.admins, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])));
 	const me = members.find((m) => m.login.toLowerCase() === snap.me.toLowerCase());
 	if (!me) return {
 		ok: false,
 		error: `You (${snap.me}) aren’t in this repo’s crew.json. Ask a lead to add you.`
+	};
+	if (raw.readOnly) return {
+		ok: false,
+		error: READ_ONLY
 	};
 	const actor = {
 		login: me.login,
@@ -3734,7 +3746,7 @@ async function postOnce(gh, repo, n, opts = {}) {
 	};
 	if (!raw.config) return {
 		ok: false,
-		error: "This repo has no crew.json yet."
+		error: raw.noConfig
 	};
 	const members = membersOf(raw.config, raw.admins, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])));
 	const me = members.find((m) => m.login.toLowerCase() === snap.me.toLowerCase());
@@ -3752,6 +3764,10 @@ async function postOnce(gh, repo, n, opts = {}) {
 		phases: snap.phases,
 		now: new Date(opts.now ?? Date.now()).toISOString(),
 		branches: snap.branches
+	};
+	if (raw.readOnly) return {
+		ok: false,
+		error: READ_ONLY
 	};
 	const text = n.text.replace(/\r\n?/g, "\n").trim();
 	if (n.kind === "handoff") {

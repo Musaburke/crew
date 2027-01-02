@@ -35,7 +35,12 @@ export interface Raw {
   versions: Map<string, { id: string; v: string }>;
   /** The people the repo makes leads: admins and maintainers. */
   admins: Set<string>;
+  /** Why there is no config: crew.json is missing, or it is there and can't be read. */
+  noConfig?: string;
+  /** This person can read the repo on GitHub but not write to it. */
+  readOnly: boolean;
 }
+const BROKEN = 'This repo’s crew.json can’t be read: it isn’t valid JSON, or its people list is missing.';
 
 export const QUERY = `query Snapshot($owner: String!, $name: String!, $crew: Boolean = false) {
   viewer { login }
@@ -183,7 +188,11 @@ export function buildSnapshot(given: any, repo: Repo, now = Date.now()): { snap:
   const problems: string[] = [];
   const parsed = parseConfig(r.crew?.text);
   const cfg = parsed && withCollaborators(parsed, r.collaborators);
-  if (!cfg) problems.push('This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.');
+  // crew.json doesn't say which branch is the main one: it is the one GitHub says, which isn't always called main.
+  if (cfg && typeof jsonOf(r.crew?.text)?.mainBranch !== 'string' && r.defaultBranchRef?.name) cfg.mainBranch = r.defaultBranchRef.name;
+  const noConfig = cfg ? undefined : r.crew?.text?.trim() ? BROKEN : 'This repo has no crew.json yet, so crew can’t check who may do what.';
+  const readOnly = r.viewerPermission === 'READ';
+  if (!cfg) problems.push(noConfig === BROKEN ? `${BROKEN} Nobody shows as a teammate until it is fixed. Ask Claude to fix crew.json.` : 'This repo has no crew.json on its main branch yet, so nobody shows as a teammate. Ask Claude to set up crew.');
   const inCfg = (l: string | null | undefined) => Boolean(l && cfg?.people.some((p) => lower(p.github) === lower(l)));
   // The crew board: the open issue labelled crew:board that a teammate opened. Notes and profiles live in its comments.
   const boardIssue = (r.board?.nodes || []).find((i: any) => inCfg(i.author?.login)) || null;
@@ -212,6 +221,7 @@ export function buildSnapshot(given: any, repo: Repo, now = Date.now()): { snap:
   const isTeam = (l: string | null | undefined) => Boolean(l && team.has(lower(l)));
   const isLead = (l: string | null | undefined) => Boolean(l && team.get(lower(l))?.role === 'lead');
   if (cfg && !isTeam(me)) problems.push(`You (${me}) aren't in this repo's crew.json, so you can look but not change anything. Ask a lead to add you.`);
+  else if (cfg && readOnly) problems.push('You can only read this repo on GitHub, so you can look but not change anything. Ask its owner for write access.');
 
   // Phases: GitHub milestones. The deadline is the milestone's due date.
   // A phase starts when its milestone was made, unless the deadline came first.
@@ -221,7 +231,7 @@ export function buildSnapshot(given: any, repo: Repo, now = Date.now()): { snap:
     return { number: m.number, title: m.title, due, goal: m.description || '', ...(made && (!due || made <= due) ? { start: made } : {}) };
   });
 
-  const raw: Raw = { issues: new Map(), config: cfg, reactions: new Map(), thumbs: new Map(), ideaThumbs: new Map(), profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])), versions: versionOf, admins };
+  const raw: Raw = { issues: new Map(), config: cfg, reactions: new Map(), thumbs: new Map(), ideaThumbs: new Map(), profiles: new Map([...profileOf].map(([k, p]) => [k, p.id])), versions: versionOf, admins, readOnly, ...(noConfig ? { noConfig } : {}) };
   const prsRaw: any[] = r.pullRequests?.nodes || [];
   const issues: any[] = r.issues?.nodes || [];
   if (issues.length >= 100) problems.push('Showing the 100 most recently changed issues only.');

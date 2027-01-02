@@ -13,6 +13,9 @@ export type Outcome = { ok: true; activity: string; warning?: string; number?: n
  * GitHub again; a task's own version is still read fresh (one small call) before anything is written. */
 export interface Cached { snap: Snapshot; raw: Raw; at: number }
 
+// GitHub lets anyone who can read a repo open issues and comment, but drops the owner, phase and labels without saying,
+// and the team never sees their notes: so say no before anything half-lands.
+const READ_ONLY = 'You can only read this repo on GitHub, so crew can’t save changes for you. Ask its owner for write access.';
 const STATE_LABEL: Partial<Record<TaskState, string>> = { doing: 'doing', paused: 'paused', review: 'crew:review' };
 const ALL_STATE_LABELS = ['doing', 'paused', 'crew:review'];
 /** People's text can't carry markers of its own: an HTML comment opener is shown, not hidden. */
@@ -166,10 +169,11 @@ export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { ba
     if (got && got.updated_at === raw.issues.get(n)?.updatedAt) fresh = { body: got.body || '', labels: (got.labels || []).map((l: any) => (typeof l === 'string' ? l : l.name)), updatedAt: got.updated_at };
     else ({ snap, raw } = await readSnapshot(gh, repo, opts.now));
   }
-  if (!raw.config) return { ok: false, error: 'This repo has no crew.json yet, so crew can’t check who may do what.' };
+  if (!raw.config) return { ok: false, error: raw.noConfig! };
   const members = membersOf(raw.config, raw.admins, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])));
   const me = members.find((m) => m.login.toLowerCase() === snap.me.toLowerCase());
   if (!me) return { ok: false, error: `You (${snap.me}) aren’t in this repo’s crew.json. Ask a lead to add you.` };
+  if (raw.readOnly) return { ok: false, error: READ_ONLY };
   const actor = { login: me.login, role: me.role };
   const ctx: Ctx = { today: snap.today, team: members, phases: snap.phases, now: new Date(opts.now ?? Date.now()).toISOString(), branches: snap.branches };
 
@@ -347,12 +351,13 @@ export async function postOnce(gh: GitHub, repo: Repo, n: CliNote, opts: { now?:
   const { snap, raw } = await readSnapshot(gh, repo, opts.now);
   const already = snap.notes.find((x) => x.cid === n.cid);
   if (already) return { ok: true, activity: 'already posted', id: already.id };
-  if (!raw.config) return { ok: false, error: 'This repo has no crew.json yet.' };
+  if (!raw.config) return { ok: false, error: raw.noConfig! };
   const members = membersOf(raw.config, raw.admins, new Map(snap.team.map((p) => [p.login.toLowerCase(), p.name])));
   const me = members.find((m) => m.login.toLowerCase() === snap.me.toLowerCase());
   if (!me) return { ok: false, error: `You (${snap.me}) aren’t in this repo’s crew.json. Ask a lead to add you.` };
   const actor = { login: me.login, role: me.role };
   const ctx: Ctx = { today: snap.today, team: members, phases: snap.phases, now: new Date(opts.now ?? Date.now()).toISOString(), branches: snap.branches };
+  if (raw.readOnly) return { ok: false, error: READ_ONLY };
   const text = n.text.replace(/\r\n?/g, '\n').trim();
   if (n.kind === 'handoff') {
     if (!text || text.length > 8000) return { ok: false, error: 'A handoff needs some text, up to 8000 characters.' };

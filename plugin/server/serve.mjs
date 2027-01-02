@@ -52,7 +52,16 @@ export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toSt
   };
   const snapshot = (fresh = false) => read(fresh).then((r) => ({ ...r.snap, crewVersion: VERSION }));
 
-  const server = http.createServer(async (req, res) => {
+  // Anything that goes wrong in a request ends that request, never the whole dashboard: any page in the browser can
+  // send one here (an address like "//" can't even be read as a URL).
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      process.stderr.write(`crew dashboard: ${e?.stack || e}\n`);
+      if (!res.headersSent) res.writeHead(400, { 'content-type': 'text/plain' });
+      res.end('Bad request.');
+    });
+  });
+  const handle = async (req, res) => {
     last = Date.now();
     const addr = `127.0.0.1:${server.address().port}`;
     const head = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
@@ -107,7 +116,7 @@ export function start({ repo, token, port = 0, key = crypto.randomBytes(24).toSt
     }
     res.writeHead(200, { ...head, 'content-type': TYPES['.html'], 'content-security-policy': CSP, 'x-frame-options': 'DENY' });
     res.end(fs.readFileSync(path.join(PUBLIC, 'index.html')));
-  });
+  };
 
   const timer = setInterval(() => { if (Date.now() - last > IDLE_MS) { clearInterval(timer); server.close(); onIdle(); } }, Math.min(60000, IDLE_MS));
   timer.unref?.();
@@ -121,7 +130,7 @@ function readBody(req) {
   return new Promise((resolve) => {
     let size = 0;
     const chunks = [];
-    req.on('data', (c) => { size += c.length; if (size > 64 * 1024) { req.destroy(); resolve(null); } else chunks.push(c); });
+    req.on('data', (c) => { size += c.length; if (size > 512 * 1024) { req.destroy(); resolve(null); } else chunks.push(c); });
     req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { resolve(null); } });
     req.on('error', () => resolve(null));
   });

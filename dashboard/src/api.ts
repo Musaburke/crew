@@ -43,8 +43,12 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const body = await res.json().catch(() => null);
   if (HOSTED && res.status === 401) { location.href = signInHref(); throw new Error('Signing you in again…'); }
   if (!res.ok && !body?.snapshot) throw new Error(body?.error || 'Something went wrong. Try again in a moment.');
+  // "Today" is this person's own day: the server's clock is on UTC, so a task due today showed as overdue in the evening
+  // in America, and as not due yet in the morning in Asia.
+  for (const s of [body, body?.snapshot]) if (s?.today && s.repo) s.today = localToday();
   return body as T;
 }
+const localToday = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 // Staying up to date cheaply. Reading the whole board is one big GitHub request; asking "anything changed?" with the
 // last answer's ETag is free when nothing has. So the page asks often and reads the board only on a yes, plus a full
@@ -103,10 +107,15 @@ export const loadRepos = () => call<Repos>('/api/repos');
 const forRepo = (repo: string) => `/api/remove?repo=${encodeURIComponent(repo)}`;
 export const loadRemovePlan = (repo: string) => call<RemovePlan>(forRepo(repo));
 export const sendRemove = (repo: string, body: { mode: string; confirm: string; extras: boolean }) => call<RemoveResult>(forRepo(repo), { method: 'POST', body: JSON.stringify(body) });
+const OUT = 'crew:signed-out';
+// Signed out in another tab: leave this one too. Otherwise its next question to the server would send it to GitHub,
+// which signs the person straight back in.
+if (HOSTED) addEventListener('storage', (e) => { if (e.key === OUT && e.newValue) location.href = '/'; });
 export async function signOut() {
   await fetch('/auth/logout', { method: 'POST', headers: { 'x-crew': '1' }, credentials: 'same-origin' }).catch(() => {});
   sessionStorage.removeItem('crew:repo');
   localStorage.removeItem('crew:repo');
+  localStorage.setItem(OUT, String(Date.now()));
   location.href = '/';
 }
 

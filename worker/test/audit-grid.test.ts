@@ -175,7 +175,7 @@ test('[action x T6] bad or huge input: too big 413, not JSON 400, unknown or mal
   try {
     const c = await cookieFor();
     const post = (b: BodyInit, extra: Record<string, string> = {}) => worker.fetch(get('/api/action?repo=a/b', { ...dash, cookie: c, ...extra }, { method: 'POST', body: b }), env());
-    assert.equal((await post('x'.repeat(64 * 1024 + 1))).status, 413);
+    assert.equal((await post('x'.repeat(512 * 1024 + 1))).status, 413);
     const chunked = new ReadableStream({ pull(ctl) { ctl.enqueue(new Uint8Array(8192).fill(65)); } }); // endless, no length
     const r = await worker.fetch(new Request(H + '/api/action?repo=a/b', { method: 'POST', headers: { ...dash, cookie: c }, body: chunked, duplex: 'half' } as any), env());
     assert.equal(r.status, 413);
