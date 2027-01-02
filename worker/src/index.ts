@@ -12,7 +12,7 @@ import { Live, Refresher } from './live';
 import { MAX_SESSION, UA, endSession, refreshSession, tokenFrom } from './auth';
 import { readState, tokenKey } from './refresh';
 import { signed, repoOf, readCapped } from './webhook';
-import { IMAGE_ID_RE, IMAGE_MAX_BYTES, imageKey, sniff } from './images';
+import { IMAGE_ID_RE, IMAGE_MAX_BYTES, IMAGE_OWNER_BYTES, imageKey, ownerBytes, sniff } from './images';
 import { parseReport, fileReport, ReportError, REPORT_MAX_BYTES } from './report';
 
 export { Live, Refresher };
@@ -257,8 +257,11 @@ async function upload(req: Request, env: Env, s: Session, repo: { owner: string;
   const type = sniff(new Uint8Array(raw));
   if (!type) return no('Only PNG, JPEG, GIF and WebP images can be added.', 415);
   const id = randomHex(16);
-  try { await env.IMAGES.put(imageKey(repo, id), raw, { metadata: { type, by: s.l } }); }
-  catch { return no('Could not upload the image. Crew’s free image storage is full, or has had all the uploads it takes today.', 503); }
+  const size = raw.byteLength;
+  try {
+    if (await ownerBytes(env.IMAGES, repo.owner) + size > IMAGE_OWNER_BYTES) return no(`${repo.owner} has used all its image space (100 MB).`, 403);
+    await env.IMAGES.put(imageKey(repo, id), raw, { metadata: { type, by: s.l, size } });
+  } catch { return no('Could not upload the image. Crew’s free image storage is full, or has had all the uploads it takes today.', 503); }
   return json({ ok: true, id }, 201, extra);
 }
 
