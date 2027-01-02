@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
-import { githubSlug, run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, isTeam, clean } from './lib.mjs';
+import { githubSlug, run, resolveCmd, ghBin, git, parseJson, repoRoot, loadConfig, myLogin, askLogin, whyNoLogin, personByLogin, nameOf, setGuardMode, guardMode, GUARD_MODES, branchFor, readCache, writeCache, areaOf, matchesAny, relativeTime, cacheDir, isSolo, isTeam, clean } from './lib.mjs';
 import { commonDir, claimTask, releaseClaims, terminalId } from './chats.mjs';
 import { collect, refresh, render, digest, plannedFiles, findClashes, checkState, issueOfPr, approvalOf, ownerOf, stateOf, chatsHere, readWaits, waitWords } from './status.mjs';
 
@@ -95,7 +95,7 @@ const commands = {
     const cfg = need(root);
     const n = Number(pos[0]);
     if (!n) fail('Usage: crew start <issue number> [--worktree] [--ok-clash] [--ok-blocked]');
-    const me = myLogin(root) || fail("Not signed in to GitHub. Run: crew login (it prints a code to paste in the browser)");
+    const me = myLogin(root) || fail(whyNoLogin());
     const noName = gitNameFix(root);
     if (noName) fail(noName);
     const dirty = git(['status', '--porcelain'], { cwd: root });
@@ -643,8 +643,8 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
     if (latest) ok(newer(latest, VERSION) === false, newer(latest, VERSION) ? `crew ${latest} is out (you have ${VERSION})` : 'crew is up to date', 'Update: claude plugin marketplace update crew && claude plugin update crew@crew, then run crew pin to move the PR check to the new version');
     ok(Boolean(run('git', ['--version'])), 'git installed', process.platform === 'win32' ? 'Install Git for Windows (Claude Code needs its Git Bash too): winget install -e --id Git.Git, or download it from https://git-scm.com/download/win, then restart Claude Code' : 'Install git: https://git-scm.com');
     if (process.platform === 'win32') ok(Boolean(run('bash', ['--version'])), 'Git Bash found (crew\'s hooks run in it)', 'Install Git for Windows (it brings Git Bash): winget install -e --id Git.Git, then restart Claude Code. No WSL needed');
-    const me = run('gh', ['api', 'user', '-q', '.login'], { timeout: 8000 });
-    ok(Boolean(me), `Signed in to GitHub${me ? ` as ${me} (${ghBin().cmd === 'gh' ? 'through gh' : "crew's own sign-in"})` : ''}`, 'Run: crew login (prints a code to paste in the browser)');
+    const { login: me, kind, why } = askLogin();
+    ok(Boolean(me), me ? `Signed in to GitHub as ${me} (${ghBin().cmd === 'gh' ? 'through gh' : "crew's own sign-in"})` : kind === 'out' ? 'Signed in to GitHub' : why, kind === 'out' ? 'Run: crew login (prints a code to paste in the browser)' : '');
     const noName = gitNameFix(root || process.cwd());
     ok(!noName, noName ? 'git has no name and email to commit with' : 'git knows your name and email', noName.split('\n').slice(1).join('\n     -> '));
     ok(Boolean(root), 'Inside a git repo', 'cd into your project folder');
@@ -655,11 +655,12 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
       ok(cfg && !cfg.error, cfg?.error || (cfg ? 'crew.json found' : 'crew.json missing'), 'Run /crew:setup');
       if (cfg && !cfg.error) {
         const p = personByLogin(cfg, me);
-        ok(Boolean(p), p ? `You are in crew.json as ${p.name}${[].concat(p.area || []).length ? ` (area: ${[].concat(p.area).join(', ')})` : ''}` : `Your login (${me}) is not in crew.json people`, 'Add yourself to "people" in crew.json');
+        if (me) ok(Boolean(p), p ? `You are in crew.json as ${p.name}${[].concat(p.area || []).length ? ` (area: ${[].concat(p.area).join(', ')})` : ''}` : `Your login (${me}) is not in crew.json people`, 'Add yourself to "people" in crew.json');
         for (const ar of Object.keys(cfg.areas)) if (!(cfg.areas[ar].paths || []).length) ok(false, `Area "${ar}" has no paths`, 'Give it "paths" in crew.json');
-        const labels = parseJson(run('gh', ['label', 'list', '--limit', '100', '--json', 'name'], { cwd: root })) || [];
-        const missing = ['doing', 'paused'].filter((n) => !labels.some((l) => l.name === n));
-        ok(!missing.length, missing.length ? `Missing labels: ${missing.join(', ')}` : 'Labels in place', `Run: node "${path.join(HERE, 'crew.mjs')}" labels`);
+        // No answer (signed out, offline, no access) says nothing about the labels, so nothing is said about them.
+        const labels = parseJson(run('gh', ['label', 'list', '--limit', '100', '--json', 'name'], { cwd: root }));
+        const missing = ['doing', 'paused'].filter((n) => !labels?.some((l) => l.name === n));
+        if (labels) ok(!missing.length, missing.length ? `Missing labels: ${missing.join(', ')}` : 'Labels in place', `Run: node "${path.join(HERE, 'crew.mjs')}" labels`);
         const wf = path.join(root, '.github', 'workflows', 'crew-check.yml');
         ok(fs.existsSync(wf), 'PR check workflow', `Run: crew pin (puts it back), then commit it through a PR`);
         if (fs.existsSync(wf)) {
@@ -858,8 +859,10 @@ Teammates: pull, open the repo in Claude Code and accept the crew plugin prompt.
   async login() {
     const auth = await import('./auth.mjs');
     if (flag('out')) { auth.forgetAuth(); return say('Signed crew out on this computer (gh, if you use it, is untouched).'); }
-    const who = run('gh', ['api', 'user', '--jq', '.login'], { timeout: 8000 });
+    const { login: who, kind, why } = askLogin();
     if (who) { say(`Already signed in to GitHub as ${who}.`); return; }
+    // A new code only helps someone who is signed out, and never while gh's own broken sign-in is the one in use.
+    if (kind !== 'out' && !(kind === 'bad' && ghBin().cmd !== 'gh')) fail(why);
     let dev;
     try { dev = await auth.startDevice(); } catch (e) { fail(`GitHub sign-in didn't start: ${e.message}`); }
     spawn(process.execPath, [path.join(HERE, 'auth.mjs'), 'poll', dev.device_code, String(dev.interval || 5), String(dev.expires_in || 900)], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
@@ -1608,7 +1611,7 @@ function gitNameFix(r) {
 /** The command that installs Node for crew, on any system (on Windows it runs in Git Bash, which Claude Code uses). */
 export function nodeFix() { return `bash "${path.join(HERE, 'node-install.sh').replace(/\\/g, '/')}"`; }
 
-export function readiness({ platform = process.platform, has = (c, a = ['--version']) => Boolean(run(c, a, { timeout: 8000 })), signedIn = () => has('gh', ['auth', 'token']) } = {}) {
+export function readiness({ platform = process.platform, has = (c, a = ['--version']) => Boolean(run(c, a, { timeout: 8000 })), signedIn = () => has('gh', ['auth', 'token']) || askLogin().kind !== 'out' } = {}) {
   const problems = [];
   const major = Number(process.versions.node.split('.')[0]);
   // crew's own installer on every system: no password, no admin prompt, nothing outside the user's folder (Git Bash on Windows).

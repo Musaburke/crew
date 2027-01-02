@@ -1,5 +1,5 @@
 // Shared helpers for crew's scripts. Node 18+, no packages, works on macOS, Linux and Windows.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -196,10 +196,32 @@ export function myLogin(root, { cachedOnly = false } = {}) {
   const token = run('gh', ['auth', 'token'], { timeout: 3000 });
   const key = token ? crypto.createHash('sha256').update(token).digest('hex').slice(0, 16) : null;
   if (cached?.login && key && cached.key === key && Date.now() - cached.at < 86400000) return cached.login;
-  const login = run('gh', ['api', 'user', '-q', '.login'], { timeout: 5000 });
+  const { login } = askLogin(5000);
   if (login) writeCache(root, 'me.json', { login, key, at: Date.now() });
   return login;
 }
+
+let lastAsk = null;
+/** Who GitHub says this is, asked now: { login } or { login: null, kind, why }, where why says what to do. Being offline,
+ * or GitHub being down or busy, is not being signed out: telling those people to sign in sends them round in circles. */
+export function askLogin(timeout = 8000) {
+  const [c, a] = resolveCmd('gh', ['api', 'user', '-q', '.login']);
+  const r = spawnSync(c, a, { timeout, encoding: 'utf8', env: ENV, windowsHide: true });
+  const login = r.status === 0 ? (r.stdout || '').trim() : '';
+  if (login) return (lastAsk = { login });
+  const err = `${r.stderr || ''} ${r.error?.code || ''}`;
+  const has = (k, why) => (lastAsk = { login: null, kind: k, why });
+  if (/rate limit|HTTP 429|GitHub 429/i.test(err)) return has('busy', 'GitHub is refusing requests for now (too many this hour). It clears within the hour, nothing to fix.');
+  if (/bad credentials|HTTP 401|GitHub 401/i.test(err)) {
+    return has('bad', c === 'gh' ? "GitHub no longer accepts gh's sign-in (it expired or was removed). The user types this in a terminal: gh auth login" : 'GitHub no longer accepts this sign-in (it expired or was removed): run crew login (it prints a code to paste in the browser).');
+  }
+  if (/ETIMEDOUT|error connecting|fetch failed|could not reach|dial tcp|no such host|timeout|HTTP 5\d\d|GitHub 5\d\d/i.test(err) || run('gh', ['auth', 'token'], { timeout: 3000 })) {
+    return has('net', 'Could not reach GitHub (offline, or GitHub is down). Your sign-in is fine: try again when it is back.');
+  }
+  return has('out', 'Not signed in to GitHub: run crew login (it prints a code to paste in the browser).');
+}
+/** Why myLogin just came back empty, in words that say what to do. */
+export const whyNoLogin = () => (lastAsk && !lastAsk.login ? lastAsk : askLogin()).why || 'Could not read your GitHub login: try again.';
 
 /** Text from GitHub (titles, branch names, commit subjects) made safe to put in front of Claude:
  * no control or invisible characters (a person must be able to see everything Claude reads), no markdown links or

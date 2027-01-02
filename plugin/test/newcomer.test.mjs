@@ -235,3 +235,60 @@ test('sign-in: several crew processes refreshing at once after 8 hours all get t
   assert.equal(tries, 1);
   assert.deepEqual(fs.readdirSync(dir), ['auth.json']);
 });
+
+// ---- offline, busy and expired are not "signed out"
+/** Runs crew's own sign-in against a small GitHub that always gives `answer`, or against nothing when it is null. */
+async function against(answer, fn, more = {}) {
+  const srv = http.createServer((q, s) => { q.resume(); q.on('end', () => { s.statusCode = answer[0]; s.end(answer[1]); }); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = answer ? `http://127.0.0.1:${srv.address().port}` : 'http://127.0.0.1:9';
+  try { return await fn({ CREW_GH: 'api', GH_TOKEN: 'x', GITHUB_TOKEN: '', CREW_GITHUB_API: url, CREW_GITHUB_WEB: url, ...more }); } finally { srv.close(); srv.closeAllConnections(); }
+}
+/** Async: the small GitHub lives in this process. */
+const crewAsync = (dir, h, args, more) => new Promise((r) => {
+  const c = spawn(process.execPath, [path.join(SCRIPTS, 'crew.mjs'), ...args], { cwd: dir, env: env(h, more) });
+  let out = ''; c.stdout.on('data', (x) => { out += x; }); c.stderr.on('data', (x) => { out += x; }); c.on('close', () => r(out));
+});
+const WHY = [
+  ['offline', null, /Could not reach GitHub/],
+  ['GitHub down', [502, '<html>bad gateway</html>'], /Could not reach GitHub/],
+  ['rate limited', [403, '{"message":"API rate limit exceeded for user ID 1."}'], /too many this hour/],
+  ['sign-in removed', [401, '{"message":"Bad credentials"}'], /no longer accepts this sign-in/],
+];
+for (const [what, answer, want] of WHY) test(`${what}: status, start and doctor say so, not "Not signed in"`, { skip }, async () => {
+  const n = `why-${what.replace(/\W/g, '')}`, h = home(n), { dir } = repo(n, h);
+  fs.writeFileSync(path.join(dir, 'crew.json'), '{"mainBranch":"main","people":[{"name":"T","github":"t"}]}');
+  for (const args of [['status'], ['start', '1'], ['doctor'], ['ready']]) {
+    const out = await against(answer, (m) => crewAsync(dir, h, args, m));
+    assert.doesNotMatch(out, /Not signed in|Your login \(null\)|Missing labels/, args[0]);
+    if (args[0] !== 'ready') assert.match(out, want, args[0]);
+  }
+});
+
+test('gh whose sign-in was removed: crew login says to sign gh in again, not a code that would change nothing', { skip }, async () => {
+  const h = home('badgh'), { dir } = repo('badgh', h), b = path.join(tmp, 'badgh-bin');
+  fs.mkdirSync(b);
+  fs.writeFileSync(path.join(b, 'gh'), '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo tok; exit 0; }\necho "gh: Bad credentials (HTTP 401)" >&2; exit 1\n', { mode: 0o755 });
+  const out = await against(null, (m) => crewAsync(dir, h, ['login', '--no-open'], m), { CREW_GH: 'gh', PATH: `${b}${path.delimiter}${process.env.PATH}` });
+  assert.match(out, /gh auth login/);
+});
+
+test('an expired sign-in that cannot be renewed offline is not "signed out"', { skip }, async () => {
+  const h = home('renew'), { dir } = repo('renew', h), conf = path.join(h, 'conf');
+  fs.mkdirSync(conf);
+  fs.writeFileSync(path.join(conf, 'auth.json'), JSON.stringify({ token: 'old', refresh: 'r', expires: Date.now() - 1000, refreshExpires: Date.now() + 1e9 }));
+  const m = { CREW_CONFIG_DIR: conf, GH_TOKEN: '' };
+  assert.equal((await against(null, (x) => crewAsync(dir, h, ['ready'], x), m)).trim(), 'ready');
+  assert.match(await against([200, '{"error":"bad_refresh_token"}'], (x) => crewAsync(dir, h, ['ready'], x), m), /Not signed in/);
+});
+
+test('a dropped connection while waiting for Authorize does not end the sign-in', async () => {
+  const old = process.env.CREW_CONFIG_DIR;
+  process.env.CREW_CONFIG_DIR = path.join(tmp, 'poll-conf');
+  try {
+    const { pollDevice } = await import('../scripts/auth.mjs');
+    const said = [() => { throw new TypeError('fetch failed'); }, () => ({ status: 502, text: async () => '<html>' }), () => ({ status: 200, text: async () => '{"access_token":"t1"}' })];
+    const a = await pollDevice({ device_code: 'd', interval: 1, expires_in: 60 }, { f: async () => said.shift()(), sleep: async () => {} });
+    assert.equal(a.token, 't1');
+  } finally { if (old === undefined) delete process.env.CREW_CONFIG_DIR; else process.env.CREW_CONFIG_DIR = old; }
+});

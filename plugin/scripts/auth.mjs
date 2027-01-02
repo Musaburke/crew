@@ -59,9 +59,9 @@ export async function pollDevice(dev, { f = fetch, sleep = (ms) => new Promise((
   const until = now() + (dev.expires_in || 900) * 1000;
   while (now() < until) {
     await sleep(wait);
-    const r = await post(`${GITHUB}/login/oauth/access_token`, { client_id: CLIENT_ID, device_code: dev.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }, f);
+    const r = await post(`${GITHUB}/login/oauth/access_token`, { client_id: CLIENT_ID, device_code: dev.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }, f).catch(() => ({ error: 'http_0' }));
     if (r.access_token) { const a = fromGrant(r, now()); saveAuth(a); return a; }
-    if (r.error === 'authorization_pending') continue;
+    if (r.error === 'authorization_pending' || /^http_(0|5)/.test(r.error || '')) continue; // a dropped connection: the code is still good
     if (r.error === 'slow_down') { wait = ((r.interval || dev.interval || 5) + 5) * 1000; continue; }
     if (r.error === 'access_denied') throw new Error('Sign-in was cancelled on GitHub.');
     if (r.error === 'expired_token' || r.error === 'token_expired') break;
@@ -93,8 +93,12 @@ export async function crewToken({ f = fetch, now = Date.now, sleep = (ms) => new
   try {
     const b = readAuth(); // someone may have refreshed just before this process got the lock
     if (b && b.token !== a.token) return b.token;
-    const r = await post(`${GITHUB}/login/oauth/access_token`, { client_id: CLIENT_ID, grant_type: 'refresh_token', refresh_token: a.refresh }, f).catch(() => ({}));
-    if (!r.access_token) return left();
+    const r = await post(`${GITHUB}/login/oauth/access_token`, { client_id: CLIENT_ID, grant_type: 'refresh_token', refresh_token: a.refresh }, f).catch(() => ({ error: 'http_0' }));
+    if (!r.access_token) {
+      // No answer is not a no: saying "signed out" here would send someone who is only offline to sign in again.
+      if (!left() && /^http_(0|5)/.test(r.error || '')) throw new Error('Could not reach GitHub to renew the sign-in.');
+      return left();
+    }
     const next = fromGrant(r, now());
     saveAuth(next);
     return next.token;
