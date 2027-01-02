@@ -278,7 +278,7 @@ a.repo-switch:focus-visible { outline: 2px solid var(--main); outline-offset: 2p
 .person-dot { display: none; }
 .panel-note { margin: -4px 0 10px; color: var(--muted); font-size: var(--step-small); }
 .panel-aside { color: var(--muted); font-size: var(--step-small); }
-.empty { margin: 0; padding: 6px 0 8px; color: var(--muted); }
+.empty { margin: 0; padding: 6px 0 8px; color: var(--muted); overflow-wrap: anywhere; }
 .empty a { color: var(--main); }
 .demo-note { text-align: center; color: var(--muted); font-size: 0.8125rem; }
 .link-btn { margin-left: auto; flex: none; border: 0; background: rgb(var(--tint) / 0.07); color: var(--ink); padding: 6px 14px; border-radius: 999px; font-size: 0.875rem; cursor: pointer; transition: background-color 0.2s var(--ease), transform 0.2s var(--ease); }

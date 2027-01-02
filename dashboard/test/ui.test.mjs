@@ -1150,6 +1150,14 @@ for (const w of [901, 961, 1016, 1101, 1280]) {
   await ctx.close();
 }
 
+{
+  const { page, ctx } = await fresh('#notes', '', 390);
+  await page.locator('input[type=search], input[placeholder*="earch" i]').first().fill('https://example.com/' + 'x'.repeat(200));
+  await page.waitForTimeout(300);
+  check('notes search: a long link does not stretch the page', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await ctx.close();
+}
+
 // --- the real dashboard with a made-up GitHub: when a save fails, nothing typed is lost ---
 {
   const person = (login, name, role) => ({ login, name, role, colour: '#9fd0b4', state: 'idle', lastPush: '', issue: null, area: '', files: [], pr: null, lastCommit: null });
