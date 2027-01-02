@@ -23,7 +23,7 @@ export function Setup({ me, team, phases, planWritten, tasks, repoKey, phone, co
   const mark = (k: string, on = true) => { const next = { ...local, [k]: on }; if (!on) delete next[k]; setLocal(next); localStorage.setItem(storeKey(repoKey), JSON.stringify(next)); };
   const work = tasks.filter((t) => !crewChore(t));
   const lead = me.role === 'lead';
-  const phoneStep: Step = { key: 'phone', title: 'Put crew on your phone', text: 'Open this page on your phone, then Share › Add to Home Screen.', done: Boolean(local.phone), action: 'Done that', run: () => mark('phone'), untick: () => mark('phone', false) };
+  const phoneStep: Step = { key: 'phone', title: 'Put crew on your phone', text: 'Open this page on your phone, then Share (⋮ on Android) › Add to Home Screen.', done: Boolean(local.phone), action: 'Done that', run: () => mark('phone'), untick: () => mark('phone', false) };
   const steps: Step[] = lead ? [
     { key: 'team', title: 'Your team is in', text: team.length > 1 ? `${team.length} people on the board.` : 'Just you so far. Invite teammates to the repo on GitHub, then tell Claude “add them to crew”.', done: team.length > 1, action: 'See members', run: () => go('members') },
     // Two parts in one step, and the words say which part is still missing.
