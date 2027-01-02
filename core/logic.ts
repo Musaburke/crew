@@ -706,7 +706,6 @@ export function editPhase(phases: Phase[], n: number, input: { title: unknown; d
   if (!allowed.ok) return { ok: false, error: allowed.reason };
   const p = phases.find((x) => x.number === n);
   if (!p) return { ok: false, error: 'That phase isn’t there any more.' };
-  if (base && (base.title !== p.title || base.due !== p.due || base.goal !== p.goal)) return { ok: false, error: 'Someone changed this phase while you were editing. Press Cancel to see their version, then edit again.' };
   const title = cleanTitle(input.title);
   if (!title) return { ok: false, error: 'Give the phase a name.' };
   if (title.length > TITLE_MAX) return { ok: false, error: `Keep the name under ${TITLE_MAX} characters.` };
@@ -715,6 +714,7 @@ export function editPhase(phases: Phase[], n: number, input: { title: unknown; d
   const goal = cleanTitle(input.goal);
   if (goal.length > GOAL_MAX) return { ok: false, error: `Keep the goal under ${GOAL_MAX} characters.` };
   if (title === p.title && input.due === p.due && goal === p.goal) return { ok: true, value: phases, activity: '', unchanged: true };
+  if (base && (base.title !== p.title || base.due !== p.due || base.goal !== p.goal)) return { ok: false, error: 'Someone changed this phase while you were editing. Press Cancel to see their version, then edit again.' };
   const what = title !== p.title ? `renamed the phase ${p.title} to ${title}` : `changed the phase ${title}`;
   const warning = input.due !== p.due && daysBetween(ctx.today, input.due) < 0 ? 'That deadline is already past.' : undefined;
   return { ok: true, value: phases.map((x) => (x.number === n ? { ...x, title, due: input.due as string, goal } : x)), activity: what, warning };

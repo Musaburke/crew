@@ -60,6 +60,12 @@ test('a phase a teammate changed meanwhile is not overwritten', async () => {
   assert.deepEqual([h.phase.dueOn.slice(0, 10), h.phase.description], ['2027-03-01', 'Old goal']);
 });
 
+test('a phase save that already landed is fine when sent again', async () => {
+  const h = hub();
+  const base = { title: 'Beta', due: '2027-02-01', goal: 'Old goal' };
+  for (let i = 0; i < 2; i++) assert.equal((await perform(h.as('bo'), repo, { name: 'editPhase', n: 1, ...base, goal: 'New goal', base })).ok, true);
+});
+
 test('a phase a teammate changed seconds ago is not overwritten, even with a board read just before', async () => {
   const h = hub();
   const base = { title: 'Beta', due: '2027-02-01', goal: 'Old goal' };

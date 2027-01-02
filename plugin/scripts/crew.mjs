@@ -1590,8 +1590,13 @@ function userEdits(half) {
   const head = git(['ls-tree', '-r', '-z', '--name-only', 'HEAD'], { cwd: root }); // null in a repo with no commit yet
   const inHead = new Set((head || '').split('\0'));
   const changed = git(head !== null ? ['diff', '--name-only', '-z', '--no-renames', 'HEAD'] : ['ls-files', '-z'], { cwd: root });
-  if (changed === null) return true;
-  return changed.split('\0').filter(Boolean).some((f) => {
+  // The commit takes what is staged, which can differ from what the folder shows.
+  const list = (args) => git(['diff', '--name-only', '-z', '--no-renames', ...args], { cwd: root });
+  const staged = head !== null ? list(['--cached', 'HEAD']) : '', loose = list([]);
+  if (changed === null || staged === null || loose === null) return true;
+  const both = new Set(loose.split('\0'));
+  if (staged.split('\0').some((f) => inHead.has(f) && f && both.has(f))) return true;
+  return [...changed.split('\0'), ...staged.split('\0')].filter(Boolean).some((f) => {
     const at = mine.indexOf(f.toLowerCase());
     if (at < 0) return true;
     if (!inHead.has(f)) return false; // new, so setup made it

@@ -585,6 +585,9 @@ function EditTask({ c, t, onDone, again, before, lost }: { c: Ctx; t: Task; onDo
   const words = (x: Task) => JSON.stringify([x.title, x.body || '', x.checklist || []]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    const typed = items.filter((i) => i.text.trim()).map(({ text, done, note }) => ({ text: text.trim(), done, ...(note?.trim() ? { note: note.trim() } : {}) }));
+    // Sent before, and it did land though no answer came: nothing left to send.
+    if (again && phase === t.phase && words(t) === words({ ...t, title: title.trim(), body: body.trim(), checklist: typed })) { onDone(); return; }
     if (words(t) !== words(was.current)) { setError('Someone changed this task while you were editing. Copy what you need, press Cancel to see their version, then edit again.'); return; }
     const err = c.act({ name: 'editTask', n: t.number, title, body, checklist: items.filter((i) => i.text.trim()).map(({ text, done, note }) => ({ text, done, ...(note?.trim() ? { note } : {}) })) }, t.number, { quiet: phase !== was.current.phase });
     if (err) { setError(err); return; }

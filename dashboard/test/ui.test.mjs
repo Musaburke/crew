@@ -1166,7 +1166,7 @@ for (const w of [901, 961, 1016, 1101, 1280]) {
     await page.route(/\/(api|auth)\//, (r) => {
       const p = new globalThis.URL(r.request().url()).pathname;
       const j = (o, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(o) });
-      if (p === '/api/snapshot') return j(state.snap);
+      if (p === '/api/snapshot') return state.gone ? r.abort() : j(state.snap);
       if (p === '/api/changed') return j({ changed: false, etag: 'e1' });
       if (p === '/auth/login') return r.fulfill({ status: 200, contentType: 'text/html', body: '<h1>GitHub sign-in</h1>' });
       if (p === '/api/action') { sent.push(JSON.parse(r.request().postData()).action); return state.answer === 'offline' ? r.abort() : state.answer === 'html' ? r.fulfill({ status: 504, contentType: 'text/html', body: '<h1>Gateway timeout</h1>' }) : j(...state.answer); }
@@ -1238,6 +1238,39 @@ for (const w of [901, 961, 1016, 1101, 1280]) {
     await page.click('.task-card button[type=submit]');
     await page.waitForTimeout(600);
     check('failed edit: saving again works', sent.length === 2 && sent[1].body === 'my words' && (await card(page).count()) === 0);
+    await ctx.close();
+  }
+  { // text and phase changed together while offline: both come off the board, and the second Save is not called someone else's
+    const two = { ...snapshot, phases: [...snapshot.phases, { number: 2, title: 'Second', due: '2026-12-28', goal: '' }] };
+    const { ctx, page, sent, state } = await open('#tasks', 'offline', two);
+    await page.click('#task-7 .task-toggle');
+    await page.click('#task-7 button:has-text("Edit task")');
+    await page.fill('.task-card input.text-field', 'Newer title');
+    state.gone = true;
+    await page.click('.task-card [aria-label^="Phase"]');
+    await page.click('.listbox li:has-text("Second")');
+    await page.click('.task-card button[type=submit]');
+    await kept(page);
+    await page.waitForTimeout(500);
+    check('offline edit with a phase: the old title is back on the board', (await page.locator('#task-7').textContent()).includes('Old title'));
+    state.answer = [{ ok: true }]; state.gone = false;
+    await page.click('.task-card button[type=submit]');
+    await page.waitForTimeout(600);
+    check('offline edit with a phase: the second Save is sent', sent.filter((a) => a.name === 'editTask').length === 2 && (await card(page).count()) === 0, JSON.stringify(sent));
+    await ctx.close();
+  }
+  { // the answer was lost but the save had landed: saving again closes the card instead of blaming someone
+    const { ctx, page, sent, state } = await open('#tasks', 'offline');
+    await page.click('#task-7 .task-toggle');
+    await page.click('#task-7 button:has-text("Edit task")');
+    await page.fill('.task-card textarea', 'my words');
+    state.snap = { ...snapshot, tasks: [{ ...task, body: 'my words', updatedAt: '2026-12-02T00:00:00Z' }] };
+    await page.click('.task-card button[type=submit]');
+    await kept(page);
+    await page.waitForTimeout(600);
+    await page.click('.task-card button[type=submit]');
+    await page.waitForTimeout(600);
+    check('save that landed without an answer: saving again just closes', sent.length === 1 && (await card(page).count()) === 0, JSON.stringify(sent));
     await ctx.close();
   }
   { // the same for a phase

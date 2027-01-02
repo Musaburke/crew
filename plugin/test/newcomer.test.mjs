@@ -127,6 +127,26 @@ test('setup: unfinished edits in a file setup also writes are never published, e
   assert.equal(g(dir, h, 'status', '--porcelain'), '');
 });
 
+test('setup: what is staged is never published either, even when the folder no longer shows it', { skip }, () => {
+  const h = home('staged');
+  const { dir } = repo('staged', h);
+  addAll(dir, h, { '.claude/settings.json': '{}\n' });
+  const mine = JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] });
+  for (const [f, back] of [['secret.txt', null], ['a.txt', 'x'], ['.claude/settings.json', '{}\n']]) {
+    for (const args of [[], ['--solo']]) {
+      fs.writeFileSync(path.join(dir, 'crew.json'), mine);
+      fs.writeFileSync(path.join(dir, f), '{ "a": "private" }\n');
+      g(dir, h, 'add', '--', f);
+      if (back === null) fs.rmSync(path.join(dir, f)); else fs.writeFileSync(path.join(dir, f), back);
+      const r = crew(dir, h, ['auto-setup', '--no-open', ...args]);
+      assert.notEqual(r.code, 0, `${f} ${args}`);
+      assert.match(r.out, /uncommitted changes/);
+      assert.doesNotMatch(`${onMain(dir, h, f)}`, /private/);
+      g(dir, h, 'reset', '-q', '--hard');
+    }
+  }
+});
+
 test('setup: a crew.json written by hand and never committed keeps its choices', { skip }, () => {
   const h = home('hand');
   const { dir } = repo('hand', h);

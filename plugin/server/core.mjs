@@ -1337,10 +1337,6 @@ function editPhase(phases, n, input, actor, ctx, base) {
 		ok: false,
 		error: "That phase isn’t there any more."
 	};
-	if (base && (base.title !== p.title || base.due !== p.due || base.goal !== p.goal)) return {
-		ok: false,
-		error: "Someone changed this phase while you were editing. Press Cancel to see their version, then edit again."
-	};
 	const title = cleanTitle(input.title);
 	if (!title) return {
 		ok: false,
@@ -1368,6 +1364,10 @@ function editPhase(phases, n, input, actor, ctx, base) {
 		value: phases,
 		activity: "",
 		unchanged: true
+	};
+	if (base && (base.title !== p.title || base.due !== p.due || base.goal !== p.goal)) return {
+		ok: false,
+		error: "Someone changed this phase while you were editing. Press Cancel to see their version, then edit again."
 	};
 	const what = title !== p.title ? `renamed the phase ${p.title} to ${title}` : `changed the phase ${title}`;
 	const warning = input.due !== p.due && daysBetween(ctx.today, input.due) < 0 ? "That deadline is already past." : void 0;

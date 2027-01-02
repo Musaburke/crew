@@ -303,6 +303,12 @@ export function App() {
       if (sides) {
         const { before: b, after: f } = sides;
         if (tasksRef.current === f.tasks) setTasks(b.tasks);
+        else {
+          // Something newer is on screen: take back only what this change did to its own task.
+          const n = taskOf(a), was = b.tasks.find((t) => t.number === n), made = f.tasks.find((t) => t.number === n);
+          const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+          if (was && made) setTasks(tasksRef.current.map((t) => (t.number === n ? { ...t, ...Object.fromEntries((Object.keys({ ...was, ...made }) as (keyof Task)[]).filter((k) => !same(was[k], made[k]) && same(t[k], made[k])).map((k) => [k, was[k]])) } : t)));
+        }
         if (notesRef.current === f.notes) setNotes(b.notes);
         if (phasesRef.current === f.phases) setPhases(b.phases);
         if (f.ideas && b.ideas && ideasRef.current === f.ideas) setIdeas(b.ideas);
