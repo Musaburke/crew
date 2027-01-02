@@ -14,3 +14,5 @@ Things the rest of the team's Claudes should know: API quirks, rate limits, env 
 - **2026-12-07 · Live updates (hosted):** a WebSocket can't carry the `x-crew` header, so `/api/live` is checked before that rule, by exact Origin, sign-in and a REST call as the person. The live message is only ever the word "changed": never put board data in it, because the room doesn't know who may see what. Needs `WEBHOOK_SECRET` set on the worker and the same secret, the webhook URL and the events on the GitHub App; without them `/webhook` answers 503 and pages fall back to the 15 s check.
 
 - A branch rule that needs an approving review deadlocks a team of one: GitHub won't let you approve your own PR. `crew merge` skips the review wait when nobody else is in crew.json and retries as an admin; `crew doctor` spots it and `--fix-reviews` sets required approvals to 0 (#54).
+
+- **2027-01-02 · Hosted dashboard:** the Worker answers on one spelling of its address. A dot after the host name (`….workers.dev./`) loads the site but GitHub refuses it as `redirect_uri`, so `route` redirects it before any cookie or sign-in check (#174).
