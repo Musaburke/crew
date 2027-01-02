@@ -413,7 +413,7 @@ a.repo-switch:focus-visible { outline: 2px solid var(--main); outline-offset: 2p
 ::view-transition-group(*) { animation-duration: 0.38s; animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
 
 /* Colour picker */
-.picker { z-index: 40; width: 250px; padding: 18px; border-radius: 20px; background: light-dark(rgba(255, 255, 255, 0.95), rgba(22, 22, 26, 0.78)); transform-origin: top right; animation: pop 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
+.picker { z-index: 40; width: 250px; padding: 18px; border-radius: 20px; background: light-dark(rgba(255, 255, 255, 0.985), rgba(22, 22, 26, 0.985)); /* it opens inside a blurred bar, where its own blur does nothing, so the page's words would show through */ transform-origin: top right; animation: pop 0.22s cubic-bezier(0.22, 1, 0.36, 1); }
 @keyframes pop { from { opacity: 0; transform: scale(0.96) translateY(4px); } }
 .picker-title { margin: 14px 0 7px; color: var(--muted); font-size: 0.8125rem; }
 .picker-title:first-child { margin-top: 0; }
@@ -1078,7 +1078,7 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .plan-edit .form-error { margin: 0 0 10px; }
 
 /* Plan history: the versions down the side, what the picked one changed on the right. */
-.plan-history { width: min(960px, calc(100vw - 32px)); }
+@media (min-width: 721px) { .plan-history { width: min(960px, calc(100vw - 32px)); } } /* on a phone it fills the width like every sheet */
 .ph-body { display: grid; grid-template-columns: 220px 1fr; gap: 20px; min-height: 0; }
 .ph-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; align-content: start; max-height: 60svh; overflow-y: auto; }
 .ph-item { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 12px; background: none; color: var(--ink); text-align: left; cursor: pointer; transition: background-color 0.2s var(--ease); }

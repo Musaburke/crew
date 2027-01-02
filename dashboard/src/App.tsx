@@ -508,7 +508,7 @@ export function App() {
   const repoKey = `${snap.repo.owner}/${snap.repo.name}`;
   const setupGone = setupHidden(repoKey);
   const bringSetup = () => { showSetup(repoKey); setSetupRev((n) => n + 1); };
-  const hideSetup = () => { setSetupRev((n) => n + 1); say({ text: 'Get set up is hidden. Bring it back from your profile or the shortcuts list (press ?).', undo: bringSetup }); };
+  const hideSetup = () => { setSetupRev((n) => n + 1); say({ text: `Get set up is hidden. Bring it back from your profile${matchMedia('(hover: none)').matches ? '' : ' or the shortcuts list (press ?)'}.`, undo: bringSetup }); document.getElementById('main')?.focus({ preventScroll: true }); };
   const ctx: Ctx = {
     main: colours.main, tasks, notes, activity, go, sub: route.sub, actor, lctx: LCTX, flash, act, live, compose, data: DATA,
     setup: <Setup key={setupRev} onHide={hideSetup} me={me} team={snap.team} phases={phases} planWritten={Boolean(planDoc?.trim())} tasks={tasks} repoKey={`${snap.repo.owner}/${snap.repo.name}`} phone={live && HOSTED} coloursChosen={picked || colours.main !== PAIRS[0].main || colours.accent !== PAIRS[0].accent} go={go} openColours={() => setPicker(matchMedia('(max-width: 900px)').matches ? 'top' : 'side')} />,

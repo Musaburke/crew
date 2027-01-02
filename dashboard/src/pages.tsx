@@ -686,7 +686,7 @@ function CopyCmd({ text }: { text: string }) {
     <button type="button" className="cmd-chip" onClick={copy}>
       <code ref={code}>{text}</code>
       <Icon name={state === 'ok' ? 'check' : 'copy'} size={14} />
-      <span className={state === 'failed' ? 'cmd-hint' : 'sr-only'} aria-live="polite">{state === 'ok' ? 'Copied' : state === 'failed' ? `Press ${/Mac|iP/.test(navigator.platform) ? '⌘' : 'Ctrl+'}C to copy` : 'Copy command'}</span>
+      <span className={state === 'failed' ? 'cmd-hint' : 'sr-only'} aria-live="polite">{state === 'ok' ? 'Copied' : state === 'failed' ? `Press ${/Mac|iP/.test(navigator.platform) ? '⌘' : 'Ctrl+'}C to copy` : 'Copy'}</span>
     </button>
   );
 }

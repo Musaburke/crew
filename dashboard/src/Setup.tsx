@@ -25,7 +25,7 @@ export function Setup({ me, team, phases, planWritten, tasks, repoKey, phone, co
   const lead = me.role === 'lead';
   const phoneStep: Step = { key: 'phone', title: 'Put crew on your phone', text: 'Open this page on your phone, then Share (⋮ on Android) › Add to Home Screen.', done: Boolean(local.phone), action: 'Done that', run: () => mark('phone'), untick: () => mark('phone', false) };
   const steps: Step[] = lead ? [
-    { key: 'team', title: 'Your team is in', text: team.length > 1 ? `${team.length} people on the board.` : 'Just you so far. Invite teammates to the repo on GitHub, then tell Claude “add them to crew”.', done: team.length > 1, action: 'See members', run: () => go('members') },
+    { key: 'team', title: 'Your team is in', text: team.length > 1 ? `${team.length} people on the board.` : 'Just you so far. Invite teammates to the repo on GitHub with write access. They show up here once they accept.', done: team.length > 1, action: 'See members', run: () => go('members') },
     // Two parts in one step, and the words say which part is still missing.
     { key: 'plan', title: 'Write the plan and add a first phase', done: planWritten && phases.length > 0, action: 'Open plan', run: () => go('plan'),
       text: planWritten && !phases.length ? 'Plan written ✓. Now add a first phase: a name and a deadline.'

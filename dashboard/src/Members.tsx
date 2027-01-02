@@ -33,6 +33,7 @@ function TeamMap({ main, go }: { main: string; go: Go }) {
   const list = edges();
   const pairCount = new Map<string, number>();
   const current = list.find((e) => e.id === active);
+  const touch = matchMedia('(hover: none)').matches;
   return (
     <div className="map">
       <svg viewBox={`0 0 ${W} ${H}`} role="group" aria-label="How the team connects">
@@ -69,7 +70,7 @@ function TeamMap({ main, go }: { main: string; go: Go }) {
           );
         })}
       </svg>
-      <p className="map-caption" aria-live="polite">{current ? current.label : 'Point at a line to see what it means. Click a person to open their card.'}</p>
+      <p className="map-caption" aria-live="polite">{current ? current.label : `${list.length ? `${touch ? 'Tap' : 'Point at'} a line to see what it means. ` : ''}${touch ? 'Tap' : 'Click'} a person to open their card.`}</p>
       <ul className="legend" aria-label="What the lines mean">
         <li><i className="file" />Share a file</li>
         <li><i className="review" />Asked for a review</li>

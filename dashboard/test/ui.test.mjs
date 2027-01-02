@@ -458,6 +458,7 @@ for (const w of [1440, 390, 700]) {
   await page.waitForTimeout(600);
   check('setup: finished steps stay, greyed', (await page.locator('.setup-list li.done').count()) >= 1);
   await page.click('.setup-hide');
+  check('setup: hiding it keeps the keyboard on the page', await page.evaluate(() => document.activeElement?.id === 'main'));
   check('setup: Hide hides it', (await page.locator('.setup').count()) === 0);
   check('setup: the toast says where to get it back', (await toast(page)).includes('shortcuts list'));
   await page.click('.toast button:has-text("Undo")');
@@ -1298,6 +1299,20 @@ for (const w of [901, 961, 1016, 1101, 1280]) {
     check('pictures: another kind of file says so', ((await page.locator('.note-box .form-error').textContent({ timeout: 2000 }).catch(() => '')) || '').startsWith('Only PNG'));
     await ctx.close();
   }
+}
+
+// --- sheets on a phone ---
+{
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+  await ctx.addInitScript(() => { localStorage.setItem('crew:how', 'seen'); sessionStorage.setItem('crew:intro', '1'); });
+  const page = await ctx.newPage();
+  await page.goto(`${new globalThis.URL(URL).origin}/demo#plan`);
+  await page.click('.plan-doc-links button:has-text("History")');
+  check('phone: Plan history fills the width', await page.locator('.plan-history').evaluate((e) => { const r = e.getBoundingClientRect(); return r.left === 0 && Math.round(r.right) === innerWidth; }));
+  await page.keyboard.press('Escape');
+  await page.goto(`${new globalThis.URL(URL).origin}/demo#members`);
+  check('phone: the team map says tap, not click', /^Tap/.test(await page.locator('.map-caption').textContent()));
+  await ctx.close();
 }
 
 // --- the repo list on a phone ---
