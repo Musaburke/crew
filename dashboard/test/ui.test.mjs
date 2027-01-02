@@ -137,6 +137,20 @@ const section = (page, name) => page.locator('section.panel', { has: page.locato
   await page.keyboard.press('Escape');
   check('select: Esc closes', (await page.locator('.listbox').count()) === 0);
   check('select: focus returns to button', await page.evaluate(() => document.activeElement?.classList.contains('field-btn')));
+  // Tab carries on from the field, and the calendar keeps it inside.
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  check('select: Tab goes to the next field', (await page.locator('.listbox').count()) === 0 && await page.evaluate(() => Boolean(document.activeElement?.closest('#task-21 .editors'))));
+  await page.focus('#task-21 .field-btn.date');
+  await page.keyboard.press('Enter');
+  for (let k = 0; k < 7; k++) await page.keyboard.press('Tab');
+  check('date: Tab stays in the calendar', await page.evaluate(() => Boolean(document.activeElement?.closest('.datepop'))));
+  await page.focus('.cal-nav >> nth=1');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  check('date: › by keyboard turns months, it never picks a day', await page.locator('.datepop').isVisible() && await page.evaluate(() => document.activeElement?.getAttribute('aria-label')) === 'Next month');
+  await page.keyboard.press('Escape');
+  check('date: Esc after the arrows closes', (await page.locator('.datepop').count()) === 0);
 
   // New task: empty title errors; member can only pick Nobody / themselves.
   await page.click('button:has-text("New task")');
@@ -539,6 +553,20 @@ for (const w of [1440, 390, 700]) {
   await page.waitForTimeout(300);
   await page.keyboard.press('Escape');
   check('tour: Esc skips', (await page.locator('.tour').count()) === 0);
+  await ctx.close();
+}
+// The note must leave most of what it points at in view (it used to cover three quarters of My tasks on a phone).
+for (const [w, h, step] of [[390, 700, 3], [1280, 800, 1]]) {
+  const { page, ctx } = await fresh('', '?tour=1', w);
+  await page.setViewportSize({ width: w, height: h });
+  await page.waitForTimeout(600);
+  for (let k = 0; k < step; k++) await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(1300);
+  const covered = await page.evaluate(() => {
+    const a = document.querySelector('.tour-tip').getBoundingClientRect(), l = document.querySelector('.tour-hole').getBoundingClientRect();
+    return Math.max(0, Math.min(a.right, l.right) - Math.max(a.left, l.left)) * Math.max(0, Math.min(a.bottom, l.bottom) - Math.max(a.top, l.top)) / (l.width * l.height);
+  });
+  check(`tour: the note leaves its subject in view at ${w}`, covered < 0.35, String(covered));
   await ctx.close();
 }
 
@@ -1270,6 +1298,21 @@ for (const w of [901, 961, 1016, 1101, 1280]) {
     check('pictures: another kind of file says so', ((await page.locator('.note-box .form-error').textContent({ timeout: 2000 }).catch(() => '')) || '').startsWith('Only PNG'));
     await ctx.close();
   }
+}
+
+// --- the repo list on a phone ---
+{
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 800 } });
+  const page = await ctx.newPage();
+  const repos = [['an-organisation-with-a-really-long-name1', 'first'], ['me', 'second'], ['me', 'third']].map(([owner, name]) => ({ owner, name, private: false }));
+  await page.route(/\/api\/repos/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ login: 'amira', repos, install: '#' }) }));
+  await page.goto(`${new globalThis.URL(URL).origin}/app`);
+  await page.waitForSelector('.repo-list li');
+  check('repo list: a long owner never hides the repo name', await page.evaluate(() => { const li = document.querySelector('.repo-list li'), b = li.querySelector('b').getBoundingClientRect(), o = li.querySelector('.repo-owner').getBoundingClientRect(), x = li.querySelector('.repo-actions').getBoundingClientRect().left; return b.width > 20 && b.right <= x && o.right <= x; }));
+  await page.focus('.repo-actions button');
+  await page.keyboard.press('Enter');
+  check('repo list: hiding a repo goes on to the next one', (await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))) === 'Hide me/second');
+  await ctx.close();
 }
 
 await browser.close();

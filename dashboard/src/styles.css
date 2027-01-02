@@ -833,8 +833,10 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .repo-list .sample { margin-left: auto; font-size: 0.8125rem; }
 .repo-list li { display: flex; align-items: center; gap: 4px; }
 .repo-list li > a { flex: 1; min-width: 0; }
-.repo-list .repo-owner { white-space: nowrap; }
-.repo-list b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A long owner or name goes on its own line instead of running under the buttons: the name is how you tell repos apart. */
+.repo-list a { flex-wrap: wrap; row-gap: 2px; }
+.repo-list .repo-owner { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repo-list b { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .repo-actions { display: flex; }
 @media (max-width: 480px) { .repo-actions button { padding-inline: 8px; } .repo-list a { padding-inline: 12px; } .repo-list a .sample { display: none; } }
 .repo-actions button { color: var(--muted); }
@@ -1285,7 +1287,7 @@ body:has(.thread-panel) .toast-wrap { bottom: 96px; }
 .golive-version { display: grid; gap: 6px; max-width: 200px; }
 .golive-version span { font-size: var(--step-small); color: var(--muted); }
 .golive-sub { margin: 0 0 6px; font-weight: 500; }
-.golive-changes { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: var(--step-small); max-height: 220px; overflow-y: auto; }
+.golive-changes { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: var(--step-small); max-height: 220px; overflow-y: auto; overflow-wrap: anywhere; }
 .golive-changes a { color: var(--main); }
 .golive-checks { margin: 0; font-size: var(--step-small); }
 .golive-steps { margin: 0; padding-left: 1.2em; font-size: var(--step-small); display: grid; gap: 4px; }

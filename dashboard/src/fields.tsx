@@ -108,7 +108,7 @@ export function Select<V extends string | number>({ value, options, onChange, la
     else if (e.key === 'End') { e.preventDefault(); setActive(last); }
     else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(active); }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); btn.current?.focus(); }
-    else if (e.key === 'Tab') setOpen(false);
+    else if (e.key === 'Tab') { btn.current?.focus(); setOpen(false); } // the list is at the end of the page: Tab goes on from the button
     else if (e.key.length === 1 && /\S/.test(e.key)) {
       // Type to jump: letters typed within a second build up a prefix.
       const now = Date.now();
@@ -170,24 +170,33 @@ export function DatePicker({ value, onChange, today, label, display, mark, requi
   const btn = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   const grid = useRef<HTMLDivElement>(null);
+  const turning = useRef(false); // ‹ or › pressed by keyboard: stay on it, so pressing it again turns another month
   const close = () => setOpen(false);
   useDismiss(open, close, [btn, pop]);
   const placed = usePlacement(open, btn, pop);
 
   const show = () => { setFocus(value && isDate(value) ? value : today); setOpen(true); };
-  useLayoutEffect(() => { if (open) grid.current?.querySelector<HTMLElement>(`[data-d="${focus}"]`)?.focus({ preventScroll: true }); }, [open, focus]);
+  useLayoutEffect(() => { if (turning.current) turning.current = false; else if (open) grid.current?.querySelector<HTMLElement>(`[data-d="${focus}"]`)?.focus({ preventScroll: true }); }, [open, focus]);
 
   const choose = (v: string | null) => {
     setOpen(false);
     btn.current?.focus();
     if (v === null || isDate(v)) onChange(v); // never a half-typed date
   };
+  const turn = (e: React.MouseEvent, n: number) => { turning.current = document.activeElement === e.currentTarget; setFocus(shiftMonth(focus, n)); };
   const onKey = (e: KeyboardEvent) => {
     const step: Record<string, () => string> = {
       ArrowLeft: () => addDays(focus, -1), ArrowRight: () => addDays(focus, 1), ArrowUp: () => addDays(focus, -7), ArrowDown: () => addDays(focus, 7),
       PageUp: () => shiftMonth(focus, -1), PageDown: () => shiftMonth(focus, 1), Home: () => addDays(focus, -weekday(focus)), End: () => addDays(focus, 6 - weekday(focus)),
     };
     if (step[e.key]) { e.preventDefault(); setFocus(step[e.key]()); }
+    else if (e.key === 'Tab') {
+      // The calendar sits at the end of the page, so Tab goes round inside it. Esc leaves.
+      const all = [...(pop.current?.querySelectorAll<HTMLElement>('button:not([tabindex="-1"])') || [])];
+      const at = all.indexOf(document.activeElement as HTMLElement);
+      e.preventDefault(); e.stopPropagation();
+      all[(at + (e.shiftKey ? -1 : 1) + all.length) % all.length]?.focus();
+    }
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); btn.current?.focus(); }
   };
 
@@ -210,9 +219,9 @@ export function DatePicker({ value, onChange, today, label, display, mark, requi
         <div ref={pop} className="pop glass datepop" style={placed} role="dialog" aria-label={label} onKeyDown={onKey}
           onBlur={(e) => { const to = e.relatedTarget as Node | null; if (to && !pop.current?.contains(to) && to !== btn.current) setOpen(false); }}>
           <div className="cal-head">
-            <button type="button" className="cal-nav" onClick={() => setFocus(shiftMonth(focus, -1))} aria-label="Previous month">‹</button>
+            <button type="button" className="cal-nav" onClick={(e) => turn(e, -1)} aria-label="Previous month">‹</button>
             <b aria-live="polite">{MONTHS[m - 1]} {y}</b>
-            <button type="button" className="cal-nav" onClick={() => setFocus(shiftMonth(focus, 1))} aria-label="Next month">›</button>
+            <button type="button" className="cal-nav" onClick={(e) => turn(e, 1)} aria-label="Next month">›</button>
           </div>
           <div className="cal-grid" ref={grid} role="group" aria-label={`${MONTHS[m - 1]} ${y}`}>
             {DOW.map((d) => <span key={d} className="cal-dow" aria-hidden="true">{d}</span>)}

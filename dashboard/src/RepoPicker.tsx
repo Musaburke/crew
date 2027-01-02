@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { currentRepo, loadRemovePlan, loadRepos, sendRemove, type Repos } from './api';
 import type { RemovePlan, RemoveResult } from '../../core/remove';
 import { Backdrop, Logo, savedLook } from './shared';
@@ -19,21 +19,33 @@ export function RepoPicker() {
   const [showHidden, setShowHidden] = useState(false);
   const [removing, setRemoving] = useState<Repo | null>(null);
   useEffect(() => { loadRepos().then((d) => { setData(d); setHiddenState(readHidden(d.login)); }).catch((e: Error) => setError(e.message)); }, []);
+  // A row that leaves the list takes the keyboard's place with it: go to the row now in its spot.
+  const main = useRef<HTMLElement>(null);
+  const gone = useRef(-1);
+  useEffect(() => {
+    if (gone.current < 0 || removing) return;
+    const rows = main.current?.querySelectorAll<HTMLElement>('.repo-actions button:first-child') || [];
+    if (document.activeElement === document.body) (rows[Math.min(gone.current, rows.length - 1)] || main.current?.querySelector<HTMLElement>('.repo-hidden button'))?.focus();
+    gone.current = -1;
+  }, [hidden, removing]);
   const now = currentRepo();
   // Hiding is only about this screen, for this person, on this device: nothing on GitHub changes.
-  const setHidden = (repo: string, hide: boolean) => setHiddenState((was) => {
-    const next = hide ? [...was.filter((x) => x !== repo), repo] : was.filter((x) => x !== repo);
-    localStorage.setItem(hiddenKey(data!.login), JSON.stringify(next));
-    if (!next.length) setShowHidden(false); // the list closes with its last repo, so it opens closed next time
-    return next;
-  });
+  const setHidden = (repo: string, hide: boolean) => {
+    gone.current = [...shown, ...tucked].findIndex((r) => fullName(r) === repo);
+    setHiddenState((was) => {
+      const next = hide ? [...was.filter((x) => x !== repo), repo] : was.filter((x) => x !== repo);
+      localStorage.setItem(hiddenKey(data!.login), JSON.stringify(next));
+      if (!next.length) setShowHidden(false); // the list closes with its last repo, so it opens closed next time
+      return next;
+    });
+  };
   const shown = data?.repos.filter((r) => !hidden.includes(fullName(r))) || [];
   const tucked = data?.repos.filter((r) => hidden.includes(fullName(r))) || [];
   const link = (r: Repo) => <a href={`/app?repo=${encodeURIComponent(fullName(r))}`} aria-current={fullName(r) === now ? 'true' : undefined}><span className="repo-owner">{r.owner} /</span> <b>{r.name}</b>{r.private && <span className="sample">private</span>}</a>;
   return (
     <>
       <Backdrop look={savedLook()} />
-      <main className="loading repo-pick" aria-live="polite">
+      <main ref={main} className="loading repo-pick" aria-live="polite">
         <Logo size={34} />
         {error ? <><h1>Couldn’t load your repos</h1><p>{error}</p><button type="button" className="btn small" onClick={() => location.reload()}>Try again</button></>
           : !data ? <p>Finding your repos…</p>
