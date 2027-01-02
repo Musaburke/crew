@@ -164,8 +164,9 @@ export function goLive(on: { changed: () => void; opened: () => void }): () => v
 export const imageSrc = (id: string) => `/api/image?repo=${encodeURIComponent(currentRepo())}&id=${id}`;
 /** A photo carries hidden details, GPS place among them. Drawing it again keeps only the pixels (turned the right way
  * up). A GIF goes as it is: redrawing would stop it moving, and it has no camera details. */
+export const redrawn = (file: Blob) => ['image/jpeg', 'image/png', 'image/webp'].includes(file.type);
 async function clean(file: Blob): Promise<Blob> {
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return file; // the worker refuses other types
+  if (!redrawn(file)) return file; // the worker refuses other types
   const bad = () => new Error('Could not read that image.');
   const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => { throw bad(); });
   const scale = Math.min(1, 4096 / Math.max(bitmap.width, bitmap.height)); // phones refuse very large canvases

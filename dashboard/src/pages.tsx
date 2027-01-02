@@ -1110,12 +1110,10 @@ function PlanDoc({ c }: { c: Ctx }) {
   return (
     <section className="panel plan-doc" aria-labelledby="doc-title">
       <PanelHead id="doc-title" title="Project plan">
-        {draft === null && (
-          <span className="plan-doc-links">
-            {c.data.planDoc && <button type="button" className="link-btn" onClick={() => setHistory(true)}>History</button>}
-            {lead ? <button type="button" className="link-btn" onClick={startEdit}>{c.data.planDoc ? 'Edit' : 'Write the plan'}</button> : <span className="panel-aside">Only a lead can change it</span>}
-          </span>
-        )}
+        <span className="plan-doc-links">
+          {c.data.planDoc && <button type="button" className="link-btn" onClick={() => setHistory(true)}>History</button>}
+          {lead ? <button type="button" className="link-btn" onClick={startEdit}>{c.data.planDoc ? 'Edit' : 'Write the plan'}</button> : <span className="panel-aside">Only a lead can change it</span>}
+        </span>
       </PanelHead>
       {draft !== null && (
         <ModalCard id="plan-card-title" title="Project plan" wide required={false} onClose={cancel} onSubmit={(e) => { e.preventDefault(); save(); }}

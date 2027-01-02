@@ -1218,6 +1218,58 @@ for (const w of [901, 961, 1016, 1101, 1280]) {
     check('signed out: closing the card forgets it', (await card(page).count()) === 0);
     await ctx.close();
   }
+  { // closing a card puts the keyboard back on the button that opened it, and a phone keeps its zoom
+    const { ctx, page } = await open('#notes', down);
+    await page.locator('button:has-text("Write a note")').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    check('keyboard: closing a card goes back to its button', (await page.evaluate(() => document.activeElement.textContent)).includes('Write a note'));
+    await ctx.close();
+    const phone = await browser.newContext({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+    const p2 = await phone.newPage();
+    await p2.goto(`http://127.0.0.1:${PORT}/demo#notes`);
+    await p2.waitForTimeout(500);
+    check('phone: fields are 16px, so iPhone does not zoom in', await p2.evaluate(() => { const i = document.createElement('input'); i.className = 'text-field'; document.body.append(i); const ok = getComputedStyle(i).fontSize === '16px'; i.remove(); return ok; }));
+    await phone.close();
+    const small = await open('#overview', down);
+    await small.page.setViewportSize({ width: 1280, height: 720 });
+    await small.page.click('.me-open');
+    await small.page.click('.profile .swatch');
+    await small.page.waitForTimeout(300);
+    check('profile: the whole look picker is on a small screen', await small.page.locator('.profile .picker').evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }));
+    await small.ctx.close();
+  }
+  { // pictures: all of them, a big photo, and a file that misses the box
+    const { ctx, page } = await open('#notes', down);
+    let n = 0;
+    await page.route(/\/api\/image/, (r) => r.request().method() === 'GET'
+      ? r.fulfill({ status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>' })
+      : r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: String(n++).padStart(32, '0') }) }));
+    await page.click('button:has-text("Write a note")');
+    const fire = (type, sel, files, strings = {}) => page.evaluate(async ({ type, sel, files, strings }) => {
+      const dt = new DataTransfer();
+      for (const k in strings) dt.setData(k, strings[k]);
+      const c = document.createElement('canvas'); c.width = c.height = 20;
+      const pic = await new Promise((ok) => c.toBlob(ok, 'image/png'));
+      for (const f of files) dt.items.add(new File([pic, new Uint8Array(f.pad || 0)], 'a', { type: f.type }));
+      const e = type === 'paste' ? new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: dt }) : new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt });
+      document.querySelector(sel).dispatchEvent(e);
+      return e.defaultPrevented;
+    }, { type, sel, files, strings });
+    const png = { type: 'image/png' }, box = '.note-box textarea';
+    const pictures = async (want) => { await page.waitForFunction((w) => document.querySelectorAll('.attached-one img').length === w, want, { timeout: 3000 }).catch(() => {}); return (await page.locator('.attached-one img').count()) === want; };
+    await fire('paste', box, [png, png, png]);
+    check('pictures: pasting three adds three', await pictures(3));
+    await fire('drop', box, [{ ...png, pad: 6e6 }]);
+    check('pictures: a photo over 5 MB is made smaller, not refused', await pictures(4));
+    check('pictures: words copied from Word paste as words', !(await fire('paste', box, [png], { 'text/plain': 'Words', 'text/html': '<p>Words</p>' })) && await pictures(4));
+    check('pictures: a file dropped beside the box does not open over the page', await fire('drop', '.note-box', [png]) && await pictures(4));
+    await fire('drop', box, [{ type: 'application/pdf' }]);
+    check('pictures: another kind of file says so', ((await page.locator('.note-box .form-error').textContent({ timeout: 2000 }).catch(() => '')) || '').startsWith('Only PNG'));
+    await ctx.close();
+  }
 }
 
 await browser.close();

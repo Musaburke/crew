@@ -1,7 +1,7 @@
 // Images in messages (#30). Paste or pick one; the message holds `[image:<id>]`, so it stays short and reads fine as
 // a GitHub comment. Only the hosted dashboard can show or add them.
-import { useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
-import { HOSTED, imageSrc, uploadImage } from './api';
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
+import { HOSTED, imageSrc, redrawn, uploadImage } from './api';
 
 const TOKEN = /\[image:([0-9a-f]{32})\]/g;
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -46,35 +46,54 @@ export function Rich({ text }: { text: string }) {
 /** Paste and "Add image" for a message box. Attached pictures sit beside the text, never in it: `compose` adds their
  * tokens to the message as it is sent. */
 export function useAttach(setError: (e: string) => void, on: boolean, first: string[] = []) {
-  const [busy, setBusy] = useState(false);
+  const [going, setGoing] = useState(0); // uploads on their way: two pastes can overlap
+  const busy = going > 0;
   const [ids, setIds] = useState<string[]>(first);
   const input = useRef<HTMLInputElement>(null);
   const enabled = on && HOSTED;
-  const send = async (file: File) => {
-    if (file.size > MAX_BYTES) { setError('That image is over 5 MB.'); return; }
-    setBusy(true); setError('');
-    try { const id = await uploadImage(file); setIds((v) => [...v, id]); }
-    catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
+  // A file let go beside the box would open in place of the page, and the message being typed would be gone.
+  useEffect(() => {
+    if (!enabled) return;
+    const stay = (e: globalThis.DragEvent) => {
+      if (e.defaultPrevented || !e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'none';
+    };
+    addEventListener('dragover', stay);
+    addEventListener('drop', stay);
+    return () => { removeEventListener('dragover', stay); removeEventListener('drop', stay); };
+  }, [enabled]);
+  const send = async (files: File[]) => {
+    setGoing((v) => v + 1); setError('');
+    for (const file of files) {
+      // A photo is made smaller before it goes, so only what goes as it is gets measured here.
+      if (!redrawn(file) && file.size > MAX_BYTES) { setError('That image is over 5 MB.'); continue; }
+      try { const id = await uploadImage(file); setIds((v) => [...v, id]); }
+      catch (e) { setError((e as Error).message); }
+    }
+    setGoing((v) => v - 1);
   };
-  const imageIn = (files: FileList) => [...files].find((f) => f.type.startsWith('image/'));
+  const imagesIn = (files: FileList) => [...files].filter((f) => f.type.startsWith('image/'));
   const onPaste = (e: ClipboardEvent) => {
-    const file = imageIn(e.clipboardData.files);
-    if (!enabled || !file) return; // text pastes as usual
+    const d = e.clipboardData;
+    const files = imagesIn(d.files);
+    if (!enabled || !files.length) return; // text pastes as usual
+    if (d.getData('text/html') && d.getData('text/plain').trim()) return; // Word and Excel add a picture of the text
     e.preventDefault();
-    void send(file);
+    void send(files);
   };
   const onDragOver = (e: DragEvent) => { if (enabled && e.dataTransfer.types.includes('Files')) e.preventDefault(); };
   const onDrop = (e: DragEvent) => {
-    const file = imageIn(e.dataTransfer.files);
-    if (!enabled || !file) return;
+    if (!enabled || !e.dataTransfer.files.length) return;
     e.preventDefault();
-    void send(file);
+    const files = imagesIn(e.dataTransfer.files);
+    if (files.length) void send(files);
+    else setError('Only PNG, JPEG, GIF and WebP images can be added.');
   };
   const button = enabled ? (
     <>
-      <input ref={input} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden
-        onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void send(f); }} />
+      <input ref={input} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden
+        onChange={(e) => { const f = [...(e.target.files || [])]; e.target.value = ''; if (f.length) void send(f); }} />
       <button type="button" className="attach" aria-label="Add image" title="Add image (or paste, or drop it in)" disabled={busy} onClick={() => input.current?.click()}>
         <svg {...svg}><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="M21 16l-5-5-9 9" /></svg>
       </button>

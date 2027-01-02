@@ -6,9 +6,14 @@ import { useEffect, useRef } from 'react';
  */
 export function useModal<T extends HTMLElement>(open: boolean) {
   const ref = useRef<T>(null);
+  // Noted while drawing: by the time the effect runs, a field with autoFocus inside the box already has the focus.
+  const from = useRef<HTMLElement | null>(null);
+  const shown = useRef(false);
+  if (open && !shown.current) from.current = document.activeElement as HTMLElement | null;
+  shown.current = open;
   useEffect(() => {
     if (!open) return;
-    const opener = document.activeElement as HTMLElement | null;
+    const opener = from.current;
     const behind = [...document.querySelectorAll<HTMLElement>('.shell, .tabbar, .skip')];
     behind.forEach((el) => el.setAttribute('inert', ''));
     const html = document.documentElement;
@@ -21,6 +26,7 @@ export function useModal<T extends HTMLElement>(open: boolean) {
     Object.assign(body.style, { position: 'fixed', top: `-${y}px`, left: '0', right: '0', width: '100%' });
     const box = ref.current;
     if (box && !box.contains(document.activeElement)) (box.querySelector<HTMLElement>('[autofocus], button, a[href], input, textarea, [tabindex="0"]') || box).focus();
+    if (box) box.scrollTop = 0; // a focused button at the end must not open a tall box at its bottom
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Tab' || !box) return;
       const f = [...box.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input, textarea, select, [tabindex="0"]')].filter((el) => el.offsetParent !== null);
