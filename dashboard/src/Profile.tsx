@@ -40,7 +40,7 @@ export function Profile({ me, colours, onColours, act, onClose, setupHidden, sho
           <span>Your colour</span>
           <button type="button" className="swatch" aria-label="How crew looks: mode, background and colours" aria-expanded={picking} onClick={() => setPicking((v) => !v)} />
           <small>Teammates see your cards in your main colour.</small>
-          {picking && <ColourPicker className="down" main={colours.main} accent={colours.accent} onPick={onColours} look={look} onLook={onLook} onClose={() => setPicking(false)} />}
+          {picking && <ColourPicker className="up" main={colours.main} accent={colours.accent} onPick={onColours} look={look} onLook={onLook} onClose={() => setPicking(false)} />}
         </div>
         {setupHidden && <p className="profile-hidden">You hid Get set up. <button type="button" className="link-btn" onClick={showSetup}>Show it again</button></p>}
         {error && <p className="form-error" id="profile-err" role="alert">{error}</p>}

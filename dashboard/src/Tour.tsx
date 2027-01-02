@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 /** First-visit tour: a spotlight on one part of the page and a short glass note beside it. Skip any time. */
-type Step = { route?: string; target?: string; mobileTarget?: string; title: string; text: string };
+type Step = { route?: string; target?: string; mobileTarget?: string; title: string; text: string; mobileText?: string };
 const STEPS_ALL: Step[] = [
   { title: 'Welcome to crew', text: 'This is where your team sees who is doing what, what is due and what needs you. The tour takes about a minute.' },
-  { target: '.sidebar nav', mobileTarget: '.tabbar', title: 'Everything lives here', text: 'Today is about you, Work is the project, Team is people and notes. The numbers show what is waiting.' },
-  { route: 'overview', target: '.ov-stats', title: 'Overview', text: 'The numbers first. Hover a bar to see the task behind it. “Needs you” lists anything waiting on you, like a review or a note.' },
+  { target: '.sidebar nav', mobileTarget: '.tabbar', title: 'Everything lives here', text: 'Today is about you, Work is the project, Team is people and notes. The numbers show what is waiting.', mobileText: 'Your main pages. The plan, ideas, people and notes are under More. A dot means something is waiting.' },
+  { route: 'overview', target: '.ov-stats', title: 'Overview', text: 'The numbers first. Hover a bar to see the task behind it. “Needs you” lists anything waiting on you, like a review or a note.', mobileText: 'The numbers first. “Needs you” lists anything waiting on you, like a review or a note.' },
   { route: 'mine', target: '.main .panel', title: 'My tasks', text: 'Everything assigned to you, soonest first. Open a task to see its checklist, notes and history.' },
   { route: 'tasks', target: '.main .panel', title: 'Tasks', text: 'Take a free task, set your dates, or hand your work to someone. Other people’s tasks are locked; ask them, or a lead, to change them.' },
   { route: 'plan', target: '.steps', title: 'Plan', text: 'The phases in order. “You are here” marks the current one, and each phase says whether it is on track, at risk or late.' },
   { route: 'members', target: '.map', title: 'Members', text: 'How the team connects: who shares a file, who asked who for a review, who works in the same area.' },
   { route: 'notes', target: '.note-tabs', title: 'Notes and handoffs', text: 'Notes for you, and the handoffs each Claude leaves when a chat ends, so nobody loses their place.' },
   { target: '.me .swatch', mobileTarget: '.mobile-top .swatch', title: 'Your colours', text: 'Dark or light, and a colour pair for yourself. Your teammates keep theirs, so everyone is easy to spot.' },
-  { route: 'overview', title: 'You’re set', text: 'You can take this tour again from How crew works, at the bottom of the sidebar.' },
+  { route: 'overview', title: 'You’re set', text: 'You can take this tour again from How crew works, at the bottom of the sidebar.', mobileText: 'You can take this tour again from How crew works, under More.' },
 ];
 
 type Rect = { top: number; left: number; width: number; height: number } | null;
@@ -26,7 +26,7 @@ export function tourBack(): string | null {
 export function Tour({ go, onClose }: { go: (r: string, o?: { replace?: boolean }) => void; onClose: () => void }) {
   // Started from a real dashboard: the tour runs on the sample team, so every page has something to show.
   const fromLive = useRef(Boolean(tourBack())).current;
-  const STEPS = fromLive ? STEPS_ALL.map((s, n) => n === 0 ? { ...s, text: `${s.text} It uses a sample team, so every page has something in it. You go back to your own dashboard at the end.` } : n === STEPS_ALL.length - 1 ? { ...s, text: 'Take it again any time from How crew works. Now back to your own dashboard.' } : s) : STEPS_ALL;
+  const STEPS = fromLive ? STEPS_ALL.map((s, n) => n === 0 ? { ...s, text: `${s.text} It uses a sample team, so every page has something in it. You go back to your own dashboard at the end.` } : n === STEPS_ALL.length - 1 ? { ...s, mobileText: undefined, text: 'Take it again any time from How crew works. Now back to your own dashboard.' } : s) : STEPS_ALL;
   // Tour steps swap pages without filling the Back button's history, and closing returns to where you were.
   const startedOn = useRef(location.hash.slice(1) || 'overview');
   const [i, setI] = useState(0);
@@ -67,14 +67,19 @@ export function Tour({ go, onClose }: { go: (r: string, o?: { replace?: boolean 
     return () => { removeEventListener('resize', measure); removeEventListener('scroll', measure, true); };
   }, [measure]);
 
-  // Place the note beside the lit part: below if there is room, else above, else centred.
+  // Place the note beside the lit part: below if there is room, else above, right or left of it. When nothing is free
+  // (a phone), it goes to the top or bottom edge of the screen, whichever hides less of what it is talking about.
   useLayoutEffect(() => {
     const box = tip.current?.getBoundingClientRect();
     const w = box?.width || 340, h = box?.height || 200, m = 16;
     if (!rect) { setTipPos({ top: innerHeight / 2 - h / 2, left: innerWidth / 2 - w / 2 }); return; }
-    let top = rect.top + rect.height + 14;
-    if (top + h > innerHeight - m) top = rect.top - h - 14;
-    if (top < m) top = Math.max(m, Math.min(innerHeight - h - m, rect.top + 20));
+    const gap = 14, bottom = rect.top + rect.height, right = rect.left + rect.width;
+    const fits = bottom + gap + h <= innerHeight - m || rect.top - gap - h >= m;
+    const side = fits ? 0 : right + gap + w <= innerWidth - m ? right + gap : rect.left - gap - w >= m ? rect.left - gap - w : 0;
+    if (side) { setTipPos({ top: Math.max(m, Math.min(innerHeight - h - m, rect.top)), left: side }); return; }
+    let top = bottom + gap;
+    if (top + h > innerHeight - m) top = rect.top - h - gap;
+    if (top < m) top = Math.max(0, bottom - (innerHeight - h - m)) <= Math.max(0, m + h - rect.top) ? Math.max(m, innerHeight - h - m) : m;
     const left = Math.min(innerWidth - w - m, Math.max(m, rect.left + Math.min(24, rect.width / 2 - w / 2 + rect.width / 2 - 24)));
     setTipPos({ top, left });
   }, [rect, i]);
@@ -111,7 +116,7 @@ export function Tour({ go, onClose }: { go: (r: string, o?: { replace?: boolean 
       <div ref={tip} className="tour-tip glass" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-text" style={{ top: tipPos.top, left: tipPos.left }}>
         <p className="tour-count">Step {i + 1} of {STEPS.length}</p>
         <h2 id="tour-title">{step.title}</h2>
-        <p id="tour-text">{step.text}</p>
+        <p id="tour-text">{(mobile && step.mobileText) || step.text}</p>
         <div className="tour-dots" aria-hidden="true">{STEPS.map((_, n) => <i key={n} className={n === i ? 'on' : n < i ? 'seen' : ''} />)}</div>
         <div className="tour-actions">
           {!last && <button type="button" className="tour-skip" onClick={finish}>Skip tour</button>}

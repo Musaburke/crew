@@ -33,6 +33,7 @@ function TeamMap({ main, go }: { main: string; go: Go }) {
   const list = edges();
   const pairCount = new Map<string, number>();
   const current = list.find((e) => e.id === active);
+  const touch = matchMedia('(hover: none)').matches;
   return (
     <div className="map">
       <svg viewBox={`0 0 ${W} ${H}`} role="group" aria-label="How the team connects">
@@ -62,14 +63,14 @@ function TeamMap({ main, go }: { main: string; go: Go }) {
             <g key={p.login} className={`node${linked ? '' : ' dim'}`} transform={`translate(${pos[i].x},${pos[i].y})`} tabIndex={0} role="link"
               aria-label={`${p.login === ME ? `${p.name} (you)` : p.name} ${[p.area, p.issue && `#${p.issue.number}`].filter(Boolean).join(' · ')}: ${p.issue ? p.issue.title : 'not on a task'}. Open their card.`} onClick={() => go(`members/${p.login}`)} onKeyDown={(e) => { if (e.key === 'Enter') go(`members/${p.login}`); }}>
               <circle r="38" style={{ fill: `color-mix(in oklab, ${c} 22%, light-dark(#ffffff, #121214))` }} stroke={c} strokeWidth="2" />
-              <text className="node-initial" y="8" textAnchor="middle" aria-hidden="true">{p.name[0]}</text>
+              <text className="node-initial" y="8" textAnchor="middle" aria-hidden="true">{[...p.name][0]}</text>
               <text className="node-name" y="62" textAnchor="middle">{p.login === ME ? `${p.name} (you)` : p.name}</text>
               <text className="node-meta" y="82" textAnchor="middle">{[p.area, p.issue && `#${p.issue.number}`].filter(Boolean).join(' · ')}</text>
             </g>
           );
         })}
       </svg>
-      <p className="map-caption" aria-live="polite">{current ? current.label : 'Point at a line to see what it means. Click a person to open their card.'}</p>
+      <p className="map-caption" aria-live="polite">{current ? current.label : `${list.length ? `${touch ? 'Tap' : 'Point at'} a line to see what it means. ` : ''}${touch ? 'Tap' : 'Click'} a person to open their card.`}</p>
       <ul className="legend" aria-label="What the lines mean">
         <li><i className="file" />Share a file</li>
         <li><i className="review" />Asked for a review</li>

@@ -137,6 +137,20 @@ const section = (page, name) => page.locator('section.panel', { has: page.locato
   await page.keyboard.press('Escape');
   check('select: Esc closes', (await page.locator('.listbox').count()) === 0);
   check('select: focus returns to button', await page.evaluate(() => document.activeElement?.classList.contains('field-btn')));
+  // Tab carries on from the field, and the calendar keeps it inside.
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  check('select: Tab goes to the next field', (await page.locator('.listbox').count()) === 0 && await page.evaluate(() => Boolean(document.activeElement?.closest('#task-21 .editors'))));
+  await page.focus('#task-21 .field-btn.date');
+  await page.keyboard.press('Enter');
+  for (let k = 0; k < 7; k++) await page.keyboard.press('Tab');
+  check('date: Tab stays in the calendar', await page.evaluate(() => Boolean(document.activeElement?.closest('.datepop'))));
+  await page.focus('.cal-nav >> nth=1');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  check('date: › by keyboard turns months, it never picks a day', await page.locator('.datepop').isVisible() && await page.evaluate(() => document.activeElement?.getAttribute('aria-label')) === 'Next month');
+  await page.keyboard.press('Escape');
+  check('date: Esc after the arrows closes', (await page.locator('.datepop').count()) === 0);
 
   // New task: empty title errors; member can only pick Nobody / themselves.
   await page.click('button:has-text("New task")');
@@ -444,6 +458,7 @@ for (const w of [1440, 390, 700]) {
   await page.waitForTimeout(600);
   check('setup: finished steps stay, greyed', (await page.locator('.setup-list li.done').count()) >= 1);
   await page.click('.setup-hide');
+  check('setup: hiding it keeps the keyboard on the page', await page.evaluate(() => document.activeElement?.id === 'main'));
   check('setup: Hide hides it', (await page.locator('.setup').count()) === 0);
   check('setup: the toast says where to get it back', (await toast(page)).includes('shortcuts list'));
   await page.click('.toast button:has-text("Undo")');
@@ -539,6 +554,20 @@ for (const w of [1440, 390, 700]) {
   await page.waitForTimeout(300);
   await page.keyboard.press('Escape');
   check('tour: Esc skips', (await page.locator('.tour').count()) === 0);
+  await ctx.close();
+}
+// The note must leave most of what it points at in view (it used to cover three quarters of My tasks on a phone).
+for (const [w, h, step] of [[390, 700, 3], [1280, 800, 1]]) {
+  const { page, ctx } = await fresh('', '?tour=1', w);
+  await page.setViewportSize({ width: w, height: h });
+  await page.waitForTimeout(600);
+  for (let k = 0; k < step; k++) await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(1300);
+  const covered = await page.evaluate(() => {
+    const a = document.querySelector('.tour-tip').getBoundingClientRect(), l = document.querySelector('.tour-hole').getBoundingClientRect();
+    return Math.max(0, Math.min(a.right, l.right) - Math.max(a.left, l.left)) * Math.max(0, Math.min(a.bottom, l.bottom) - Math.max(a.top, l.top)) / (l.width * l.height);
+  });
+  check(`tour: the note leaves its subject in view at ${w}`, covered < 0.35, String(covered));
   await ctx.close();
 }
 
@@ -841,9 +870,9 @@ for (const w of [1440, 390, 700]) {
   const { page, ctx, errors } = await fresh('#settings');
   check('settings: a member sees the lock', (await page.locator('.settings-lock').textContent())?.includes('Only a lead can change these'));
   check('settings: a member can’t switch anything', await page.locator('.setting input[role="switch"]').first().isDisabled());
-  check('settings: branch clean-up shows its GitHub state', (await page.locator('.setting-state').textContent()) === 'On');
+  check('settings: branch clean-up shows its GitHub state', (await page.locator('.setting-state').first().textContent()) === 'On');
   check('settings: links to the GitHub setting', ((await page.locator('a:has-text("Change on GitHub")').getAttribute('href')) || '').includes('/settings#merge-button-settings'));
-  check('settings: a member can’t change who reviews', await page.locator('select[aria-label="Who has to approve a pull request before it merges"]').isDisabled());
+  check('settings: a member can’t change who reviews', (await page.locator('[aria-label^="Who has to approve"]').count()) === 0 && (await section(page, 'Review before merging').locator('.setting-state').textContent()) === 'A teammate');
   await page.click('.view-as');
   await page.click('.listbox li:has-text("Jon")');
   await page.waitForTimeout(300);
@@ -853,13 +882,14 @@ for (const w of [1440, 390, 700]) {
   await page.click('.settings-save button:has-text("Save settings")');
   check('settings: saved', (await toast(page)).includes('Settings saved'), await toast(page));
   check('settings: Save goes once saved', (await page.locator('.settings-save').count()) === 0);
-  const review = page.locator('select[aria-label="Who has to approve a pull request before it merges"]');
-  check('settings: review starts on a teammate', (await review.inputValue()) === 'teammate');
-  await review.selectOption('off');
+  const review = page.locator('button[aria-label^="Who has to approve a pull request before it merges"]');
+  const pickReview = async (word) => { await review.click(); await page.click(`.listbox li:has-text("${word}")`); };
+  check('settings: review starts on a teammate', (await review.textContent()).includes('A teammate'));
+  await pickReview('Off');
   await page.click('.settings-save button:has-text("Save settings")');
   check('settings: turning reviews off asks first, in red', (await page.locator('.confirm.danger').isVisible()) && ((await page.locator('.confirm').textContent()) || '').includes('without a review'));
   await page.click('.confirm button:has-text("Cancel")');
-  await review.selectOption('lead');
+  await pickReview('A lead');
   await page.click('.settings-save button:has-text("Save settings")');
   check('settings: asking for more review saves without a question', (await toast(page)).includes('Settings saved'), await toast(page));
   const secrets = section(page, 'crew check on pull requests').locator('.setting', { hasText: 'No secrets' }).locator('input');
@@ -1038,7 +1068,7 @@ for (const w of [1440, 390, 700]) {
 // --- long titles ---
 for (const w of [1440, 390]) {
   const { page, ctx } = await fresh('#tasks', '', w);
-  const b = page.locator('#task-12 .row-main b');
+  const b = page.locator('#task-12 .row-main b i');
   await b.evaluate((el) => { el.firstChild.textContent = `#12 ${'A very long task name that keeps going '.repeat(5)}${'unbroken'.repeat(20)}`; });
   const cut = () => b.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
   check(`long title ${w}: one line when closed`, await cut());
@@ -1076,6 +1106,227 @@ for (const w of [1440, 390]) {
   await page.locator('.log-task').first().evaluate((b) => { b.textContent = `#12 ${'Long'.repeat(40)}`; });
   check('history 390: long task name stays inside its row', await page.locator('.log-task').first().evaluate((b) => b.getBoundingClientRect().right <= b.closest('li').getBoundingClientRect().right + 1));
   check('history 390: no sideways scroll', !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)));
+  await ctx.close();
+}
+
+// --- long phase names, the phone menu, Back, skipped transitions ---
+for (const w of [901, 961, 1016, 1101, 1280]) {
+  const { page, ctx } = await fresh('#tasks', '', w);
+  await page.click('.sidebar .view-as .field-btn');
+  await page.click('.listbox li:has-text("Jon")'); // a lead: every control on every row
+  await page.waitForTimeout(300);
+  await page.locator('.phase-field .field-value').evaluateAll((all) => all.forEach((el) => { el.textContent = 'Everything the first paying customers need before we can launch properly'; }));
+  check(`long phase names ${w}: no sideways scroll`, !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)));
+  check(`long phase names ${w}: the title keeps its room`, (await page.locator('#task-12 .row-main').evaluate((el) => el.clientWidth)) > 180);
+  await ctx.close();
+}
+{
+  const { page, ctx } = await fresh('#tasks', '', 390);
+  await page.evaluate(() => scrollTo(0, 600));
+  await page.click('.tabbar button');
+  check('phone menu: has every page the tab bar lacks', (await page.locator('.sheet .nav-item').evaluateAll((l) => l.map((a) => a.getAttribute('href')).join())) === '#plan,#ideas,#members,#notes,#history,#settings,#how');
+  await page.click('.sheet a[href="#notes"]');
+  await page.waitForTimeout(600);
+  check('phone menu: the new page opens at its top', (await page.evaluate(() => scrollY)) === 0);
+  await page.click('.tabbar button');
+  await page.goBack();
+  await page.waitForTimeout(500);
+  check('phone menu: Back closes it', (await page.locator('.sheet').count()) === 0 && page.url().endsWith('#tasks'));
+  await ctx.close();
+}
+{
+  const { page, ctx, errors } = await fresh('#overview');
+  await page.evaluate(() => { const real = document.startViewTransition.bind(document); document.startViewTransition = (f) => { const t = real(f); t.skipTransition(); return t; }; });
+  await page.click('.sidebar a[href="#tasks"]');
+  await page.waitForTimeout(500);
+  check('a skipped page transition is not an error', errors.length === 0 && (await page.locator('h1').first().textContent()) === 'Tasks', errors.join(' | '));
+  await ctx.close();
+}
+{
+  const { page, ctx } = await fresh('#tasks', '?repo=sample-team/flight-finder');
+  await page.fill('#task-search', 'api');
+  const at = await page.evaluate(() => location.search);
+  check('task search keeps the repo in the address', at.includes('repo=sample-team') && at.includes('q=api'), at);
+  await ctx.close();
+}
+
+// --- the real dashboard with a made-up GitHub: when a save fails, nothing typed is lost ---
+{
+  const person = (login, name, role) => ({ login, name, role, colour: '#9fd0b4', state: 'idle', lastPush: '', issue: null, area: '', files: [], pr: null, lastCommit: null });
+  const note = { id: 'n1', kind: 'note', who: 'jon', to: 'all', title: 'Hello team', text: '', ago: 60, readBy: [], likes: [] };
+  const task = { number: 7, title: 'Old title', body: '', assignee: 'amira', state: 'todo', due: null, phase: 1, area: '', files: [], checklist: [], updatedAt: '2026-12-01T00:00:00Z' };
+  const snap = { repo: { owner: 'test-owner', name: 'test-repo' }, me: 'amira', today: '2026-12-08', team: [person('amira', 'Amira', 'lead'), person('jon', 'Jon', 'member')], tasks: [task], ideas: [], notes: [note], phases: [{ number: 1, title: 'First', due: '2026-12-20', goal: '' }], prs: [], donePrs: [], oldTasks: [], clashes: [], detail: {}, activity: [], planDoc: 'The plan', branches: [], board: null, problems: [], settings: { staleDays: 2, review: 'teammate', checks: { issue: true, area: false, shared: true, secrets: true, tests: true } } };
+  const open = async (hash, answer) => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await ctx.addInitScript(() => { localStorage.setItem('crew:how', 'seen'); sessionStorage.setItem('crew:intro', '1'); });
+    const page = await ctx.newPage();
+    const sent = [];
+    const state = { answer };
+    await page.routeWebSocket(/\/api\/live/, () => {});
+    await page.route(/\/(api|auth)\//, (r) => {
+      const p = new globalThis.URL(r.request().url()).pathname;
+      const j = (o, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(o) });
+      if (p === '/api/snapshot') return j(snap);
+      if (p === '/api/changed') return j({ changed: false, etag: 'e1' });
+      if (p === '/auth/login') return r.fulfill({ status: 200, contentType: 'text/html', body: '<h1>GitHub sign-in</h1>' });
+      if (p === '/api/action') { sent.push(JSON.parse(r.request().postData()).action); return state.answer === 'offline' ? r.abort() : j(...state.answer); }
+      return j({ error: 'not here' }, 404);
+    });
+    const at = `http://127.0.0.1:${PORT}/app?repo=test-owner/test-repo${hash}`;
+    await page.goto(at);
+    await page.waitForTimeout(400);
+    return { ctx, page, sent, state, at };
+  };
+  const down = [{ error: 'GitHub is having trouble.' }, 502];
+  const card = (page) => page.locator('.task-card');
+  const kept = async (page) => (await card(page).locator('.form-error').first().textContent({ timeout: 3000 }).catch(() => '')) || '';
+
+  { // a note: the card opens again with the text, the reason, and sends on the second try
+    const { ctx, page, sent, state } = await open('#notes', down);
+    await page.click('button:has-text("Write a note")');
+    await page.fill('.note-box textarea', 'My long careful note');
+    await page.click('.note-box button[type=submit]');
+    check('failed note: the card says why', (await kept(page)).includes('GitHub is having trouble.'), await kept(page));
+    check('failed note: the text is still there', (await page.locator('.note-box textarea').inputValue()) === 'My long careful note');
+    state.answer = [{ ok: true, snapshot: snap }];
+    await page.click('.note-box button[type=submit]');
+    await page.waitForTimeout(900);
+    check('failed note: sending again works once', sent.length === 2 && sent[1].text === 'My long careful note' && (await card(page).count()) === 0);
+    await ctx.close();
+  }
+  { // a new task, offline
+    const { ctx, page } = await open('#tasks', 'offline');
+    await page.click('button:has-text("New task")');
+    await page.fill('.task-card input.text-field', 'My new task');
+    await page.fill('.task-card textarea >> nth=0', 'Long description');
+    await page.fill('.task-card textarea >> nth=1', 'one\ntwo');
+    await page.click('.task-card button[type=submit]');
+    check('offline task: the card says why', (await kept(page)).includes('Check your connection'), await kept(page));
+    check('offline task: title, description and steps are still there', (await page.locator('.task-card input.text-field').first().inputValue()) === 'My new task' && (await page.locator('.task-card textarea').nth(0).inputValue()) === 'Long description' && (await page.locator('.task-card textarea').nth(1).inputValue()) === 'one\ntwo');
+    check('offline task: it does not stay on the list as if saved', !(await page.locator('.main').textContent()).includes('My new task'));
+    await ctx.close();
+  }
+  { // a reply goes back into the box it came from
+    const { ctx, page } = await open('#notes/all', down);
+    await page.locator('button:has-text("Reply")').first().click();
+    await page.fill('.thread-reply textarea', 'My reply');
+    await page.click('.thread-reply button[type=submit]');
+    await page.waitForTimeout(600);
+    check('failed reply: back in its box with the reason', (await page.locator('.thread-reply textarea').inputValue()) === 'My reply' && (await page.locator('.thread-reply .form-error').textContent()).includes('Not sent.'));
+    await ctx.close();
+  }
+  { // an idea and the written plan
+    const { ctx, page } = await open('#ideas', down);
+    await page.click('button:has-text("New idea")');
+    await page.fill('.task-card input.text-field', 'My idea');
+    await page.click('.task-card button[type=submit]');
+    await kept(page);
+    check('failed idea: still there', (await page.locator('.task-card input.text-field').inputValue()) === 'My idea');
+    await page.click('.task-card button:has-text("Cancel")');
+    await page.click('.sidebar a[href="#plan"]');
+    await page.waitForTimeout(500);
+    await page.click('.plan-doc-links button:has-text("Edit")');
+    await page.fill('#plan-text', 'A much better plan');
+    await page.click('.task-card button[type=submit]');
+    await page.waitForTimeout(600);
+    await page.click('.plan-doc-links button:has-text("Edit")');
+    check('failed plan: the draft is back on Edit', (await page.locator('#plan-text').inputValue()) === 'A much better plan');
+    await ctx.close();
+  }
+  { // signed out while writing: the text survives the trip to GitHub's sign-in
+    const { ctx, page, at } = await open('#notes', [{ error: 'Sign in first.' }, 401]);
+    await page.click('button:has-text("Write a note")');
+    await page.fill('.note-box textarea', 'Half typed note');
+    await page.click('.note-box button[type=submit]');
+    await page.waitForURL(/auth\/login/);
+    await page.goto(at);
+    check('signed out: the note is back after signing in', (await kept(page)).includes('signed out') && (await page.locator('.note-box textarea').inputValue()) === 'Half typed note');
+    await page.click('.note-box button:has-text("Cancel")');
+    await page.reload();
+    await page.waitForTimeout(900);
+    check('signed out: closing the card forgets it', (await card(page).count()) === 0);
+    await ctx.close();
+  }
+  { // closing a card puts the keyboard back on the button that opened it, and a phone keeps its zoom
+    const { ctx, page } = await open('#notes', down);
+    await page.locator('button:has-text("Write a note")').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    check('keyboard: closing a card goes back to its button', (await page.evaluate(() => document.activeElement.textContent)).includes('Write a note'));
+    await ctx.close();
+    const phone = await browser.newContext({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true });
+    const p2 = await phone.newPage();
+    await p2.goto(`http://127.0.0.1:${PORT}/demo#notes`);
+    await p2.waitForTimeout(500);
+    check('phone: fields are 16px, so iPhone does not zoom in', await p2.evaluate(() => { const i = document.createElement('input'); i.className = 'text-field'; document.body.append(i); const ok = getComputedStyle(i).fontSize === '16px'; i.remove(); return ok; }));
+    await phone.close();
+    const small = await open('#overview', down);
+    await small.page.setViewportSize({ width: 1280, height: 720 });
+    await small.page.click('.me-open');
+    await small.page.click('.profile .swatch');
+    await small.page.waitForTimeout(300);
+    check('profile: the whole look picker is on a small screen', await small.page.locator('.profile .picker').evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }));
+    await small.ctx.close();
+  }
+  { // pictures: all of them, a big photo, and a file that misses the box
+    const { ctx, page } = await open('#notes', down);
+    let n = 0;
+    await page.route(/\/api\/image/, (r) => r.request().method() === 'GET'
+      ? r.fulfill({ status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>' })
+      : r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: String(n++).padStart(32, '0') }) }));
+    await page.click('button:has-text("Write a note")');
+    const fire = (type, sel, files, strings = {}) => page.evaluate(async ({ type, sel, files, strings }) => {
+      const dt = new DataTransfer();
+      for (const k in strings) dt.setData(k, strings[k]);
+      const c = document.createElement('canvas'); c.width = c.height = 20;
+      const pic = await new Promise((ok) => c.toBlob(ok, 'image/png'));
+      for (const f of files) dt.items.add(new File([pic, new Uint8Array(f.pad || 0)], 'a', { type: f.type }));
+      const e = type === 'paste' ? new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData: dt }) : new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt });
+      document.querySelector(sel).dispatchEvent(e);
+      return e.defaultPrevented;
+    }, { type, sel, files, strings });
+    const png = { type: 'image/png' }, box = '.note-box textarea';
+    const pictures = async (want) => { await page.waitForFunction((w) => document.querySelectorAll('.attached-one img').length === w, want, { timeout: 3000 }).catch(() => {}); return (await page.locator('.attached-one img').count()) === want; };
+    await fire('paste', box, [png, png, png]);
+    check('pictures: pasting three adds three', await pictures(3));
+    await fire('drop', box, [{ ...png, pad: 6e6 }]);
+    check('pictures: a photo over 5 MB is made smaller, not refused', await pictures(4));
+    check('pictures: words copied from Word paste as words', !(await fire('paste', box, [png], { 'text/plain': 'Words', 'text/html': '<p>Words</p>' })) && await pictures(4));
+    check('pictures: a file dropped beside the box does not open over the page', await fire('drop', '.note-box', [png]) && await pictures(4));
+    await fire('drop', box, [{ type: 'application/pdf' }]);
+    check('pictures: another kind of file says so', ((await page.locator('.note-box .form-error').textContent({ timeout: 2000 }).catch(() => '')) || '').startsWith('Only PNG'));
+    await ctx.close();
+  }
+}
+
+// --- sheets on a phone ---
+{
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+  await ctx.addInitScript(() => { localStorage.setItem('crew:how', 'seen'); sessionStorage.setItem('crew:intro', '1'); });
+  const page = await ctx.newPage();
+  await page.goto(`${new globalThis.URL(URL).origin}/demo#plan`);
+  await page.click('.plan-doc-links button:has-text("History")');
+  check('phone: Plan history fills the width', await page.locator('.plan-history').evaluate((e) => { const r = e.getBoundingClientRect(); return r.left === 0 && Math.round(r.right) === innerWidth; }));
+  await page.keyboard.press('Escape');
+  await page.goto(`${new globalThis.URL(URL).origin}/demo#members`);
+  check('phone: the team map says tap, not click', /^Tap/.test(await page.locator('.map-caption').textContent()));
+  await ctx.close();
+}
+
+// --- the repo list on a phone ---
+{
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 800 } });
+  const page = await ctx.newPage();
+  const repos = [['an-organisation-with-a-really-long-name1', 'first'], ['me', 'second'], ['me', 'third']].map(([owner, name]) => ({ owner, name, private: false }));
+  await page.route(/\/api\/repos/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ login: 'amira', repos, install: '#' }) }));
+  await page.goto(`${new globalThis.URL(URL).origin}/app`);
+  await page.waitForSelector('.repo-list li');
+  check('repo list: a long owner never hides the repo name', await page.evaluate(() => { const li = document.querySelector('.repo-list li'), b = li.querySelector('b').getBoundingClientRect(), o = li.querySelector('.repo-owner').getBoundingClientRect(), x = li.querySelector('.repo-actions').getBoundingClientRect().left; return b.width > 20 && b.right <= x && o.right <= x; }));
+  await page.focus('.repo-actions button');
+  await page.keyboard.press('Enter');
+  check('repo list: hiding a repo goes on to the next one', (await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))) === 'Hide me/second');
   await ctx.close();
 }
 

@@ -1,6 +1,7 @@
 // Team settings, saved in crew.json. Leads change them; everyone else sees them with a lock. The page only offers
 // the change: the server runs the same lead check again on crew.json as GitHub has it, and writes nothing else.
 import { useEffect, useState } from 'react';
+import { Select } from './fields';
 import { Icon } from './Icons';
 import { andList, CHECK_RULES, REVIEW_MODES, STALE_MAX, type CheckRule, type ReviewMode, type Settings as S } from './logic';
 import type { Ctx } from './pages';
@@ -66,10 +67,9 @@ export function Settings(c: Ctx) {
             <p>{REVIEWS[now.review][1]}</p>
           </div>
           <div className="setting-control">
-            <select value={now.review} disabled={!lead} aria-label="Who has to approve a pull request before it merges"
-              onChange={(e) => edit({ ...now, review: e.target.value as ReviewMode })}>
-              {REVIEW_MODES.map((m) => <option key={m} value={m}>{REVIEWS[m][0]}</option>)}
-            </select>
+            {lead
+              ? <Select<ReviewMode> label="Who has to approve a pull request before it merges" value={now.review} options={REVIEW_MODES.map((m) => ({ value: m, label: REVIEWS[m][0] }))} onChange={(review) => edit({ ...now, review })} />
+              : <span className="setting-state">{REVIEWS[now.review][0]}</span>}
           </div>
         </div>
       </section>

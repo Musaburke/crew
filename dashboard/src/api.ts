@@ -4,6 +4,7 @@
 import type { ActionInput } from '../../core/actions';
 import type { RemovePlan, RemoveResult } from '../../core/remove';
 import type { Snapshot } from '../../core/types';
+import { busy } from './update';
 
 /** The key comes once in the address crew opens (?k=...), is kept for this tab only, and leaves the address. */
 function key(): string {
@@ -30,6 +31,9 @@ export function currentRepo(): string {
 }
 export const signInHref = (repo = currentRepo()) => `/auth/login${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`;
 
+/** The session ended: the page is on its way to GitHub's sign-in, so anything unsaved must be stored, not shown. */
+export class SignedOut extends Error {}
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const repo = HOSTED && !/[?&]repo=/.test(path) ? currentRepo() : '';
   const url = repo ? `${path}${path.includes('?') ? '&' : '?'}repo=${encodeURIComponent(repo)}` : path;
@@ -41,7 +45,13 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new Error(HOSTED ? 'Can’t reach crew right now. Check your connection and try again.' : 'The dashboard’s server has stopped. Ask Claude to open the dashboard again.');
   }
   const body = await res.json().catch(() => null);
-  if (HOSTED && res.status === 401) { location.href = signInHref(); throw new Error('Signing you in again…'); }
+  if (HOSTED && res.status === 401) {
+    // Leaving for sign-in would throw away what is being typed. A check in the background waits; a picture says so.
+    if (path === '/api/image') throw new Error('You’ve been signed out. Send your message without the image: crew keeps it and signs you in again.');
+    if (/^\/api\/(changed|snapshot)/.test(path) && shownAt && busy()) throw new SignedOut('You’ve been signed out.');
+    location.href = signInHref();
+    throw new SignedOut('You were signed out before this was saved.');
+  }
   if (!res.ok && !body?.snapshot) throw new Error(body?.error || 'Something went wrong. Try again in a moment.');
   // "Today" is this person's own day: the server's clock is on UTC, so a task due today showed as overdue in the evening
   // in America, and as not due yet in the morning in Asia.
@@ -166,8 +176,9 @@ export function goLive(on: { changed: () => void; opened: () => void }): () => v
 export const imageSrc = (id: string) => `/api/image?repo=${encodeURIComponent(currentRepo())}&id=${id}`;
 /** A photo carries hidden details, GPS place among them. Drawing it again keeps only the pixels (turned the right way
  * up). A GIF goes as it is: redrawing would stop it moving, and it has no camera details. */
+export const redrawn = (file: Blob) => ['image/jpeg', 'image/png', 'image/webp'].includes(file.type);
 async function clean(file: Blob): Promise<Blob> {
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return file; // the worker refuses other types
+  if (!redrawn(file)) return file; // the worker refuses other types
   const bad = () => new Error('Could not read that image.');
   const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => { throw bad(); });
   const scale = Math.min(1, 4096 / Math.max(bitmap.width, bitmap.height)); // phones refuse very large canvases
