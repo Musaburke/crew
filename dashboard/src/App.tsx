@@ -16,7 +16,7 @@ import { demoTeam, PAIRS, type Activity, type Note, type Task } from './demo';
 import { reverseOf, runAction, taskOf, type ActionInput, type Board } from '../../core/actions';
 import type { Snapshot } from '../../core/types';
 import { setSnapshot, store } from './store';
-import { applied, boardChanged, currentRepo, goLive, HOSTED, loadSnapshot, readSince, sendAction, SignedOut, subscribe } from './api';
+import { applied, boardChanged, currentRepo, goLive, HOSTED, loadSnapshot, readSince, sendAction, SignedOut, subscribe, Unsure } from './api';
 import { planDraftKey, Avatar, Backdrop, ColourPicker, colourOf, firstName, Logo, ME, notesForMe, repoUrl, savedLook, setMe, smooth, wearLook, type Look } from './shared';
 import { Profile } from './Profile';
 
@@ -298,7 +298,7 @@ export function App() {
     // A new task that GitHub didn't make leaves the screen; one it made takes GitHub's number straight away.
     const unmade = () => { if (pending) setTasks(tasksRef.current.filter((t) => t.number !== pending)); };
     // Not saved: take the change off the screen (unless something newer is already there) and keep what was typed.
-    const failed = (why: string, leaving = false) => {
+    const failed = (why: string, leaving = false, unsure = false) => {
       unmade();
       if (sides) {
         const { before: b, after: f } = sides;
@@ -312,8 +312,9 @@ export function App() {
       if (sides && a.name === 'setPlan') {
         try { localStorage.setItem(planDraftKey(), a.text); why += ' Your text is kept: press Edit to carry on.'; } catch { /* storage full or off */ }
       } else if (sides && canResend(a)) {
-        if (!leaving && a.name === 'postNote' && lost?.(a.text, why)) return;
-        setUnsent([...unsentRef.current, { a, why, key: Date.now() + Math.random() }]);
+        if (!leaving && a.name === 'postNote' && lost?.(a.text, unsure ? why : `Not sent. ${why}`)) return;
+        const was = a.name === 'editTask' ? sides.before.tasks.find((t) => t.number === a.n) : undefined;
+        setUnsent([...unsentRef.current, { a, why: unsure ? why : `Not saved. ${why}`, key: Date.now() + Math.random(), ...(was ? { was } : {}) }]);
       }
       say({ text: why, tone: 'error' });
     };
@@ -331,7 +332,7 @@ export function App() {
         text: `Saved: you ${out.activity || r.activity}.${out.warning ? ' ' + out.warning : ''}`, tone: out.warning ? 'warn' : undefined,
         ...(back ? { undo: () => { act(back, taskOf(back) ?? undefined, { confirmed: true, base: out.updatedAt, undo: true }); } } : {}),
       });
-    }).catch((e: Error) => failed(e.message, e instanceof SignedOut)).finally(() => { saving.current--; refresh(true); }); // fresh: GitHub's copy after the save, never a kept read from before it
+    }).catch((e: Error) => failed(e.message, e instanceof SignedOut, e instanceof Unsure)).finally(() => { saving.current--; refresh(true); }); // fresh: GitHub's copy after the save, never a kept read from before it
   };
   const refresh = useCallback((fresh = false) => {
     if (!live || saving.current) return;

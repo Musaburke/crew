@@ -33,15 +33,20 @@ export const signInHref = (repo = currentRepo()) => `/auth/login${repo ? `?repo=
 
 /** The session ended: the page is on its way to GitHub's sign-in, so anything unsaved must be stored, not shown. */
 export class SignedOut extends Error {}
+/** A change was sent but no answer came back: it may be on GitHub already, so nobody is told it wasn't saved. */
+export class Unsure extends Error {}
+const UNSURE = 'No answer came back, so this may have saved. Check your connection, then look for it here before you send it again.';
 
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const repo = HOSTED && !/[?&]repo=/.test(path) ? currentRepo() : '';
   const url = repo ? `${path}${path.includes('?') ? '&' : '?'}repo=${encodeURIComponent(repo)}` : path;
   let res: Response;
+  const change = path === '/api/action';
   try {
     // x-crew: a header no other site can send without asking first, so a page elsewhere can't use your session.
     res = await fetch(url, { ...init, credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-crew': '1', ...(KEY ? { 'x-crew-key': KEY } : {}), ...(init.headers || {}) } });
   } catch {
+    if (change) throw new Unsure(HOSTED ? UNSURE : `${UNSURE} If crew’s server has stopped, ask Claude to open the dashboard again.`);
     throw new Error(HOSTED ? 'Can’t reach crew right now. Check your connection and try again.' : 'The dashboard’s server has stopped. Ask Claude to open the dashboard again.');
   }
   const body = await res.json().catch(() => null);
@@ -52,6 +57,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     location.href = signInHref();
     throw new SignedOut('You were signed out before this was saved.');
   }
+  if (change && !body) throw new Unsure(UNSURE);
   if (!res.ok && !body?.snapshot) throw new Error(body?.error || 'Something went wrong. Try again in a moment.');
   // "Today" is this person's own day: the server's clock is on UTC, so a task due today showed as overdue in the evening
   // in America, and as not due yet in the morning in Asia.

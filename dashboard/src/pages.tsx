@@ -21,7 +21,7 @@ export type Data = { team: Person[]; prs: PR[]; donePrs: DonePR[]; clashes: Clas
 /** GitHub didn't take a message: puts it back in the box it came from. False when that box is gone or in use again. */
 export type Lost = (text: string, why: string) => boolean;
 /** A change with typed text that wasn't saved, kept so its card can open again with everything in it. */
-export type Unsent = { a: ActionInput; why: string; key: number };
+export type Unsent = { a: ActionInput; why: string; key: number; was?: Task }; // was: the task as it was before the edit
 export type Ctx = {
   main: string; tasks: Task[]; notes: Note[]; activity: Activity[]; go: Go; sub?: string;
   actor: Actor; lctx: LCtx; flash: number | null; data: Data;
@@ -275,7 +275,7 @@ function useLost(text: string, setText: (v: string) => void, setError: (v: strin
   return (sent, why) => {
     if (!here.current || used.current) return false;
     const was = unpack(sent);
-    setText(was.text); attach.put(was.ids); setError(`Not sent. ${why}`);
+    setText(was.text); attach.put(was.ids); setError(why);
     return true;
   };
 }
@@ -554,7 +554,7 @@ export function ModalCard({ id, title, onClose, onSubmit, children, actions, wid
           <h2 id={id}>{title}</h2>
           {required && <p><b className="req" aria-hidden="true">*</b> required</p>}
         </div>
-        {lost && <p className="form-error" role="alert">Not saved. {lost} Everything you typed is still here.</p>}
+        {lost && <p className="form-error" role="alert">{lost} Everything you typed is still here.</p>}
         {children}
         {asking
           ? <div key="discard" className="form-actions discard danger" role="alert">
@@ -573,7 +573,7 @@ const Opt = () => <em className="opt">optional</em>;
 
 /** Edit a task in the same card: title, description, checklist, and (for a lead) its phase. Owner and helpers stay
  * on the task itself, where requests and confirms already work. */
-function EditTask({ c, t, onDone, again, lost }: { c: Ctx; t: Task; onDone: () => void; again?: Extract<ActionInput, { name: 'editTask' }>; lost?: string }) {
+function EditTask({ c, t, onDone, again, before, lost }: { c: Ctx; t: Task; onDone: () => void; again?: Extract<ActionInput, { name: 'editTask' }>; before?: Task; lost?: string }) {
   const lead = c.actor.role === 'lead';
   const [title, setTitle] = useState(again?.title ?? t.title);
   const [body, setBody] = useState(again?.body ?? t.body ?? '');
@@ -581,7 +581,7 @@ function EditTask({ c, t, onDone, again, lost }: { c: Ctx; t: Task; onDone: () =
   const [phase, setPhaseV] = useState(t.phase);
   const [error, setError] = useState('');
   const next = useRef(items.length);
-  const was = useRef(t); // the task as this form opened with it: `t` moves on when a teammate changes it
+  const was = useRef(before ?? t); // the task these words were typed over: `t` moves on when a teammate changes it
   const words = (x: Task) => JSON.stringify([x.title, x.body || '', x.checklist || []]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -1021,7 +1021,7 @@ export const PLAN_ASK = 'Plan the project in crew: here is our plan. ';
 
 /** A lead adds a phase, or changes one: a name, a deadline and a one-line goal. Saved as a GitHub milestone. */
 function PhaseForm({ c, phase, onDone, again, lost }: { c: Ctx; phase?: Phase; onDone: () => void; again?: Extract<ActionInput, { name: 'createPhase' | 'editPhase' }>; lost?: string }) {
-  const [was] = useState(phase && { title: phase.title, due: phase.due, goal: phase.goal });
+  const [was] = useState((again?.name === 'editPhase' && again.base) || (phase && { title: phase.title, due: phase.due, goal: phase.goal })); // a card that opens again keeps the version it started from
   const [title, setTitle] = useState(again?.title ?? phase?.title ?? '');
   const [due, setDueV] = useState<string | null>(again?.due || phase?.due || null);
   const [goal, setGoal] = useState(again?.goal ?? phase?.goal ?? '');
@@ -1506,7 +1506,7 @@ export function Resend({ c, ideas, u, onDone }: { c: Ctx; ideas: Idea[]; u: Unse
   if (gone) return null;
   if (a.name === 'postNote') return <NoteWriter c={c} start={{ to: a.to, about: a.about || '', text: a.text, replyTo: a.replyTo, key: u.key }} lost={why} onClose={onDone} />;
   if (a.name === 'createTask' || a.name === 'makeTask') return <NewTask c={c} from={idea} again={a} lost={why} onDone={onDone} />;
-  if (a.name === 'editTask') return <EditTask c={c} t={task!} again={a} lost={why} onDone={onDone} />;
+  if (a.name === 'editTask') return <EditTask c={c} t={task!} again={a} before={u.was} lost={why} onDone={onDone} />;
   if (a.name === 'addIdea') return <IdeaForm c={c} again={a} lost={why} onDone={onDone} />;
   if (a.name === 'createPhase' || a.name === 'editPhase') return <PhaseForm c={c} phase={phase} again={a} lost={why} onDone={onDone} />;
   return null;

@@ -60,6 +60,16 @@ test('a phase a teammate changed meanwhile is not overwritten', async () => {
   assert.deepEqual([h.phase.dueOn.slice(0, 10), h.phase.description], ['2027-03-01', 'Old goal']);
 });
 
+test('a phase a teammate changed seconds ago is not overwritten, even with a board read just before', async () => {
+  const h = hub();
+  const base = { title: 'Beta', due: '2027-02-01', goal: 'Old goal' };
+  const cached: any = { ...(await readSnapshot(h.as('bo'), repo)), at: Date.now() };
+  assert.equal((await perform(h.as('alice'), repo, { name: 'editPhase', n: 1, ...base, goal: 'Their goal', base })).ok, true);
+  const r: any = await perform(h.as('bo'), repo, { name: 'editPhase', n: 1, ...base, goal: 'New goal', base }, { cached });
+  assert.equal(r.ok, false);
+  assert.equal(h.phase.description, 'Their goal');
+});
+
 test('a task with an owner and five helpers keeps all six when one is taken off', async () => {
   const h = hub({ people: ['alice', 'bo', 'c1', 'c2', 'c3', 'c4'] });
   const { snap } = await readSnapshot(h.as('alice'), repo);

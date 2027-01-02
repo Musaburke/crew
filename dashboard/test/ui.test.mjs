@@ -1155,21 +1155,21 @@ for (const w of [901, 961, 1016, 1101, 1280]) {
   const person = (login, name, role) => ({ login, name, role, colour: '#9fd0b4', state: 'idle', lastPush: '', issue: null, area: '', files: [], pr: null, lastCommit: null });
   const note = { id: 'n1', kind: 'note', who: 'jon', to: 'all', title: 'Hello team', text: '', ago: 60, readBy: [], likes: [] };
   const task = { number: 7, title: 'Old title', body: '', assignee: 'amira', state: 'todo', due: null, phase: 1, area: '', files: [], checklist: [], updatedAt: '2026-12-01T00:00:00Z' };
-  const snap = { repo: { owner: 'test-owner', name: 'test-repo' }, me: 'amira', today: '2026-12-08', team: [person('amira', 'Amira', 'lead'), person('jon', 'Jon', 'member')], tasks: [task], ideas: [], notes: [note], phases: [{ number: 1, title: 'First', due: '2026-12-20', goal: '' }], prs: [], donePrs: [], oldTasks: [], clashes: [], detail: {}, activity: [], planDoc: 'The plan', branches: [], board: null, problems: [], settings: { staleDays: 2, review: 'teammate', checks: { issue: true, area: false, shared: true, secrets: true, tests: true } } };
-  const open = async (hash, answer) => {
+  const snapshot = { repo: { owner: 'test-owner', name: 'test-repo' }, me: 'amira', today: '2026-12-08', team: [person('amira', 'Amira', 'lead'), person('jon', 'Jon', 'member')], tasks: [task], ideas: [], notes: [note], phases: [{ number: 1, title: 'First', due: '2026-12-20', goal: '' }], prs: [], donePrs: [], oldTasks: [], clashes: [], detail: {}, activity: [], planDoc: 'The plan', branches: [], board: null, problems: [], settings: { staleDays: 2, review: 'teammate', checks: { issue: true, area: false, shared: true, secrets: true, tests: true } } };
+  const open = async (hash, answer, snap = snapshot) => {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     await ctx.addInitScript(() => { localStorage.setItem('crew:how', 'seen'); sessionStorage.setItem('crew:intro', '1'); });
     const page = await ctx.newPage();
     const sent = [];
-    const state = { answer };
+    const state = { answer, snap };
     await page.routeWebSocket(/\/api\/live/, () => {});
     await page.route(/\/(api|auth)\//, (r) => {
       const p = new globalThis.URL(r.request().url()).pathname;
       const j = (o, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(o) });
-      if (p === '/api/snapshot') return j(snap);
+      if (p === '/api/snapshot') return j(state.snap);
       if (p === '/api/changed') return j({ changed: false, etag: 'e1' });
       if (p === '/auth/login') return r.fulfill({ status: 200, contentType: 'text/html', body: '<h1>GitHub sign-in</h1>' });
-      if (p === '/api/action') { sent.push(JSON.parse(r.request().postData()).action); return state.answer === 'offline' ? r.abort() : j(...state.answer); }
+      if (p === '/api/action') { sent.push(JSON.parse(r.request().postData()).action); return state.answer === 'offline' ? r.abort() : state.answer === 'html' ? r.fulfill({ status: 504, contentType: 'text/html', body: '<h1>Gateway timeout</h1>' }) : j(...state.answer); }
       return j({ error: 'not here' }, 404);
     });
     const at = `http://127.0.0.1:${PORT}/app?repo=test-owner/test-repo${hash}`;
@@ -1188,7 +1188,7 @@ for (const w of [901, 961, 1016, 1101, 1280]) {
     await page.click('.note-box button[type=submit]');
     check('failed note: the card says why', (await kept(page)).includes('GitHub is having trouble.'), await kept(page));
     check('failed note: the text is still there', (await page.locator('.note-box textarea').inputValue()) === 'My long careful note');
-    state.answer = [{ ok: true, snapshot: snap }];
+    state.answer = [{ ok: true, snapshot }];
     await page.click('.note-box button[type=submit]');
     await page.waitForTimeout(900);
     check('failed note: sending again works once', sent.length === 2 && sent[1].text === 'My long careful note' && (await card(page).count()) === 0);
@@ -1204,6 +1204,71 @@ for (const w of [901, 961, 1016, 1101, 1280]) {
     check('offline task: the card says why', (await kept(page)).includes('Check your connection'), await kept(page));
     check('offline task: title, description and steps are still there', (await page.locator('.task-card input.text-field').first().inputValue()) === 'My new task' && (await page.locator('.task-card textarea').nth(0).inputValue()) === 'Long description' && (await page.locator('.task-card textarea').nth(1).inputValue()) === 'one\ntwo');
     check('offline task: it does not stay on the list as if saved', !(await page.locator('.main').textContent()).includes('My new task'));
+    await ctx.close();
+  }
+  { // a teammate saved the same task first: the card that opens again never sends the old text over theirs
+    const { ctx, page, sent, state } = await open('#tasks', down);
+    await page.click('#task-7 .task-toggle');
+    await page.click('#task-7 button:has-text("Edit task")');
+    await page.fill('.task-card textarea', 'my words');
+    state.snap = { ...snapshot, tasks: [{ ...task, body: 'their words', updatedAt: '2026-12-02T00:00:00Z' }] };
+    state.answer = [{ ok: false, error: '#7 changed on GitHub since you opened it. Showing the latest now.', snapshot: state.snap }];
+    await page.click('.task-card button[type=submit]');
+    check('same task saved first by someone else: the card says so', (await kept(page)).includes('changed on GitHub since'), await kept(page));
+    state.answer = [{ ok: true, snapshot: state.snap }];
+    await page.click('.task-card button[type=submit]');
+    await page.waitForTimeout(600);
+    check('same task: a second Save is not sent over their words', sent.length === 1, JSON.stringify(sent[1]));
+    check('same task: it says why, and my words are still there', ((await card(page).locator('.form-error').last().textContent({ timeout: 3000 }).catch(() => '')) || '').includes('Someone changed this task') && (await page.locator('.task-card textarea').inputValue()) === 'my words');
+    await page.reload(); // kept across a reload too
+    await kept(page);
+    await page.click('.task-card button[type=submit]');
+    await page.waitForTimeout(600);
+    check('same task: nor after a reload', sent.length === 1, JSON.stringify(sent[1]));
+    await ctx.close();
+  }
+  { // nobody else changed it: the second Save goes through
+    const { ctx, page, sent, state } = await open('#tasks', down);
+    await page.click('#task-7 .task-toggle');
+    await page.click('#task-7 button:has-text("Edit task")');
+    await page.fill('.task-card textarea', 'my words');
+    await page.click('.task-card button[type=submit]');
+    await kept(page);
+    state.answer = [{ ok: true, snapshot }];
+    await page.click('.task-card button[type=submit]');
+    await page.waitForTimeout(600);
+    check('failed edit: saving again works', sent.length === 2 && sent[1].body === 'my words' && (await card(page).count()) === 0);
+    await ctx.close();
+  }
+  { // the same for a phase
+    const { ctx, page, sent, state } = await open('#plan', down);
+    await page.click('button[aria-label="Change First"]');
+    await page.fill('.task-card textarea', 'my goal');
+    state.snap = { ...snapshot, phases: [{ ...snapshot.phases[0], goal: 'their goal' }] };
+    state.answer = [{ ok: false, error: 'Someone changed this phase.', snapshot: state.snap }];
+    await page.click('.task-card button[type=submit]');
+    await kept(page);
+    state.answer = [{ ok: true, snapshot: state.snap }];
+    await page.click('.task-card button[type=submit]');
+    await page.waitForTimeout(600);
+    check('same phase: a second Save is never based on their goal', sent.every((a) => a.base.goal === ''), JSON.stringify(sent[1]));
+    check('same phase: my goal is still there', (await page.locator('.task-card textarea').inputValue().catch(() => '')) === 'my goal');
+    await ctx.close();
+  }
+  { // the connection dropped: it may have been saved, so the card never claims it wasn't
+    const { ctx, page, state } = await open('#notes', 'offline');
+    await page.click('button:has-text("Write a note")');
+    await page.fill('.note-box textarea', 'Did this go?');
+    await page.click('.note-box button[type=submit]');
+    const why = await kept(page);
+    check('dropped connection: the card says it may have saved', why.includes('may have saved') && !why.includes('Not saved'), why);
+    await page.click('.note-box button:has-text("Cancel")');
+    state.answer = 'html';
+    await page.click('button:has-text("Write a note")');
+    await page.fill('.note-box textarea', 'And this?');
+    await page.click('.note-box button[type=submit]');
+    const late = await kept(page);
+    check('no real answer from the server: the same', late.includes('may have saved') && !late.includes('Not saved'), late);
     await ctx.close();
   }
   { // a reply goes back into the box it came from

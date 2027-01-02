@@ -157,8 +157,9 @@ async function saveSettings(gh: GitHub, main: string, next: Settings, seen: Sett
 
 export async function perform(gh: GitHub, repo: Repo, a: ActionInput, opts: { base?: string; confirmed?: boolean; now?: number; cached?: Cached | null } = {}): Promise<Outcome> {
   const t0 = opts.now ?? Date.now();
-  // Going live always reads GitHub fresh: the version, the last release and main's checks must be right now.
-  const recent = opts.cached && t0 - opts.cached.at < 10000 && a.name !== 'goLive' && a.name !== 'mergeRelease' ? opts.cached : null;
+  // Going live always reads GitHub fresh: the version, the last release and main's checks must be right now. So does a
+  // phase edit: a phase has no version to ask about, so a kept copy would miss a change made seconds ago.
+  const recent = opts.cached && t0 - opts.cached.at < 10000 && !['goLive', 'mergeRelease', 'editPhase'].includes(a.name) ? opts.cached : null;
   let { snap, raw } = recent || (await readSnapshot(gh, repo, opts.now));
   const n = taskOf(a);
   // The issue exactly as GitHub has it now. With a recent snapshot, one small read says whether it is still current.

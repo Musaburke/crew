@@ -503,7 +503,7 @@ const commands = {
     if (!fs.existsSync(agents)) put('AGENTS.md', rules);
     else if (!fs.readFileSync(agents, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(agents, `\n${rules}`); written.push(`${real('AGENTS.md')} (crew section added)`); }
     const claudeMd = path.join(root, 'CLAUDE.md');
-    const pointer = solo ? '\n<!-- crew -->\nThis repo uses crew in solo mode: read AGENTS.md before changing files. Use crew\'s skills yourself; the user never needs to type a crew command.\n' : '\n<!-- crew -->\nThis repo uses crew: read AGENTS.md (team rules) and docs/ before starting. Use crew\'s skills yourself to start, pause and finish work; the user never needs to type a crew command.\n';
+    const pointer = crewPointer(solo);
     if (!fs.existsSync(claudeMd)) put('CLAUDE.md', `# CLAUDE.md\n${pointer}`);
     else if (!fs.readFileSync(claudeMd, 'utf8').includes('<!-- crew -->')) { fs.appendFileSync(claudeMd, pointer); written.push(`${real('CLAUDE.md')} (crew line added)`); }
 
@@ -514,12 +514,7 @@ const commands = {
     const settings = parseJson(fs.existsSync(sp) ? fs.readFileSync(sp, 'utf8') : '{}');
     if (!settings || typeof settings !== 'object') warnings.push('.claude/settings.json is not valid JSON, so setup left it alone: fix it and run setup again so teammates get asked to install crew.');
     else {
-    settings.extraKnownMarketplaces = { ...(settings.extraKnownMarketplaces || {}), crew: { source: { source: 'github', repo: 'Musaburke/crew' } } };
-    settings.enabledPlugins = { ...(settings.enabledPlugins || {}), 'crew@crew': true };
-    const allow = new Set((settings.permissions?.allow || []).filter((p) => p !== 'Bash(git branch:*)')); // crew's old, too-wide rule
-    // Read-only commands only. Never 'git branch:*': it would cover git branch -D.
-    for (const p of ['Bash(gh issue list:*)', 'Bash(gh issue view:*)', 'Bash(gh pr list:*)', 'Bash(gh pr view:*)', 'Bash(gh pr diff:*)', 'Bash(gh pr checks:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git fetch:*)', 'Bash(git branch --show-current)', 'Bash(git branch --list:*)', 'Skill(crew:status)', 'Skill(crew:catchup)', 'Skill(crew:guard)', 'Skill(crew:doctor)']) allow.add(p);
-    settings.permissions = { ...(settings.permissions || {}), allow: [...allow] };
+    crewSettings(settings);
     fs.mkdirSync(path.dirname(sp), { recursive: true });
     fs.writeFileSync(sp, `${JSON.stringify(settings, null, 2)}\n`);
     written.push('.claude/settings.json');
@@ -577,8 +572,8 @@ const commands = {
     const empty = branch && git(['ls-remote', '--heads', 'origin'], { cwd: root }) === '';
     const main = (empty && branch) || info?.default_branch || git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: root })?.replace('origin/', '') || 'main';
     if (branch !== main) fail(`Switch to ${main} first (you are on ${branch || 'no branch'}), then run auto-setup again.`);
-    const half = fs.existsSync(path.join(root, 'crew.json')); // setup's own files from the earlier try don't count as the user's changes
-    if (git(['status', '--porcelain', '--untracked-files=no', '--', '.', ...(half ? SETUP_FILES.map((f) => `:(exclude)${f}`) : [])], { cwd: root })) fail(`You have uncommitted changes on ${main}. Commit or stash them, then run auto-setup again.`);
+    const half = fs.existsSync(path.join(root, 'crew.json')); // left by an earlier try, or written by hand
+    if (userEdits(half)) fail(`You have uncommitted changes on ${main}. Commit or stash them, then run auto-setup again.`);
     sh('git', ['pull', '--ff-only', 'origin', main], root);
     if (isOn()) return already(); // a teammate set it up since this clone last caught up
     if (git(['cat-file', '-e', `origin/${main}:crew.json`], { cwd: root }) !== null) fail(`crew is already set up on GitHub's ${main}, but this copy could not catch up with it. Run git pull, sort out what it says, and crew is on.`);
@@ -1570,6 +1565,49 @@ function alive(port) {
 /** A crew-check workflow with every crew reference pointed at one version tag. */
 export function pinTo(text, version) {
   return String(text).replace(/github:Musaburke\/crew(?:#[\w.-]+)?(?=\s|$)/gm, `github:Musaburke/crew#v${version}`);
+}
+
+/** The line setup adds to CLAUDE.md. */
+const crewPointer = (solo) => solo ? '\n<!-- crew -->\nThis repo uses crew in solo mode: read AGENTS.md before changing files. Use crew\'s skills yourself; the user never needs to type a crew command.\n' : '\n<!-- crew -->\nThis repo uses crew: read AGENTS.md (team rules) and docs/ before starting. Use crew\'s skills yourself to start, pause and finish work; the user never needs to type a crew command.\n';
+/** What setup adds to the project's Claude settings: teammates get asked to install crew. */
+function crewSettings(settings) {
+  settings.extraKnownMarketplaces = { ...(settings.extraKnownMarketplaces || {}), crew: { source: { source: 'github', repo: 'Musaburke/crew' } } };
+  settings.enabledPlugins = { ...(settings.enabledPlugins || {}), 'crew@crew': true };
+  const allow = new Set((settings.permissions?.allow || []).filter((p) => p !== 'Bash(git branch:*)')); // crew's old, too-wide rule
+  // Read-only commands only. Never 'git branch:*': it would cover git branch -D.
+  for (const p of ['Bash(gh issue list:*)', 'Bash(gh issue view:*)', 'Bash(gh pr list:*)', 'Bash(gh pr view:*)', 'Bash(gh pr diff:*)', 'Bash(gh pr checks:*)', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git fetch:*)', 'Bash(git branch --show-current)', 'Bash(git branch --list:*)', 'Skill(crew:status)', 'Skill(crew:catchup)', 'Skill(crew:guard)', 'Skill(crew:doctor)']) allow.add(p);
+  settings.permissions = { ...(settings.permissions || {}), allow: [...allow] };
+  return settings;
+}
+
+/** Has the user changed a tracked file? What an earlier setup itself left behind (`half`) doesn't count, and nothing else
+ * in those files is let through: setup commits them whole, so one unfinished line of the user's would go to GitHub. */
+function userEdits(half) {
+  const status = git(['status', '--porcelain', '--untracked-files=no'], { cwd: root });
+  if (!status || !half) return Boolean(status);
+  const mine = SETUP_FILES.map((f) => f.toLowerCase()); // a repo's own Agents.md is the same file on Mac and Windows
+  const lf = (s) => s.replace(/\r\n/g, '\n');
+  const head = git(['ls-tree', '-r', '-z', '--name-only', 'HEAD'], { cwd: root }); // null in a repo with no commit yet
+  const inHead = new Set((head || '').split('\0'));
+  const changed = git(head !== null ? ['diff', '--name-only', '-z', '--no-renames', 'HEAD'] : ['ls-files', '-z'], { cwd: root });
+  if (changed === null) return true;
+  return changed.split('\0').filter(Boolean).some((f) => {
+    const at = mine.indexOf(f.toLowerCase());
+    if (at < 0) return true;
+    if (!inHead.has(f)) return false; // new, so setup made it
+    try {
+      const now = lf(fs.readFileSync(path.join(root, f), 'utf8'));
+      const [c, a] = resolveCmd('git', ['show', `HEAD:${f}`]); // not git(): that trims the end, and the end is what's compared
+      const shown = spawnSync(c, a, { cwd: root, encoding: 'utf8' });
+      if (shown.status !== 0) return true;
+      const was = lf(shown.stdout);
+      if (now === was) return false;
+      if (SETUP_FILES[at] === 'AGENTS.md') return !['AGENTS.md', 'AGENTS.solo.md'].some((t) => now === `${was}\n${lf(fs.readFileSync(path.join(PLUGIN, 'templates', t), 'utf8'))}`);
+      if (SETUP_FILES[at] === 'CLAUDE.md') return ![true, false].some((solo) => now === was + crewPointer(solo));
+      if (SETUP_FILES[at] === '.claude/settings.json') return now !== `${JSON.stringify(crewSettings(JSON.parse(was)), null, 2)}\n`;
+    } catch { /* gone, or can't be read: the user's doing */ }
+    return true; // setup leaves the other files alone once they exist
+  });
 }
 
 /** Every file setup can write: a retry after a failed push commits them all, even ones kept from the first try. */

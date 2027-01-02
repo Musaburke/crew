@@ -3430,7 +3430,11 @@ async function saveSettings(gh, main, next, seen, raw, team, me, message) {
 }
 async function perform(gh, repo, a, opts = {}) {
 	const t0 = opts.now ?? Date.now();
-	const recent = opts.cached && t0 - opts.cached.at < 1e4 && a.name !== "goLive" && a.name !== "mergeRelease" ? opts.cached : null;
+	const recent = opts.cached && t0 - opts.cached.at < 1e4 && ![
+		"goLive",
+		"mergeRelease",
+		"editPhase"
+	].includes(a.name) ? opts.cached : null;
 	let { snap, raw } = recent || await readSnapshot(gh, repo, opts.now);
 	const n = taskOf(a);
 	let fresh = null;

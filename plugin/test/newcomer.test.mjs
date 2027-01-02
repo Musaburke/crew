@@ -88,6 +88,45 @@ test('setup: after a refused push, running it again finishes the job', { skip },
   assert.match(crew(dir, h, ['auto-setup', '--no-open']).out, /already set it up/);
 });
 
+test('setup: unfinished edits in a file setup also writes are never published, even half way through a setup', { skip }, () => {
+  const h = home('edits');
+  const { dir, bare } = repo('edits', h);
+  const settings = '{\n  "env": { "A": "1" }\n}\n';
+  addAll(dir, h, { 'AGENTS.md': 'Our rules\n', 'CLAUDE.md': 'Hello\n', '.claude/settings.json': settings, 'docs/notes.md': 'Notes\n' });
+  const refused = (why) => {
+    const r = crew(dir, h, ['auto-setup', '--no-open']);
+    assert.notEqual(r.code, 0, why);
+    assert.match(r.out, /uncommitted changes/, why);
+    assert.equal(onMain(dir, h), '', why);
+  };
+  // A crew.json on disk only, and a private line in each file.
+  fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify({ mainBranch: 'main', people: [{ name: 'Me', github: 'me' }] }));
+  for (const [f, text] of Object.entries({ 'AGENTS.md': 'Our rules\nprivate\n', 'CLAUDE.md': 'Hello\nprivate\n', '.claude/settings.json': settings.replace('"1"', '"private"'), 'docs/notes.md': 'Notes\nprivate\n' })) {
+    fs.writeFileSync(path.join(dir, f), text);
+    refused(f);
+    assert.equal(fs.readFileSync(path.join(dir, f), 'utf8'), text, f);
+    g(dir, h, 'checkout', '-q', '--', f);
+  }
+  // A setup that stopped at the push, then a private line next to crew's own.
+  const hook = path.join(bare, 'hooks', 'pre-receive');
+  fs.writeFileSync(hook, '#!/bin/sh\necho "error: Permission to acme/edits.git denied to me."; exit 1\n', { mode: 0o755 });
+  assert.notEqual(crew(dir, h, ['auto-setup', '--no-open']).code, 0);
+  fs.rmSync(hook);
+  for (const f of ['AGENTS.md', 'CLAUDE.md', '.claude/settings.json']) {
+    const at = path.join(dir, f);
+    const crews = fs.readFileSync(at, 'utf8');
+    fs.writeFileSync(at, f.endsWith('.json') ? crews.replace('"1"', '"private"') : `${crews}private\n`);
+    refused(`${f} after a stopped setup`);
+    fs.writeFileSync(at, crews);
+  }
+  // Only crew's own lines left: it finishes.
+  const done = crew(dir, h, ['auto-setup', '--no-open']);
+  assert.equal(done.code, 0, done.out);
+  assert.match(onMain(dir, h, 'AGENTS.md'), /^Our rules\n[\s\S]*<!-- crew -->/);
+  assert.match(onMain(dir, h, '.claude/settings.json'), /"A": "1"[\s\S]*crew@crew/);
+  assert.equal(g(dir, h, 'status', '--porcelain'), '');
+});
+
 test('setup: a crew.json written by hand and never committed keeps its choices', { skip }, () => {
   const h = home('hand');
   const { dir } = repo('hand', h);
